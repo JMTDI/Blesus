@@ -1,0 +1,116 @@
+//! Exercises connection reuse against a real server. Ignored by default.
+//!
+//! ```sh
+//! docker run -d --rm --name blesus-test-dovecot -e USER_PASSWORD='{plain}pass' \
+//!   -p 127.0.0.1:31993:31993 dovecot/dovecot:latest
+//! echo | openssl s_client -connect 127.0.0.1:31993 2>/dev/null | openssl x509 > /tmp/dovecot.pem
+//! SSL_CERT_FILE=/tmp/dovecot.pem \
+//!   BLESUS_TEST_KICK='docker exec blesus-test-dovecot doveadm kick e2e' \
+//!   cargo test -- --ignored --nocapture
+//! ```
+
+use std::time::{Duration, Instant};
+
+use super::client::{self, connect};
+use super::types::{FlagMode, ImapConfig, ImapSecurity, MessageSummary};
+
+#[tokio::test]
+#[ignore = "needs a local Dovecot, see the module docs"]
+async fn operations_share_connections_and_survive_a_dropped_one() {
+    let config = ImapConfig {
+        host: "localhost".into(),
+        port: 31993,
+        username: "e2e".into(),
+        password: "pass".into(),
+        security: ImapSecurity::Ssl,
+    };
+    let inbox = "INBOX";
+    let message = |n: u32| {
+        format!(
+            "From: a@example.com\r\nTo: b@example.com\r\nSubject: note {n}\r\n\
+             Message-ID: <{n}@example.com>\r\n\r\nbody number {n}\r\n"
+        )
+    };
+
+    let before = client::folder_status(&config, inbox).await.unwrap();
+    for n in 1..=3 {
+        client::append_message(&config, inbox, message(n).as_bytes(), &[])
+            .await
+            .unwrap();
+    }
+    let after = client::folder_status(&config, inbox).await.unwrap();
+    assert_eq!(after.total, before.total + 3);
+    assert_eq!(after.uid_next, before.uid_next.map(|u| u + 3));
+
+    let subject = |m: &MessageSummary| m.subject.clone().unwrap_or_default();
+    let listed = client::fetch_messages(&config, inbox, 3, 0).await.unwrap();
+    let uids: Vec<u32> = listed.iter().map(|m| m.uid).collect();
+    assert_eq!(uids.len(), 3);
+    assert!(listed.iter().all(|m| subject(m).starts_with("note ")));
+
+    // Back-to-back reads on one connection must each get their own reply.
+    for m in &listed {
+        let body = client::fetch_message_body(&config, inbox, m.uid).await.unwrap();
+        let subject = subject(m);
+        let n = subject.trim_start_matches("note ");
+        assert!(body.text.unwrap().contains(&format!("body number {n}")));
+    }
+    let bodies = client::fetch_message_bodies_batch(&config, inbox, &uids).await.unwrap();
+    assert_eq!(bodies.len(), 3);
+
+    let seen = ["\\Seen".to_string()];
+    client::set_flags(&config, inbox, uids[0], &seen, FlagMode::Add).await.unwrap();
+    client::set_flags_multi(&config, inbox, &uids[1..], &seen, FlagMode::Add)
+        .await
+        .unwrap();
+    let listed = client::fetch_messages(&config, inbox, 3, 0).await.unwrap();
+    assert!(listed.iter().all(|m| m.flags.iter().any(|f| f == "Seen")));
+    assert!(client::fetch_unread(&config, inbox, 10).await.unwrap().is_empty());
+
+    // A folder a pooled connection has selected can still be renamed and deleted.
+    client::create_folder(&config, "E2eSource").await.unwrap();
+    client::move_uids(&config, inbox, "E2eSource", &uids).await.unwrap();
+    assert_eq!(client::fetch_all_uids(&config, "E2eSource").await.unwrap().len(), 3);
+    assert_eq!(
+        client::search_by_subject(&config, "E2eSource", "note").await.unwrap().len(),
+        3
+    );
+    client::rename_folder(&config, "E2eSource", "E2eDone").await.unwrap();
+    let moved = client::fetch_all_uids(&config, "E2eDone").await.unwrap();
+    client::expunge_uids(&config, "E2eDone", &moved).await.unwrap();
+    assert!(client::fetch_all_uids(&config, "E2eDone").await.unwrap().is_empty());
+    client::delete_folder(&config, "E2eDone").await.unwrap();
+    assert!(client::list_folders(&config)
+        .await
+        .unwrap()
+        .iter()
+        .all(|f| !f.path.starts_with("E2e")));
+
+    const ROUNDS: u32 = 20;
+    let start = Instant::now();
+    for _ in 0..ROUNDS {
+        connect(&config).await.unwrap().logout().await.unwrap();
+    }
+    let fresh = start.elapsed() / ROUNDS;
+    let start = Instant::now();
+    for _ in 0..ROUNDS {
+        client::folder_status(&config, inbox).await.unwrap();
+    }
+    println!(
+        "login alone: {fresh:?}; status on a reused connection: {:?}",
+        start.elapsed() / ROUNDS
+    );
+
+    // The server closes every pooled connection; the next call must recover.
+    let kick = std::env::var("BLESUS_TEST_KICK").expect("BLESUS_TEST_KICK");
+    let mut words = kick.split_whitespace();
+    let status = std::process::Command::new(words.next().unwrap())
+        .args(words)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // `kick` returns before the server has finished closing the sockets.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client::folder_status(&config, inbox).await.unwrap();
+    client::fetch_messages(&config, inbox, 3, 0).await.unwrap();
+}

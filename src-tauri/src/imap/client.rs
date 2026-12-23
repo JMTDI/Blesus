@@ -8,6 +8,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_native_tls::TlsStream;
 
+use super::pool;
 use super::types::{FlagMode, Folder, FolderStatus, ImapConfig, ImapSecurity, MessageBody, MessageSummary};
 use crate::error::{Error, Result};
 
@@ -37,7 +38,7 @@ const HEADER_FETCH_TIMEOUT: Duration = Duration::from_secs(1000);
 /// preventing an indefinite hang.
 const BATCH_FETCH_TIMEOUT: Duration = Duration::from_secs(600);
 
-type TlsSession = Session<TlsStream<TcpStream>>;
+pub(crate) type TlsSession = Session<TlsStream<TcpStream>>;
 
 const STATUS_ITEMS: &str = "(UNSEEN MESSAGES UIDNEXT)";
 
@@ -51,7 +52,7 @@ pub async fn test_connection(config: &ImapConfig) -> Result<()> {
 }
 
 pub async fn list_folders(config: &ImapConfig) -> Result<Vec<Folder>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::account(config, "list_folders").await?;
     let mut stream = session
         .list(Some(""), Some("*"))
         .await
@@ -73,10 +74,7 @@ pub async fn list_folders(config: &ImapConfig) -> Result<Vec<Folder>> {
     }
     drop(stream);
 
-    session
-        .logout()
-        .await
-        .map_err(|e| Error::Imap(format!("logout: {e}")))?;
+    session.release().await;
     Ok(folders)
 }
 
@@ -91,12 +89,12 @@ pub async fn folder_status(config: &ImapConfig, folder: &str) -> Result<FolderSt
 }
 
 async fn folder_status_inner(config: &ImapConfig, folder: &str) -> Result<FolderStatus> {
-    let mut session = connect(config).await?;
+    let mut session = pool::account(config, "folder_status").await?;
     let mbox = session
         .status(folder, STATUS_ITEMS)
         .await
         .map_err(|e| Error::Imap(format!("status {folder}: {e}")))?;
-    let _ = session.logout().await;
+    session.release().await;
     Ok(FolderStatus {
         unseen: mbox.unseen.unwrap_or(0),
         total: mbox.exists,
@@ -127,7 +125,7 @@ async fn folder_status_batch_inner(
     config: &ImapConfig,
     folders: &[String],
 ) -> Result<Vec<FolderStatus>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::account(config, "folder_status_batch").await?;
     let mut results = Vec::with_capacity(folders.len());
     for folder in folders {
         let status = match session.status(folder, STATUS_ITEMS).await {
@@ -140,7 +138,7 @@ async fn folder_status_batch_inner(
         };
         results.push(status);
     }
-    let _ = session.logout().await;
+    session.release().await;
     Ok(results)
 }
 
@@ -198,7 +196,7 @@ async fn fetch_messages_inner(
     limit: u32,
     offset: u32,
 ) -> Result<Vec<MessageSummary>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "fetch_messages").await?;
     let mailbox = session
         .select(folder)
         .await
@@ -206,7 +204,7 @@ async fn fetch_messages_inner(
 
     let exists = mailbox.exists;
     if exists == 0 || offset >= exists {
-        let _ = session.logout().await;
+        session.release().await;
         return Ok(Vec::new());
     }
 
@@ -225,10 +223,10 @@ async fn fetch_messages_inner(
     let mut summaries: Vec<MessageSummary> = Vec::new();
     while let Some(item) = stream.next().await {
         let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        summaries.push(summary_from(&fetch));
+        push_summary(&mut summaries, &fetch);
     }
     drop(stream);
-    let _ = session.logout().await;
+    session.release().await;
 
     summaries.sort_by(|a, b| b.date.cmp(&a.date));
     Ok(summaries)
@@ -243,7 +241,7 @@ pub async fn fetch_unread(
     folder: &str,
     limit: u32,
 ) -> Result<Vec<MessageSummary>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "fetch_unread").await?;
     session
         .select(folder)
         .await
@@ -255,7 +253,7 @@ pub async fn fetch_unread(
         .map_err(|e| Error::Imap(format!("uid_search UNSEEN: {e}")))?;
 
     if uids.is_empty() {
-        let _ = session.logout().await;
+        session.release().await;
         return Ok(Vec::new());
     }
 
@@ -276,10 +274,10 @@ pub async fn fetch_unread(
     let mut summaries: Vec<MessageSummary> = Vec::new();
     while let Some(item) = stream.next().await {
         let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        summaries.push(summary_from(&fetch));
+        push_summary(&mut summaries, &fetch);
     }
     drop(stream);
-    let _ = session.logout().await;
+    session.release().await;
 
     summaries.sort_by(|a, b| b.date.cmp(&a.date));
     Ok(summaries)
@@ -293,7 +291,7 @@ pub async fn fetch_unread(
 /// expunge-detection path to find messages that have been deleted on other
 /// clients since the last sync.
 pub async fn fetch_all_uids(config: &ImapConfig, folder: &str) -> Result<Vec<u32>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "fetch_all_uids").await?;
     session
         .select(folder)
         .await
@@ -302,7 +300,7 @@ pub async fn fetch_all_uids(config: &ImapConfig, folder: &str) -> Result<Vec<u32
         .uid_search("ALL")
         .await
         .map_err(|e| Error::Imap(format!("uid_search ALL: {e}")))?;
-    let _ = session.logout().await;
+    session.release().await;
     Ok(uids.into_iter().collect())
 }
 
@@ -311,7 +309,7 @@ pub async fn search_by_subject(
     folder: &str,
     subject: &str,
 ) -> Result<Vec<MessageSummary>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "search_by_subject").await?;
     session
         .select(folder)
         .await
@@ -329,7 +327,7 @@ pub async fn search_by_subject(
         .map_err(|e| Error::Imap(format!("uid_search SUBJECT: {e}")))?;
 
     if uids.is_empty() {
-        let _ = session.logout().await;
+        session.release().await;
         return Ok(Vec::new());
     }
 
@@ -344,10 +342,10 @@ pub async fn search_by_subject(
     let mut summaries: Vec<MessageSummary> = Vec::new();
     while let Some(item) = stream.next().await {
         let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        summaries.push(summary_from(&fetch));
+        push_summary(&mut summaries, &fetch);
     }
     drop(stream);
-    let _ = session.logout().await;
+    session.release().await;
 
     summaries.sort_by(|a, b| b.date.cmp(&a.date));
     Ok(summaries)
@@ -360,7 +358,7 @@ pub async fn set_flags(
     flags: &[String],
     mode: FlagMode,
 ) -> Result<()> {
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "set_flags").await?;
     session
         .select(folder)
         .await
@@ -383,7 +381,7 @@ pub async fn set_flags(
     while stream.next().await.is_some() {}
     drop(stream);
 
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
@@ -400,7 +398,7 @@ pub async fn set_flags_multi(
         return Ok(());
     }
     let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "set_flags_multi").await?;
     session
         .select(folder)
         .await
@@ -422,7 +420,7 @@ pub async fn set_flags_multi(
     while stream.next().await.is_some() {}
     drop(stream);
 
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
@@ -440,7 +438,7 @@ pub async fn expunge_uids(config: &ImapConfig, folder: &str, uids: &[u32]) -> Re
         return Ok(());
     }
     let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "expunge_uids").await?;
     session
         .select(folder)
         .await
@@ -461,7 +459,7 @@ pub async fn expunge_uids(config: &ImapConfig, folder: &str, uids: &[u32]) -> Re
     while expunge.next().await.is_some() {}
     drop(expunge);
 
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
@@ -485,7 +483,7 @@ pub async fn move_uids(
         return Ok(());
     }
     let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "move_uids").await?;
     session
         .select(folder)
         .await
@@ -517,7 +515,7 @@ pub async fn move_uids(
         }
     }
 
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
@@ -565,7 +563,7 @@ async fn fetch_message_bodies_batch_inner(
     folder: &str,
     uids: &[u32],
 ) -> Result<Vec<MessageBody>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "fetch_bodies").await?;
     session
         .select(folder)
         .await
@@ -599,7 +597,7 @@ async fn fetch_message_bodies_batch_inner(
         }
     }
     drop(stream);
-    let _ = session.logout().await;
+    session.release().await;
 
     Ok(results)
 }
@@ -630,32 +628,34 @@ pub async fn load_attachment_b64(
 }
 
 pub async fn create_folder(config: &ImapConfig, name: &str) -> Result<()> {
-    let mut session = connect(config).await?;
+    let mut session = pool::account(config, "create_folder").await?;
     session
         .create(name)
         .await
         .map_err(|e| Error::Imap(format!("create {name}: {e}")))?;
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
 pub async fn rename_folder(config: &ImapConfig, from: &str, to: &str) -> Result<()> {
-    let mut session = connect(config).await?;
+    pool::forget_mailboxes(config);
+    let mut session = pool::account(config, "rename_folder").await?;
     session
         .rename(from, to)
         .await
         .map_err(|e| Error::Imap(format!("rename {from} -> {to}: {e}")))?;
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
 pub async fn delete_folder(config: &ImapConfig, path: &str) -> Result<()> {
-    let mut session = connect(config).await?;
+    pool::forget_mailboxes(config);
+    let mut session = pool::account(config, "delete_folder").await?;
     session
         .delete(path)
         .await
         .map_err(|e| Error::Imap(format!("delete {path}: {e}")))?;
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
@@ -665,7 +665,7 @@ pub async fn append_message(
     bytes: &[u8],
     flags: &[String],
 ) -> Result<()> {
-    let mut session = connect(config).await?;
+    let mut session = pool::account(config, "append").await?;
 
     // async-imap 0.10 expects flags as a raw parenthesised IMAP list
     // (e.g. `(\Seen)`), not a slice. Build it only when we actually have
@@ -681,12 +681,12 @@ pub async fn append_message(
         .await
         .map_err(|e| Error::Imap(format!("append to {folder}: {e}")))?;
 
-    let _ = session.logout().await;
+    session.release().await;
     Ok(())
 }
 
 async fn fetch_raw_message(config: &ImapConfig, folder: &str, uid: u32) -> Result<Vec<u8>> {
-    let mut session = connect(config).await?;
+    let mut session = pool::mailbox(config, "fetch_message").await?;
     session
         .select(folder)
         .await
@@ -697,18 +697,19 @@ async fn fetch_raw_message(config: &ImapConfig, folder: &str, uid: u32) -> Resul
         .await
         .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
 
+    // Read to the end: anything left unread would be taken as the reply to
+    // the connection's next command.
     let mut raw: Option<Vec<u8>> = None;
     let mut items_seen: u32 = 0;
     while let Some(item) = stream.next().await {
         let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
         items_seen += 1;
-        if let Some(body) = fetch.body() {
-            raw = Some(body.to_vec());
-            break;
+        if raw.is_none() {
+            raw = fetch.body().map(<[u8]>::to_vec);
         }
     }
     drop(stream);
-    let _ = session.logout().await;
+    session.release().await;
 
     raw.ok_or_else(|| {
         if items_seen == 0 {
@@ -721,6 +722,15 @@ async fn fetch_raw_message(config: &ImapConfig, folder: &str, uid: u32) -> Resul
             ))
         }
     })
+}
+
+/// Adds a header-fetch response to `summaries`. On a reused connection the
+/// server may slip in flag-only updates for other messages; those carry no
+/// header and must not be saved as blank messages.
+fn push_summary(summaries: &mut Vec<MessageSummary>, fetch: &async_imap::types::Fetch) {
+    if fetch.header().is_some() {
+        summaries.push(summary_from(fetch));
+    }
 }
 
 fn summary_from(fetch: &async_imap::types::Fetch) -> MessageSummary {
@@ -875,25 +885,13 @@ pub(crate) async fn connect(config: &ImapConfig) -> Result<TlsSession> {
 }
 
 async fn connect_ssl(config: &ImapConfig) -> Result<TlsSession> {
-    let tcp = timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((config.host.as_str(), config.port)),
-    )
-    .await
-    .map_err(|_| Error::Imap(format!("connect timed out after {}s", CONNECT_TIMEOUT.as_secs())))?
-    .map_err(|e| Error::Imap(format!("connect: {e}")))?;
+    let tcp = open_tcp(config).await?;
     let tls_stream = tls_handshake(&config.host, tcp).await?;
     finish_login(tls_stream, config).await
 }
 
 async fn connect_starttls(config: &ImapConfig) -> Result<TlsSession> {
-    let tcp = timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((config.host.as_str(), config.port)),
-    )
-    .await
-    .map_err(|_| Error::Imap(format!("connect timed out after {}s", CONNECT_TIMEOUT.as_secs())))?
-    .map_err(|e| Error::Imap(format!("connect: {e}")))?;
+    let tcp = open_tcp(config).await?;
     let mut plain = async_imap::Client::new(tcp);
     plain
         .run_command_and_check_ok("STARTTLS", None)
@@ -902,6 +900,20 @@ async fn connect_starttls(config: &ImapConfig) -> Result<TlsSession> {
     let tcp = plain.into_inner();
     let tls_stream = tls_handshake(&config.host, tcp).await?;
     finish_login(tls_stream, config).await
+}
+
+async fn open_tcp(config: &ImapConfig) -> Result<TcpStream> {
+    let tcp = timeout(
+        CONNECT_TIMEOUT,
+        TcpStream::connect((config.host.as_str(), config.port)),
+    )
+    .await
+    .map_err(|_| Error::Imap(format!("connect timed out after {}s", CONNECT_TIMEOUT.as_secs())))?
+    .map_err(|e| Error::Imap(format!("connect: {e}")))?;
+    // Commands go out in several small writes; without this each one can sit
+    // waiting on the server's delayed ACK.
+    let _ = tcp.set_nodelay(true);
+    Ok(tcp)
 }
 
 async fn tls_handshake(host: &str, tcp: TcpStream) -> Result<TlsStream<TcpStream>> {
