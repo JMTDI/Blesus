@@ -20,7 +20,8 @@ import {
   getAccount,
   getAccountSecrets,
   listAccounts,
-  listMessagesForFolder,
+  listUidsNeedingBody,
+  listMessageAttachments,
   listFoldersForAccount,
   upsertMessageSummary,
   upsertSearchIndex,
@@ -299,32 +300,14 @@ export async function indexAllMail(options?: { forceReOcr?: boolean }): Promise<
 
     for (const folder of realFolders) {
       if (cancelled()) break;
-      const rows = await listMessagesForFolder(folder.id, 999_999).catch(() => []);
-      // A message needs a body fetch if any of:
-      //   • body_fetched_at IS NULL — never tried,
-      //   • body_fetched_at is set but BOTH text_body and html_body are null
-      //     or empty — an earlier fetch attempt completed but produced no
-      //     usable body (timed-out partial response, server returned empty,
-      //     pre-fix code that stamped body_fetched_at without saving the
-      //     body, etc.).
-      // The old `r.body_fetched_at == null` filter missed the second case,
-      // which is the typical state for messages that came in via the
-      // backfill / Phase-1 reprune cycle without ever having had a real
-      // body persisted.
-      const needsBody = (r: typeof rows[number]) => {
-        if (r.body_fetched_at == null) return true;
-        const t = r.text_body?.trim() ?? "";
-        const h = r.html_body?.trim() ?? "";
-        return t.length === 0 && h.length === 0;
-      };
-      const unindexed = rows.filter(needsBody);
-      if (unindexed.length === 0) continue;
+      const uids = await listUidsNeedingBody(folder.id).catch(() => [] as number[]);
+      if (uids.length === 0) continue;
       const key = `${folder.accountId}::${folder.path}`;
       byFolder.set(key, {
         accountId: folder.accountId,
         folderId: folder.id,
         folderPath: folder.path,
-        uids: unindexed.map((r) => r.imap_uid),
+        uids,
       });
     }
     // Log so we can see how many bodies the new exhaustive filter has queued
@@ -548,11 +531,10 @@ export async function extractAllAttachments(
     for (const folder of folders) {
       if (signal?.aborted) return;
 
-      const messages = await listMessagesForFolder(folder.id, 999_999).catch(() => []);
+      // has_attachments is unreliable (hardcoded false in IMAP summary fetch),
+      // so rely only on attachments_json being non-null (set when body was downloaded).
+      const messages = await listMessageAttachments(folder.id).catch(() => []);
       for (const msg of messages) {
-        // has_attachments is unreliable (hardcoded false in IMAP summary fetch),
-        // so rely only on attachments_json being non-null (set when body was downloaded).
-        if (!msg.attachments_json) continue;
         let atts: Attachment[];
         try {
           atts = JSON.parse(msg.attachments_json) as Attachment[];

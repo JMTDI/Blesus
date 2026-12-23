@@ -13,8 +13,8 @@ import {
   getAccount,
   getAccountSecrets,
   listDueScheduledSends,
-  listMessagesForFolder,
-  updateMessageFlags,
+  listSnoozedMessages,
+  setMessageFlagList,
   type DraftMode,
 } from "@/lib/db";
 import { getSnoozeUntil, isSnoozeFlag } from "@/lib/snooze";
@@ -254,9 +254,8 @@ export default function App() {
         for (const folder of accounts.folders) {
           if (folder.id <= 0) continue; // synthetic
           if (folder.specialUse !== "inbox") continue; // only check Inbox to keep this cheap
-          const rows = await listMessagesForFolder(folder.id, 500);
+          const rows = await listSnoozedMessages(folder.id);
           for (const r of rows) {
-            if (!r.flags) continue;
             let parsed: string[] = [];
             try {
               parsed = JSON.parse(r.flags) as string[];
@@ -266,9 +265,7 @@ export default function App() {
             const until = getSnoozeUntil(parsed);
             if (until == null) continue;
             if (until * 1000 > Date.now()) continue;
-            // Deadline passed — strip every snooze keyword we find. The
-            // local DB row gets cleared on the next sync; for now we just
-            // tell the server.
+            // Deadline passed — strip every snooze keyword we find.
             try {
               const account = await getAccount(folder.accountId);
               if (!account) continue;
@@ -280,20 +277,15 @@ export default function App() {
                 password: secrets.imapPassword,
                 security: account.imap_security,
               } as const;
-              const snoozeFlags = parsed.filter(isSnoozeFlag);
-              for (const f of snoozeFlags) {
-                await ipc
-                  .imapSetFlags(config, folder.path, r.imap_uid, [f], "remove")
-                  .catch(() => {});
+              for (const f of parsed.filter(isSnoozeFlag)) {
+                await ipc.imapSetFlags(config, folder.path, r.imap_uid, [f], "remove");
               }
-              // Also clear them from the local row so the UI re-surfaces the
-              // thread immediately, before the next sync round-trip.
-              const remaining = parsed.filter((f) => !isSnoozeFlag(f));
-              await updateMessageFlags(folder.id, r.imap_uid, {}).catch(() => {});
-              // updateMessageFlags doesn't take a flags blob; do a raw write
-              // by re-using upsertMessageSummary at next sync. For now the
-              // local copy still has the keyword until the server confirms.
-              void remaining;
+              // Skipped if a removal call fails, so it's retried next tick.
+              await setMessageFlagList(
+                folder.id,
+                r.imap_uid,
+                parsed.filter((f) => !isSnoozeFlag(f)),
+              );
             } catch (err) {
               console.warn("snooze checker: IMAP unset failed", err);
             }

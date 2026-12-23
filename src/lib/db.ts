@@ -1521,6 +1521,19 @@ export interface StoredMessage {
   body_fetched_at: number | null;
 }
 
+/** A message row without its heavy columns, for lists and threading. */
+export type StoredMessageSummary = Omit<
+  StoredMessage,
+  "html_body" | "text_body" | "attachments_json"
+>;
+
+const SUMMARY_COLUMNS = `id, thread_id, account_id, folder_id, imap_uid,
+  message_id_header, in_reply_to, references_header,
+  from_address, to_addresses, cc_addresses, bcc_addresses,
+  subject, snippet, received_at, flags,
+  is_unread, is_starred, is_important, has_attachments, is_bulk, is_auto,
+  body_fetched_at`;
+
 export interface UpsertMessageInput {
   accountId: number;
   folderId: number;
@@ -1623,10 +1636,10 @@ export async function upsertMessageSummary(input: UpsertMessageInput): Promise<v
 export async function listMessagesForFolder(
   folderId: number,
   limit = 50,
-): Promise<StoredMessage[]> {
+): Promise<StoredMessageSummary[]> {
   const db = await getDb();
-  return db.select<StoredMessage[]>(
-    `SELECT * FROM messages
+  return db.select<StoredMessageSummary[]>(
+    `SELECT ${SUMMARY_COLUMNS} FROM messages
       WHERE folder_id = $1
       ORDER BY received_at DESC NULLS LAST, imap_uid DESC
       LIMIT $2`,
@@ -1634,10 +1647,60 @@ export async function listMessagesForFolder(
   );
 }
 
-export async function listAllStarredMessages(limit = 500): Promise<StoredMessage[]> {
+/** UIDs with no usable body yet: never fetched, or fetched but empty. */
+export async function listUidsNeedingBody(folderId: number): Promise<number[]> {
   const db = await getDb();
-  return db.select<StoredMessage[]>(
-    `SELECT * FROM messages
+  const rows = await db.select<{ imap_uid: number }[]>(
+    `SELECT imap_uid FROM messages
+      WHERE folder_id = $1
+        AND (body_fetched_at IS NULL
+             OR (TRIM(COALESCE(text_body, ''), ' ' || char(9, 10, 13)) = ''
+                 AND TRIM(COALESCE(html_body, ''), ' ' || char(9, 10, 13)) = ''))
+      ORDER BY received_at DESC NULLS LAST, imap_uid DESC`,
+    [folderId],
+  );
+  return rows.map((r) => r.imap_uid);
+}
+
+export async function listMessageAttachments(
+  folderId: number,
+): Promise<{ imap_uid: number; message_id_header: string | null; attachments_json: string }[]> {
+  const db = await getDb();
+  return db.select(
+    `SELECT imap_uid, message_id_header, attachments_json FROM messages
+      WHERE folder_id = $1 AND attachments_json IS NOT NULL
+      ORDER BY received_at DESC NULLS LAST, imap_uid DESC`,
+    [folderId],
+  );
+}
+
+export async function listSnoozedMessages(
+  folderId: number,
+): Promise<{ imap_uid: number; flags: string }[]> {
+  const db = await getDb();
+  return db.select(
+    `SELECT imap_uid, flags FROM messages
+      WHERE folder_id = $1 AND flags LIKE '%-SnoozedUntil:%'`,
+    [folderId],
+  );
+}
+
+export async function setMessageFlagList(
+  folderId: number,
+  imapUid: number,
+  flags: string[],
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE messages SET flags = $1 WHERE folder_id = $2 AND imap_uid = $3`,
+    [JSON.stringify(flags), folderId, imapUid],
+  );
+}
+
+export async function listAllStarredMessages(limit = 500): Promise<StoredMessageSummary[]> {
+  const db = await getDb();
+  return db.select<StoredMessageSummary[]>(
+    `SELECT ${SUMMARY_COLUMNS} FROM messages
       WHERE is_starred = 1
       ORDER BY received_at DESC NULLS LAST, imap_uid DESC
       LIMIT $1`,

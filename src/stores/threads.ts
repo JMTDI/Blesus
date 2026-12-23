@@ -25,7 +25,7 @@ import {
   upsertMessageSummary,
   upsertSearchIndex,
   type StoredAccount,
-  type StoredMessage,
+  type StoredMessageSummary,
   type StoredRule,
 } from "@/lib/db";
 import { isSnoozedNow, snoozeKeyword, SNOOZE_REMOVE_GLOBS } from "@/lib/snooze";
@@ -528,7 +528,7 @@ function groupSummariesIntoThreads(
 }
 
 function groupMessagesIntoThreads(
-  rows: StoredMessage[],
+  rows: StoredMessageSummary[],
   accountId: number,
   folderId: number,
   isolatedUids?: Set<number>,
@@ -1233,7 +1233,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     try {
       const all = await listAllStarredMessages(500);
       // Group messages by (accountId, folderId) and thread each group.
-      const grouped = new Map<string, StoredMessage[]>();
+      const grouped = new Map<string, StoredMessageSummary[]>();
       for (const msg of all) {
         const key = `${msg.account_id}:${msg.folder_id}`;
         if (!grouped.has(key)) grouped.set(key, []);
