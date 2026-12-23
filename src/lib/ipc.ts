@@ -58,6 +58,7 @@ export interface Folder {
 export interface FolderStatus {
   unseen: number;
   total: number;
+  uidNext: number | null;
 }
 
 export interface MessageSummary {

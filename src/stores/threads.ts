@@ -22,8 +22,10 @@ import {
   upsertAttachmentText,
   seedContact,
   updateMessageFlags,
-  upsertMessageSummary,
-  upsertSearchIndex,
+  upsertMessageSummaries,
+  upsertSearchIndexEntries,
+  type SearchIndexEntry,
+  type UpsertMessageInput,
   type StoredAccount,
   type StoredMessageSummary,
   type StoredRule,
@@ -81,12 +83,13 @@ interface ThreadsState {
   loadingMore: boolean;
   hasMore: boolean;
   error: string | null;
+  /** Resolves false when the server refresh failed. */
   fetchFolder: (
     accountId: number,
     folderPath: string,
     folderId: number,
     options?: FetchFolderOptions,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   loadMore: (
     accountId: number,
     folderPath: string,
@@ -879,42 +882,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // ── Phase 3: persist to DB ──────────────────────────────────────────
       // Skip if we still have a synthetic folder id — would violate the FK.
       // Should only happen on the very first sync of a brand-new account.
-      // Collect upsert promises so the DB re-read below sees the new rows.
-      // (loadMore already does this; keeping fetchFolder consistent.)
-      const upsertPromises: Promise<void>[] = [];
-      if (folderId > 0) {
-        for (const s of summaries) {
-          upsertPromises.push(
-            upsertMessageSummary({
-              accountId,
-              folderId,
-              imapUid: s.uid,
-              messageIdHeader: s.messageId || null,
-              inReplyTo: s.inReplyTo || null,
-              referencesHeader: (s.references ?? []).length > 0 ? (s.references ?? []).join(" ") : null,
-              fromAddress: s.from,
-              toAddresses: s.to.join(", "),
-              ccAddresses: s.cc && s.cc.length > 0 ? s.cc.join(", ") : null,
-              bccAddresses: s.bcc && s.bcc.length > 0 ? s.bcc.join(", ") : null,
-              subject: s.subject,
-              snippet: s.snippet,
-              receivedAt: s.date,
-              flags: s.flags,
-              isUnread: !s.flags.includes("Seen"),
-              // Don't overwrite is_starred if a toggleStar is in flight for this UID —
-              // the IDLE-triggered refetch may race the IMAP UID STORE and re-stamp
-              // the old server value before the flag change has propagated.
-              isStarred: starInFlight.has(`${folderId}:${s.uid}`)
-                ? undefined
-                : s.flags.includes("Flagged"),
-              isImportant: false,
-              hasAttachments: s.hasAttachments,
-              isBulk: s.isBulk,
-              isAuto: s.isAuto,
-            }).catch((err) => console.warn("upsertMessageSummary failed", err)),
-          );
-        }
-      }
+      // Awaited below so the DB re-read sees the new rows.
+      const saved = folderId > 0
+        ? upsertMessageSummaries(summaries.map((s) => toMessageRow(s, accountId, folderId)))
+            .catch((err) => console.warn("upsertMessageSummaries failed", err))
+        : Promise.resolve();
 
       // ── Apply rules to genuinely new messages ──────────────────────────
       // `prev` (set further up) is the high-water UID we'd seen before.
@@ -960,19 +932,10 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // Keep the existing search_index in lockstep so the search overlay
       // continues to work without a code change. This duplicates the data
       // until search migrates to messages_fts, which is acceptable for now.
+      void upsertSearchIndexEntries(
+        summaries.map((s) => toSearchEntry(s, accountId, folderPath)),
+      ).catch(() => {});
       for (const s of summaries) {
-        void upsertSearchIndex({
-          accountId,
-          folderPath,
-          imapUid: s.uid,
-          messageIdHeader: s.messageId || null,
-          subject: s.subject,
-          fromAddress: s.from,
-          toAddresses: s.to.join(", "),
-          snippet: s.snippet,
-          receivedAt: s.date,
-        }).catch(() => {});
-
         // OCR backfill: for messages moved between folders (new UID assigned),
         // check OCR cache by Message-ID and write attachment_text if found.
         // This makes moved messages searchable in Trash, Archive, etc. without
@@ -998,7 +961,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       }
 
       // Await message upserts so the DB re-read below sees the new rows.
-      if (upsertPromises.length > 0) await Promise.all(upsertPromises);
+      await saved;
 
       // Don't overwrite rawThreads here — the DB re-read below will set it
       // with full coverage. Using IMAP-only summaries as rawThreads would
@@ -1139,32 +1102,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
                     }
                     if (gapSummaries.length === 0) break;
 
-                    await Promise.all(gapSummaries.map((s) =>
-                      upsertMessageSummary({
-                        accountId,
-                        folderId,
-                        imapUid: s.uid,
-                        messageIdHeader: s.messageId || null,
-                        inReplyTo: s.inReplyTo || null,
-                        referencesHeader: (s.references ?? []).length > 0 ? (s.references ?? []).join(" ") : null,
-                        fromAddress: s.from,
-                        toAddresses: s.to.join(", "),
-                        ccAddresses: s.cc && s.cc.length > 0 ? s.cc.join(", ") : null,
-                        bccAddresses: s.bcc && s.bcc.length > 0 ? s.bcc.join(", ") : null,
-                        subject: s.subject,
-                        snippet: s.snippet,
-                        receivedAt: s.date,
-                        flags: s.flags,
-                        isUnread: !s.flags.includes("Seen"),
-                        isStarred: starInFlight.has(`${folderId}:${s.uid}`)
-                          ? undefined
-                          : s.flags.includes("Flagged"),
-                        isImportant: false,
-                        hasAttachments: s.hasAttachments,
-                        isBulk: s.isBulk,
-                        isAuto: s.isAuto,
-                      }).catch(() => {}),
-                    ));
+                    await upsertMessageSummaries(
+                      gapSummaries.map((s) => toMessageRow(s, accountId, folderId)),
+                    ).catch(() => {});
 
                     // Advance page counter so loadMore won't re-fetch these pages
                     const latestPage = pageCountByFolder.get(key) ?? 1;
@@ -1225,7 +1165,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
             : { ...state, error: String(err), loading: false, threads: [] },
         );
       }
+      return false;
     }
+    return true;
   },
 
   fetchAllStarred: async () => {
@@ -1276,45 +1218,12 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // Persist into the same messages table so the cache picks them up on
       // next cold-start. Same shape as fetchFolder's persist branch.
       if (folderId > 0) {
-        for (const s of summaries) {
-          void upsertMessageSummary({
-            accountId,
-            folderId,
-            imapUid: s.uid,
-            messageIdHeader: s.messageId || null,
-            inReplyTo: s.inReplyTo || null,
-            referencesHeader:
-              (s.references ?? []).length > 0 ? (s.references ?? []).join(" ") : null,
-            fromAddress: s.from,
-            toAddresses: s.to.join(", "),
-            ccAddresses: s.cc && s.cc.length > 0 ? s.cc.join(", ") : null,
-            bccAddresses: s.bcc && s.bcc.length > 0 ? s.bcc.join(", ") : null,
-            subject: s.subject,
-            snippet: s.snippet,
-            receivedAt: s.date,
-            flags: s.flags,
-            isUnread: !s.flags.includes("Seen"),
-            isStarred: starInFlight.has(`${folderId}:${s.uid}`)
-              ? undefined
-              : s.flags.includes("Flagged"),
-            isImportant: false,
-            hasAttachments: s.hasAttachments,
-            isBulk: s.isBulk,
-            isAuto: s.isAuto,
-          }).catch(() => {});
-
-          void upsertSearchIndex({
-            accountId,
-            folderPath,
-            imapUid: s.uid,
-            messageIdHeader: s.messageId || null,
-            subject: s.subject,
-            fromAddress: s.from,
-            toAddresses: s.to.join(", "),
-            snippet: s.snippet,
-            receivedAt: s.date,
-          }).catch(() => {});
-        }
+        void upsertMessageSummaries(
+          summaries.map((s) => toMessageRow(s, accountId, folderId)),
+        ).catch(() => {});
+        void upsertSearchIndexEntries(
+          summaries.map((s) => toSearchEntry(s, accountId, folderPath)),
+        ).catch(() => {});
       }
 
       // Re-cohort the merged set (cached + just-fetched) so threading is
@@ -1369,50 +1278,14 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       );
       // Persist the new page so the merged view + future cold-start include it.
       if (folderId > 0) {
-        const upserts: Promise<void>[] = [];
-        for (const s of summaries) {
-          upserts.push(
-            upsertMessageSummary({
-              accountId,
-              folderId,
-              imapUid: s.uid,
-              messageIdHeader: s.messageId || null,
-              inReplyTo: s.inReplyTo || null,
-              referencesHeader: (s.references ?? []).length > 0 ? (s.references ?? []).join(" ") : null,
-              fromAddress: s.from,
-              toAddresses: s.to.join(", "),
-              ccAddresses: s.cc && s.cc.length > 0 ? s.cc.join(", ") : null,
-              bccAddresses: s.bcc && s.bcc.length > 0 ? s.bcc.join(", ") : null,
-              subject: s.subject,
-              snippet: s.snippet,
-              receivedAt: s.date,
-              flags: s.flags,
-              isUnread: !s.flags.includes("Seen"),
-              isStarred: starInFlight.has(`${folderId}:${s.uid}`)
-                ? undefined
-                : s.flags.includes("Flagged"),
-              isImportant: false,
-              hasAttachments: s.hasAttachments,
-              isBulk: s.isBulk,
-              isAuto: s.isAuto,
-            }).catch(() => {}),
-          );
-
-          void upsertSearchIndex({
-            accountId,
-            folderPath,
-            imapUid: s.uid,
-            messageIdHeader: s.messageId || null,
-            subject: s.subject,
-            fromAddress: s.from,
-            toAddresses: s.to.join(", "),
-            snippet: s.snippet,
-            receivedAt: s.date,
-          }).catch(() => {});
-        }
-        // Wait for all upserts to complete before re-reading the DB,
-        // otherwise the newly fetched old messages won't be present yet.
-        await Promise.all(upserts);
+        void upsertSearchIndexEntries(
+          summaries.map((s) => toSearchEntry(s, accountId, folderPath)),
+        ).catch(() => {});
+        // Wait for the save before re-reading the DB, otherwise the newly
+        // fetched old messages won't be present yet.
+        await upsertMessageSummaries(
+          summaries.map((s) => toMessageRow(s, accountId, folderId)),
+        ).catch(() => {});
       }
 
       // Re-cohort everything we have on disk so threading stays correct
@@ -2991,39 +2864,58 @@ export async function syncFolderToDb(
     const secrets = await getAccountSecrets(accountId);
     const config = imapConfigFor(account, secrets.imapPassword);
     const summaries = await ipc.imapSearchBySubject(config, folderPath, subject);
-    // Await all upserts before returning so the caller can immediately re-query
+    // Await the save before returning so the caller can immediately re-query
     // the DB and see the newly persisted rows.
-    await Promise.all(
-      summaries.map((s) =>
-        upsertMessageSummary({
-          accountId,
-          folderId,
-          imapUid: s.uid,
-          messageIdHeader: s.messageId || null,
-          inReplyTo: s.inReplyTo || null,
-          referencesHeader: (s.references ?? []).length > 0 ? (s.references ?? []).join(" ") : null,
-          fromAddress: s.from,
-          toAddresses: s.to.join(", "),
-          ccAddresses: s.cc && s.cc.length > 0 ? s.cc.join(", ") : null,
-          bccAddresses: s.bcc && s.bcc.length > 0 ? s.bcc.join(", ") : null,
-          subject: s.subject,
-          snippet: s.snippet,
-          receivedAt: s.date,
-          flags: s.flags,
-          isUnread: !s.flags.includes("Seen"),
-          isStarred: starInFlight.has(`${folderId}:${s.uid}`)
-            ? undefined
-            : s.flags.includes("Flagged"),
-          isImportant: false,
-          hasAttachments: s.hasAttachments,
-          isBulk: s.isBulk,
-          isAuto: s.isAuto,
-        }).catch(() => {}),
-      ),
+    await upsertMessageSummaries(
+      summaries.map((s) => toMessageRow(s, accountId, folderId)),
     );
   } catch {
     // Best-effort — do not propagate
   }
+}
+
+function toMessageRow(s: MessageSummary, accountId: number, folderId: number): UpsertMessageInput {
+  return {
+    accountId,
+    folderId,
+    imapUid: s.uid,
+    messageIdHeader: s.messageId || null,
+    inReplyTo: s.inReplyTo || null,
+    referencesHeader: (s.references ?? []).length > 0 ? (s.references ?? []).join(" ") : null,
+    fromAddress: s.from,
+    toAddresses: s.to.join(", "),
+    ccAddresses: s.cc && s.cc.length > 0 ? s.cc.join(", ") : null,
+    bccAddresses: s.bcc && s.bcc.length > 0 ? s.bcc.join(", ") : null,
+    subject: s.subject,
+    snippet: s.snippet,
+    receivedAt: s.date,
+    flags: s.flags,
+    isUnread: !s.flags.includes("Seen"),
+    // Don't overwrite is_starred if a toggleStar is in flight for this UID —
+    // the IDLE-triggered refetch may race the IMAP UID STORE and re-stamp
+    // the old server value before the flag change has propagated.
+    isStarred: starInFlight.has(`${folderId}:${s.uid}`)
+      ? undefined
+      : s.flags.includes("Flagged"),
+    isImportant: false,
+    hasAttachments: s.hasAttachments,
+    isBulk: s.isBulk,
+    isAuto: s.isAuto,
+  };
+}
+
+function toSearchEntry(s: MessageSummary, accountId: number, folderPath: string): SearchIndexEntry {
+  return {
+    accountId,
+    folderPath,
+    imapUid: s.uid,
+    messageIdHeader: s.messageId || null,
+    subject: s.subject,
+    fromAddress: s.from,
+    toAddresses: s.to.join(", "),
+    snippet: s.snippet,
+    receivedAt: s.date,
+  };
 }
 
 function imapConfigFor(account: StoredAccount, password: string): ImapConfig {

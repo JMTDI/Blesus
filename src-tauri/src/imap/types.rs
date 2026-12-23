@@ -36,6 +36,8 @@ pub enum ImapSecurity {
 pub struct FolderStatus {
     pub unseen: u32,
     pub total: u32,
+    /// UID the next new message will get; unchanged means nothing arrived.
+    pub uid_next: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]

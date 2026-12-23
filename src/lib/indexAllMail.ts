@@ -23,8 +23,8 @@ import {
   listUidsNeedingBody,
   listMessageAttachments,
   listFoldersForAccount,
-  upsertMessageSummary,
-  upsertSearchIndex,
+  upsertMessageSummaries,
+  upsertSearchIndexEntries,
   setMessageBody,
   upsertSearchBody,
   upsertAttachmentText,
@@ -199,50 +199,46 @@ export async function indexAllMail(options?: { forceReOcr?: boolean }): Promise<
 
         for (const s of summaries) seenUids.push(s.uid);
 
-        await Promise.all(
-          summaries.map((s) =>
-            upsertMessageSummary({
-              accountId: folder.accountId,
-              folderId: folder.id,
-              imapUid: s.uid,
-              messageIdHeader: s.messageId || null,
-              inReplyTo: s.inReplyTo || null,
-              referencesHeader:
-                (s.references ?? []).length > 0
-                  ? (s.references ?? []).join(" ")
-                  : null,
-              fromAddress: s.from ?? "",
-              toAddresses: s.to.join(", "),
-              subject: s.subject,
-              snippet: s.snippet,
-              receivedAt: s.date,
-              flags: s.flags,
-              isUnread: !s.flags.includes("Seen"),
-              isStarred: s.flags.includes("Flagged"),
-              isImportant: false,
-              hasAttachments: s.hasAttachments,
-              isBulk: isBulk(s.flags),
-              isAuto: isAuto(s.from ?? ""),
-            }).catch(() => {}),
-          ),
-        );
+        await upsertMessageSummaries(
+          summaries.map((s) => ({
+            accountId: folder.accountId,
+            folderId: folder.id,
+            imapUid: s.uid,
+            messageIdHeader: s.messageId || null,
+            inReplyTo: s.inReplyTo || null,
+            referencesHeader:
+              (s.references ?? []).length > 0
+                ? (s.references ?? []).join(" ")
+                : null,
+            fromAddress: s.from ?? "",
+            toAddresses: s.to.join(", "),
+            subject: s.subject,
+            snippet: s.snippet,
+            receivedAt: s.date,
+            flags: s.flags,
+            isUnread: !s.flags.includes("Seen"),
+            isStarred: s.flags.includes("Flagged"),
+            isImportant: false,
+            hasAttachments: s.hasAttachments,
+            isBulk: isBulk(s.flags),
+            isAuto: isAuto(s.from ?? ""),
+          })),
+        ).catch(() => {});
 
         // Also keep search_index in lockstep
-        await Promise.all(
-          summaries.map((s) =>
-            upsertSearchIndex({
-              accountId: folder.accountId,
-              folderPath: folder.path,
-              imapUid: s.uid,
-              messageIdHeader: s.messageId || null,
-              subject: s.subject,
-              fromAddress: s.from ?? "",
-              toAddresses: s.to.join(", "),
-              snippet: s.snippet,
-              receivedAt: s.date,
-            }).catch(() => {}),
-          ),
-        );
+        await upsertSearchIndexEntries(
+          summaries.map((s) => ({
+            accountId: folder.accountId,
+            folderPath: folder.path,
+            imapUid: s.uid,
+            messageIdHeader: s.messageId || null,
+            subject: s.subject,
+            fromAddress: s.from ?? "",
+            toAddresses: s.to.join(", "),
+            snippet: s.snippet,
+            receivedAt: s.date,
+          })),
+        ).catch(() => {});
 
         offset += summaries.length || HEADER_BATCH; // avoid infinite loop if server returns nothing
         if (summaries.length < HEADER_BATCH) break; // last page
@@ -770,7 +766,7 @@ export async function indexNewArrivals(
         // Get message_id_header — use a folder-scoped DB lookup so we get the
         // correct row. imap_uid is only unique per folder, not globally, so
         // omitting folderPath from the lookup returns the wrong row after a MOVE.
-        // upsertMessageSummary runs before indexNewArrivals so the row exists.
+        // upsertMessageSummaries runs before indexNewArrivals so the row exists.
         const messageIdHeader = await getMessageIdHeaderForUid(accountId, uid, folderPath).catch(() => null);
 
         // Check if all attachments are already cached (e.g. message moved
@@ -871,7 +867,7 @@ export async function indexNewArrivals(
         // extracted — e.g. image-only PDFs with empty OCR, or messages with
         // no indexable attachments but body already fetched).
         // Pass messageIdHeader so attachment_text_cache is written immediately
-        // without racing against upsertSearchIndex populating message_id_header.
+        // without racing against upsertSearchIndexEntries populating message_id_header.
         await upsertAttachmentText(
           accountId, folderPath, uid,
           attachmentTexts.length > 0 ? attachmentTexts.join("\n\n") : "",

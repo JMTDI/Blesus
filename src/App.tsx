@@ -161,6 +161,8 @@ export default function App() {
   // device.
   useEffect(() => {
     let cancelled = false;
+    // Inbox folder id → UIDNEXT at its last background sync.
+    const syncedUidNext = new Map<number, number>();
     async function tick() {
       if (cancelled) return;
       const accountsState = useAccountsStore.getState();
@@ -208,13 +210,24 @@ export default function App() {
             // rules fire (moving messages to their target folders) even while
             // the user stays in another folder.  rulesOnly: true means we
             // fetch + process rules but never touch the visible thread list.
+            // Only when something new has arrived since the last such fetch:
+            // mail that merely stays unread must not re-sync every tick.
             const { activeFolderId } = useAccountsStore.getState();
-            if (status.unseen > 0 && activeFolderId !== folder.id) {
+            const { uidNext } = status;
+            if (
+              status.unseen > 0 &&
+              activeFolderId !== folder.id &&
+              (uidNext == null || syncedUidNext.get(folder.id) !== uidNext)
+            ) {
+              if (uidNext != null) syncedUidNext.set(folder.id, uidNext);
               void useThreadsStore
                 .getState()
                 .fetchFolder(folder.accountId, folder.path, folder.id, {
                   silent: true,
                   rulesOnly: true,
+                })
+                .then((ok) => {
+                  if (!ok) syncedUidNext.delete(folder.id);
                 });
             }
           } catch {

@@ -770,22 +770,33 @@ export interface SearchIndexEntry {
   receivedAt: number | null;
 }
 
-export async function upsertSearchIndex(e: SearchIndexEntry): Promise<void> {
+/** Rows per multi-row INSERT; keeps well under SQLite's bound-parameter limit. */
+const UPSERT_CHUNK = 100;
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+export async function upsertSearchIndexEntries(entries: SearchIndexEntry[]): Promise<void> {
   const db = await getDb();
-  await db.execute(
-    `INSERT INTO search_index (
-       account_id, folder_path, imap_uid,
-       message_id_header,
-       subject, from_address, to_addresses, snippet, received_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-     ON CONFLICT(account_id, folder_path, imap_uid) DO UPDATE SET
-       message_id_header = COALESCE(excluded.message_id_header, search_index.message_id_header),
-       subject = excluded.subject,
-       from_address = excluded.from_address,
-       to_addresses = excluded.to_addresses,
-       snippet = excluded.snippet,
-       received_at = excluded.received_at`,
-    [
+  for (const rows of chunk(entries, UPSERT_CHUNK)) {
+    try {
+      await insertSearchRows(db, rows);
+    } catch (err) {
+      console.warn("batch search-index save failed, retrying row by row", err);
+      for (const row of rows) {
+        await insertSearchRows(db, [row]).catch(() => {});
+      }
+    }
+  }
+}
+
+async function insertSearchRows(db: Database, entries: SearchIndexEntry[]): Promise<void> {
+  const params: unknown[] = [];
+  const tuples = entries.map((e) => {
+    const values = [
       e.accountId,
       e.folderPath,
       e.imapUid,
@@ -795,22 +806,49 @@ export async function upsertSearchIndex(e: SearchIndexEntry): Promise<void> {
       e.toAddresses,
       e.snippet,
       e.receivedAt,
-    ],
+    ];
+    const base = params.length;
+    params.push(...values);
+    return `(${values.map((_, i) => `$${base + i + 1}`).join(",")})`;
+  });
+  await db.execute(
+    `INSERT INTO search_index (
+       account_id, folder_path, imap_uid,
+       message_id_header,
+       subject, from_address, to_addresses, snippet, received_at
+     ) VALUES ${tuples.join(", ")}
+     ON CONFLICT(account_id, folder_path, imap_uid) DO UPDATE SET
+       message_id_header = COALESCE(excluded.message_id_header, search_index.message_id_header),
+       subject = excluded.subject,
+       from_address = excluded.from_address,
+       to_addresses = excluded.to_addresses,
+       snippet = excluded.snippet,
+       received_at = excluded.received_at`,
+    params,
   );
-  // If this row already has attachment_text (e.g. was stamped by a prior scan)
+  // If a row already has attachment_text (e.g. was stamped by a prior scan)
   // and we now have the message_id_header, backfill attachment_text_cache so
   // future moves can find the cached text without rescanning. This handles the
   // case where migration 29 couldn't backfill a row because message_id_header
   // wasn't available at migration time.
-  if (e.messageIdHeader) {
+  const byFolder = new Map<string, SearchIndexEntry[]>();
+  for (const e of entries) {
+    if (!e.messageIdHeader) continue;
+    const key = `${e.accountId}:${e.folderPath}`;
+    byFolder.set(key, [...(byFolder.get(key) ?? []), e]);
+  }
+  for (const group of byFolder.values()) {
+    const first = group[0]!;
+    const uids = group.map((_, i) => `$${i + 3}`).join(",");
     await db.execute(
       `INSERT INTO attachment_text_cache (account_id, message_id_header, attachment_text, updated_at)
-         SELECT $1, $2, attachment_text, unixepoch()
+         SELECT account_id, message_id_header, attachment_text, unixepoch()
            FROM search_index
-          WHERE account_id = $1 AND folder_path = $3 AND imap_uid = $4
+          WHERE account_id = $1 AND folder_path = $2 AND imap_uid IN (${uids})
+            AND message_id_header IS NOT NULL
             AND attachment_text IS NOT NULL AND length(attachment_text) > 0
        ON CONFLICT(account_id, message_id_header) DO NOTHING`,
-      [e.accountId, e.messageIdHeader, e.folderPath, e.imapUid],
+      [first.accountId, first.folderPath, ...group.map((e) => e.imapUid)],
     ).catch(() => {});
   }
 }
@@ -826,7 +864,7 @@ export async function upsertSearchBody(
   // before bodies are fetched). If no si row exists yet (e.g. the message was
   // saved by the per-message-open flow or the send/append flow that bypass
   // Phase 1), INSERT a minimal row so the body text becomes searchable.
-  // Subject/from/to are filled later by upsertSearchIndex / the next reindex
+  // Subject/from/to are filled later by upsertSearchIndexEntries / the next reindex
   // backfill — meanwhile FTS can still match against text_body.
   const updated = await db.execute(
     `UPDATE search_index SET text_body = $4
@@ -883,11 +921,11 @@ export async function upsertAttachmentText(
   messageIdHeader?: string | null,
 ): Promise<void> {
   const db = await getDb();
-  // First try to update an existing row (the common case — upsertSearchIndex
+  // First try to update an existing row (the common case — upsertSearchIndexEntries
   // always runs before upsertAttachmentText in fetchFolder). If no row exists
-  // yet (rare race where indexNewArrivals fires before upsertSearchIndex), fall
+  // yet (rare race where indexNewArrivals fires before upsertSearchIndexEntries), fall
   // back to an INSERT that includes a sentinel subject so the row is never
-  // returned as "unknown" — upsertSearchIndex will overwrite it shortly after.
+  // returned as "unknown" — upsertSearchIndexEntries will overwrite it shortly after.
   const updated = await db.execute(
     `UPDATE search_index
         SET attachment_text = $4,
@@ -897,7 +935,7 @@ export async function upsertAttachmentText(
   );
   if ((updated.rowsAffected ?? 0) === 0) {
     // Row doesn't exist yet — insert a minimal placeholder. Do NOT set subject
-    // or from_address here; leave them null so they're filled by upsertSearchIndex.
+    // or from_address here; leave them null so they're filled by upsertSearchIndexEntries.
     await db.execute(
       `INSERT OR IGNORE INTO search_index (account_id, folder_path, imap_uid, attachment_text, attachments_indexed_at)
           VALUES ($1, $2, $3, $4, unixepoch())`,
@@ -911,7 +949,7 @@ export async function upsertAttachmentText(
   // are always found without rescanning.
   //
   // We use the caller-supplied messageIdHeader (preferred, avoids a DB round-
-  // trip and the race with upsertSearchIndex) or fall back to reading it from
+  // trip and the race with upsertSearchIndexEntries) or fall back to reading it from
   // search_index if not provided.
   if (attachmentText && attachmentText.length > 0) {
     let msgId = messageIdHeader ?? null;
@@ -1186,7 +1224,7 @@ export async function backfillSearchIndexFromMessages(): Promise<number> {
   // to function. Including it would make this whole backfill fail if the
   // migration somehow didn't apply (which happened in older builds), losing
   // the entire fix's effect. The column gets populated later by
-  // upsertSearchIndex during normal sync, and migration 28's own UPDATE.
+  // upsertSearchIndexEntries during normal sync, and migration 28's own UPDATE.
   await db.execute(
     `INSERT OR IGNORE INTO search_index (
        account_id, folder_path, imap_uid,
@@ -1565,10 +1603,62 @@ export interface UpsertMessageInput {
  * are filled later by setMessageBody when the user opens the message.
  * Star / unread / important are updated on conflict so server-side flag
  * changes are reflected locally on the next sync.
+ *
+ * Saves each chunk in one statement. If a chunk fails, its rows are retried
+ * one at a time so a single bad row doesn't lose the rest.
  */
-export async function upsertMessageSummary(input: UpsertMessageInput): Promise<void> {
+export async function upsertMessageSummaries(inputs: UpsertMessageInput[]): Promise<void> {
   const db = await getDb();
-  const subjectNorm = input.subjectNormalized ?? normalizeSubject(input.subject);
+  for (const rows of chunk(inputs, UPSERT_CHUNK)) {
+    try {
+      await insertMessageRows(db, rows);
+    } catch (err) {
+      console.warn("batch message save failed, retrying row by row", err);
+      for (const row of rows) {
+        await insertMessageRows(db, [row]).catch((e) =>
+          console.warn("message save failed", e),
+        );
+      }
+    }
+  }
+}
+
+async function insertMessageRows(db: Database, inputs: UpsertMessageInput[]): Promise<void> {
+  const params: unknown[] = [];
+  const tuples = inputs.map((input) => {
+    const values = [
+      input.accountId,
+      input.folderId,
+      input.imapUid,
+      input.messageIdHeader ?? null,
+      input.inReplyTo ?? null,
+      input.referencesHeader ?? null,
+      input.fromAddress,
+      input.toAddresses,
+      input.ccAddresses ?? null,
+      input.bccAddresses ?? null,
+      input.subject,
+      input.subjectNormalized ?? normalizeSubject(input.subject),
+      input.snippet,
+      // Fall back to current time if the server didn't provide a date, so
+      // the message still sorts near the top rather than NULL-sorting to the bottom.
+      input.receivedAt ?? Math.floor(Date.now() / 1000),
+      JSON.stringify(input.flags),
+      input.isUnread ? 1 : 0,
+      input.isStarred === undefined ? null : input.isStarred ? 1 : 0,
+      input.isImportant ? 1 : 0,
+      input.hasAttachments ? 1 : 0,
+      input.isBulk ? 1 : 0,
+      input.isAuto ? 1 : 0,
+    ];
+    const base = params.length;
+    params.push(...values);
+    const p = values.map((_, i) => `$${base + i + 1}`);
+    // is_starred is NOT NULL: when omitted, carry over the stored value.
+    p[16] = `COALESCE(${p[16]}, (SELECT is_starred FROM messages
+      WHERE account_id = ${p[0]} AND folder_id = ${p[1]} AND imap_uid = ${p[2]}), 0)`;
+    return `(${p.join(", ")})`;
+  });
   await db.execute(
     `INSERT INTO messages (
        account_id, folder_id, imap_uid,
@@ -1576,10 +1666,7 @@ export async function upsertMessageSummary(input: UpsertMessageInput): Promise<v
        from_address, to_addresses, cc_addresses, bcc_addresses,
        subject, subject_normalized, snippet, received_at, flags,
        is_unread, is_starred, is_important, has_attachments, is_bulk, is_auto
-     ) VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-       $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
-     )
+     ) VALUES ${tuples.join(", ")}
      ON CONFLICT(account_id, folder_id, imap_uid) DO UPDATE SET
        message_id_header = COALESCE(excluded.message_id_header, messages.message_id_header),
        in_reply_to = COALESCE(excluded.in_reply_to, messages.in_reply_to),
@@ -1597,39 +1684,15 @@ export async function upsertMessageSummary(input: UpsertMessageInput): Promise<v
        -- flags, so it's always ground truth. Using MIN() here created a
        -- one-way trapdoor: once a message was marked read locally,
        -- MIN(0, 1) kept is_unread=0 forever, even if the server later
-       -- cleared \Seen (e.g. from another client). Result: the folder
+       -- cleared \\Seen (e.g. from another client). Result: the folder
        -- badge could show N > 0 while the messages table showed 0 unread.
        is_unread = excluded.is_unread,
-       is_starred = COALESCE(excluded.is_starred, messages.is_starred),
+       is_starred = excluded.is_starred,
        is_important = excluded.is_important,
        has_attachments = MAX(excluded.has_attachments, messages.has_attachments),
        is_bulk = excluded.is_bulk,
        is_auto = excluded.is_auto`,
-    [
-      input.accountId,
-      input.folderId,
-      input.imapUid,
-      input.messageIdHeader ?? null,
-      input.inReplyTo ?? null,
-      input.referencesHeader ?? null,
-      input.fromAddress,
-      input.toAddresses,
-      input.ccAddresses ?? null,
-      input.bccAddresses ?? null,
-      input.subject,
-      subjectNorm,
-      input.snippet,
-      // Fall back to current time if the server didn't provide a date, so
-      // the message still sorts near the top rather than NULL-sorting to the bottom.
-      input.receivedAt ?? Math.floor(Date.now() / 1000),
-      JSON.stringify(input.flags),
-      input.isUnread ? 1 : 0,
-      input.isStarred === undefined ? null : input.isStarred ? 1 : 0,
-      input.isImportant ? 1 : 0,
-      input.hasAttachments ? 1 : 0,
-      input.isBulk ? 1 : 0,
-      input.isAuto ? 1 : 0,
-    ],
+    params,
   );
 }
 

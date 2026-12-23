@@ -39,6 +39,8 @@ const BATCH_FETCH_TIMEOUT: Duration = Duration::from_secs(600);
 
 type TlsSession = Session<TlsStream<TcpStream>>;
 
+const STATUS_ITEMS: &str = "(UNSEEN MESSAGES UIDNEXT)";
+
 pub async fn test_connection(config: &ImapConfig) -> Result<()> {
     let mut session = connect(config).await?;
     session
@@ -91,13 +93,14 @@ pub async fn folder_status(config: &ImapConfig, folder: &str) -> Result<FolderSt
 async fn folder_status_inner(config: &ImapConfig, folder: &str) -> Result<FolderStatus> {
     let mut session = connect(config).await?;
     let mbox = session
-        .status(folder, "(UNSEEN MESSAGES)")
+        .status(folder, STATUS_ITEMS)
         .await
         .map_err(|e| Error::Imap(format!("status {folder}: {e}")))?;
     let _ = session.logout().await;
     Ok(FolderStatus {
         unseen: mbox.unseen.unwrap_or(0),
         total: mbox.exists,
+        uid_next: mbox.uid_next,
     })
 }
 
@@ -127,12 +130,13 @@ async fn folder_status_batch_inner(
     let mut session = connect(config).await?;
     let mut results = Vec::with_capacity(folders.len());
     for folder in folders {
-        let status = match session.status(folder, "(UNSEEN MESSAGES)").await {
+        let status = match session.status(folder, STATUS_ITEMS).await {
             Ok(mbox) => FolderStatus {
                 unseen: mbox.unseen.unwrap_or(0),
                 total: mbox.exists,
+                uid_next: mbox.uid_next,
             },
-            Err(_) => FolderStatus { unseen: 0, total: 0 },
+            Err(_) => FolderStatus { unseen: 0, total: 0, uid_next: None },
         };
         results.push(status);
     }
