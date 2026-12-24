@@ -60,6 +60,7 @@ import { AddressBook } from "@/components/settings/AddressBook";
 import { ExportAccountsModal } from "@/components/settings/ExportAccountsModal";
 import { ImportAccountsModal } from "@/components/settings/ImportAccountsModal";
 import { SnippetsSettings } from "@/components/settings/SnippetsSettings";
+import { KeyboardSettings } from "@/components/settings/KeyboardSettings";
 import type { Theme, ReadingPane, Density } from "@/types";
 
 /** The 500 shade of each palette in globals.css. */
@@ -1577,113 +1578,14 @@ function RuleDraftForm({
 }
 
 function KeyboardSection() {
-  const groups: Array<{
-    title: string;
-    items: Array<{ keys: string[]; description: string }>;
-  }> = [
-    {
-      title: "Navigation",
-      items: [
-        { keys: ["↓", "j"], description: "Next conversation (within active category)" },
-        { keys: ["↑", "k"], description: "Previous conversation (within active category)" },
-        { keys: ["→"], description: "Next category tab" },
-        { keys: ["←"], description: "Previous category tab" },
-        { keys: ["Home"], description: "First conversation" },
-        { keys: ["End"], description: "Last conversation" },
-        { keys: ["Enter", "o"], description: "Open when none selected" },
-        { keys: ["u", "Esc"], description: "Back to the list / clear selection" },
-      ],
-    },
-    {
-      title: "Selection",
-      items: [
-        { keys: ["x"], description: "Toggle current row in selection" },
-        { keys: ["Shift", "↓"], description: "Extend selection down" },
-        { keys: ["Shift", "↑"], description: "Extend selection up" },
-        { keys: ["Shift", "click"], description: "Range-select from anchor" },
-        { keys: ["Ctrl", "click"], description: "Toggle individual row" },
-      ],
-    },
-    {
-      title: "Compose",
-      items: [
-        { keys: ["c"], description: "New message" },
-        { keys: ["r"], description: "Reply" },
-        { keys: ["a"], description: "Reply all" },
-        { keys: ["f"], description: "Forward" },
-        { keys: ["Ctrl", "Enter"], description: "Send (in composer)" },
-      ],
-    },
-    {
-      title: "Actions (single or bulk)",
-      items: [
-        { keys: ["e"], description: "Archive — selected row or whole selection" },
-        { keys: ["#", "Del"], description: "Move to trash — row or selection" },
-        { keys: ["s"], description: "Toggle star — row or selection" },
-        { keys: ["!"], description: "Toggle importance on the selected row" },
-      ],
-    },
-    {
-      title: "App",
-      items: [
-        { keys: ["/"], description: "Search mail" },
-        { keys: ["Ctrl", "K"], description: "Command palette" },
-        { keys: ["Ctrl", "Q"], description: "Quit Blesus (bypasses 'Close to tray')" },
-      ],
-    },
-  ];
-
   return (
     <>
       <SectionHeader
         title="Keyboard"
-        description="Single-letter shortcuts, Gmail/Spark-style. Ignored while typing in any input or the composer."
+        description="Ignored while typing in any input or the composer. Click Change, then press the new key."
       />
-      <div className="flex flex-col gap-6">
-        {groups.map((group) => (
-          <div key={group.title}>
-            <h3 className="text-[11.5px] font-semibold uppercase tracking-[0.08em] text-muted mb-2">
-              {group.title}
-            </h3>
-            <ul className="flex flex-col gap-1">
-              {group.items.map((it) => (
-                <li
-                  key={it.description}
-                  className="flex items-center justify-between py-1.5 text-[13px]"
-                >
-                  <span className="text-secondary">{it.description}</span>
-                  <span className="flex items-center gap-1">
-                    {it.keys.map((k, idx) => (
-                      <span key={k} className="flex items-center gap-1">
-                        {idx > 0 && (
-                          <span className="text-[11px] text-muted">or</span>
-                        )}
-                        <Kbd>{k}</Kbd>
-                      </span>
-                    ))}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
+      <KeyboardSettings />
     </>
-  );
-}
-
-function Kbd({ children }: { children: React.ReactNode }) {
-  return (
-    <kbd
-      style={{
-        background: "var(--bg-sunken)",
-        borderColor: "var(--border-strong)",
-        color: "var(--fg-primary)",
-      }}
-      className="inline-flex items-center justify-center min-w-[24px] h-6 px-2 rounded border text-[11.5px] font-mono"
-    >
-      {children}
-    </kbd>
   );
 }
 

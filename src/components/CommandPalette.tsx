@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { filterCommands, type Command } from "@/lib/commandFilter";
+import { formatChord, keysFor, type ShortcutId } from "@/lib/shortcuts";
 import { useAccountsStore } from "@/stores/accounts";
 import { bodyForThread } from "@/stores/bodies";
 import { useComposerStore } from "@/stores/composer";
@@ -26,12 +27,16 @@ function buildCommands(): Command[] {
   const isLocked = (id: number) =>
     ui.protectedFolderIds.has(id) && !ui.unlockedFolderIds.has(id);
   const signature = account?.signatureHtml ?? null;
+  const shortcut = (id: ShortcutId) => {
+    const [key] = keysFor(id, ui.shortcuts);
+    return key === undefined ? undefined : formatChord(key);
+  };
 
   const commands: Command[] = [
     {
       id: "compose",
       title: "Compose new message",
-      shortcut: "C",
+      shortcut: shortcut("compose"),
       run: () => composer.openCompose(signature),
     },
   ];
@@ -54,7 +59,7 @@ function buildCommands(): Command[] {
         id: "reply",
         title: "Reply",
         hint: about,
-        shortcut: "R",
+        shortcut: shortcut("reply"),
         run: () =>
           composer.openReply(selected, html, text, signature, null, account?.email ?? null),
       },
@@ -62,22 +67,22 @@ function buildCommands(): Command[] {
         id: "forward",
         title: "Forward",
         hint: about,
-        shortcut: "F",
+        shortcut: shortcut("forward"),
         run: () => composer.openForward(selected, html, text, signature),
       },
-      { id: "archive", title: "Archive", hint: about, shortcut: "E", run: leave(threads.archiveThread) },
+      { id: "archive", title: "Archive", hint: about, shortcut: shortcut("archive"), run: leave(threads.archiveThread) },
       {
         id: "star",
         title: selected.isPinned ? "Unstar" : "Star",
         hint: about,
-        shortcut: "S",
+        shortcut: shortcut("star"),
         run: () => void threads.toggleStar(selected.id),
       },
       {
         id: "move",
         title: "Move to folder…",
         hint: about,
-        shortcut: "M",
+        shortcut: shortcut("move"),
         run: () => ui.openMove(selected.id),
       },
     );
@@ -86,7 +91,7 @@ function buildCommands(): Command[] {
         id: "reply-all",
         title: "Reply all",
         hint: about,
-        shortcut: "A",
+        shortcut: shortcut("replyAll"),
         run: () =>
           composer.openReplyAll(selected, html, text, account.email, account.signatureHtml),
       });
@@ -97,7 +102,7 @@ function buildCommands(): Command[] {
         id: "trash",
         title: "Move to Trash",
         hint: about,
-        shortcut: "#",
+        shortcut: shortcut("trash"),
         run: leave(threads.trashThread),
       });
     }
@@ -183,7 +188,7 @@ function Palette() {
     const search: Command = {
       id: "search",
       title: `Search mail for “${term}”`,
-      shortcut: "/",
+      shortcut: formatChord(keysFor("search", useUiStore.getState().shortcuts)[0] ?? ""),
       run: () => {
         const ui = useUiStore.getState();
         ui.closeSettings();

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { ipc } from "@/lib/ipc";
 import { useOfflineStore } from "@/lib/offline";
+import { formatChord, keysFor } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
@@ -69,6 +70,7 @@ export function Sidebar() {
   const createFolder = useAccountsStore((s) => s.createFolder);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const pendingChanges = useOfflineStore((s) => s.pending);
+  const quitKey = useUiStore((s) => keysFor("quit", s.shortcuts)[0]);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
   const openSettings = useUiStore((s) => s.openSettings);
   const openSettingsAt = useUiStore((s) => s.openSettingsAt);
@@ -484,7 +486,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => void ipc.appQuit().catch(() => {})}
-          title="Quit Blesus (Ctrl+Q)"
+          title={quitKey ? `Quit Blesus (${formatChord(quitKey)})` : "Quit Blesus"}
           aria-label="Quit Blesus"
           className="flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-[color:var(--color-danger)]"
         >

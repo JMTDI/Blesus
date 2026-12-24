@@ -5,6 +5,7 @@ import { useComposerStore } from "@/stores/composer";
 import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
 import { ipc } from "@/lib/ipc";
+import { actionFor, chordOf } from "@/lib/shortcuts";
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -17,14 +18,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      // Global shortcuts that fire even while typing — the user expects
-      // Ctrl+K and Ctrl+Q to work from anywhere, same as VSCode/Slack.
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "q") {
+      const chord = chordOf(e);
+      if (chord === null) return;
+      const action = actionFor(chord, useUiStore.getState().shortcuts);
+      // Ctrl/Alt bindings for these work from anywhere, even while typing.
+      const anywhere = /^(Ctrl|Alt)\+/.test(chord) || !isEditableTarget(e.target);
+
+      if (action === "quit" && anywhere) {
         e.preventDefault();
         void ipc.appQuit().catch(() => {});
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+      if (action === "palette" && anywhere) {
         e.preventDefault();
         // The composer is modal: palette commands would act behind it.
         if (useComposerStore.getState().open) return;
@@ -35,8 +40,7 @@ export function useKeyboardShortcuts(): void {
       if (useUiStore.getState().paletteOpen) return;
 
       // Below this point: skip if typing in an input / contenteditable.
-      if (isEditableTarget(e.target)) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (action === null || isEditableTarget(e.target)) return;
 
       const composer = useComposerStore.getState();
       if (composer.open) return;
@@ -75,53 +79,36 @@ export function useKeyboardShortcuts(): void {
 
       const hasSelection = ui.selectedIds.length > 0;
 
-      const key = e.key;
-      const shift = e.shiftKey;
+      switch (action) {
+        // --- Selection navigation -----------------------------------------
+        case "selectNext":
+        case "selectPrevious": {
+          if (threads.length === 0) return;
+          e.preventDefault();
+          const anchor = ui.selectionAnchorId ?? selectedId ?? threads[0]?.id ?? null;
+          if (anchor == null) return;
+          const idx = threads.findIndex((t) => t.id === anchor);
+          const next =
+            action === "selectNext"
+              ? threads[Math.min((idx < 0 ? -1 : idx) + 1, threads.length - 1)]
+              : threads[Math.max((idx < 0 ? 0 : idx) - 1, 0)];
+          if (!next) return;
+          ui.selectRange(
+            next.id,
+            threads.map((t) => t.id),
+          );
+          return;
+        }
 
-      // --- Selection navigation (Shift+Arrow/j/k) -------------------------
-      if (shift && (key === "ArrowDown" || key === "j")) {
-        if (threads.length === 0) return;
-        e.preventDefault();
-        const anchor = ui.selectionAnchorId ?? selectedId ?? threads[0]?.id ?? null;
-        if (anchor == null) return;
-        const idx = threads.findIndex((t) => t.id === anchor);
-        const nextIdx = Math.min((idx < 0 ? -1 : idx) + 1, threads.length - 1);
-        const next = threads[nextIdx];
-        if (!next) return;
-        ui.selectRange(
-          next.id,
-          threads.map((t) => t.id),
-        );
-        return;
-      }
-      if (shift && (key === "ArrowUp" || key === "k")) {
-        if (threads.length === 0) return;
-        e.preventDefault();
-        const anchor = ui.selectionAnchorId ?? selectedId ?? threads[0]?.id ?? null;
-        if (anchor == null) return;
-        const idx = threads.findIndex((t) => t.id === anchor);
-        const prevIdx = Math.max((idx < 0 ? 0 : idx) - 1, 0);
-        const prev = threads[prevIdx];
-        if (!prev) return;
-        ui.selectRange(
-          prev.id,
-          threads.map((t) => t.id),
-        );
-        return;
-      }
-
-      if (shift) return; // No other Shift combos.
-
-      switch (key) {
         // --- Cycle category tabs -----------------------------------------
-        case "ArrowRight":
-        case "ArrowLeft": {
+        case "nextTab":
+        case "previousTab": {
           e.preventDefault();
           const order: ReadonlyArray<
             "all" | "unread" | "people" | "newsletters" | "notifications"
           > = ["all", "unread", "people", "newsletters", "notifications"];
           const i = order.findIndex((x) => x === ui.activeCategory);
-          const step = key === "ArrowRight" ? 1 : -1;
+          const step = action === "nextTab" ? 1 : -1;
           const base = i < 0 ? 0 : i;
           const nextIdx = (base + step + order.length) % order.length;
           const next = order[nextIdx];
@@ -130,8 +117,7 @@ export function useKeyboardShortcuts(): void {
         }
 
         // --- Single navigation -------------------------------------------
-        case "ArrowDown":
-        case "j": {
+        case "next": {
           if (threads.length === 0) return;
           e.preventDefault();
           const idx = selected ? threads.findIndex((t) => t.id === selected.id) : -1;
@@ -139,8 +125,7 @@ export function useKeyboardShortcuts(): void {
           if (next) ui.selectThread(next.id);
           return;
         }
-        case "ArrowUp":
-        case "k": {
+        case "previous": {
           if (threads.length === 0) return;
           e.preventDefault();
           const idx = selected ? threads.findIndex((t) => t.id === selected.id) : 0;
@@ -148,38 +133,28 @@ export function useKeyboardShortcuts(): void {
           if (prev) ui.selectThread(prev.id);
           return;
         }
-        case "Home": {
+        case "first": {
           if (threads.length === 0) return;
           e.preventDefault();
           const first = threads[0];
           if (first) ui.selectThread(first.id);
           return;
         }
-        case "End": {
+        case "last": {
           if (threads.length === 0) return;
           e.preventDefault();
           const last = threads[threads.length - 1];
           if (last) ui.selectThread(last.id);
           return;
         }
-        case "Enter":
-        case "o": {
+        case "open": {
           if (selected || threads.length === 0) return;
           e.preventDefault();
           const first = threads[0];
           if (first) ui.selectThread(first.id);
           return;
         }
-        case "u": {
-          e.preventDefault();
-          if (hasSelection) {
-            ui.clearSelection();
-            return;
-          }
-          if (ui.selectedThreadId != null) ui.selectThread(null);
-          return;
-        }
-        case "Escape": {
+        case "back": {
           if (hasSelection) {
             e.preventDefault();
             ui.clearSelection();
@@ -193,7 +168,7 @@ export function useKeyboardShortcuts(): void {
         }
 
         // --- Focus search ------------------------------------------------
-        case "/": {
+        case "search": {
           e.preventDefault();
           const el = document.getElementById("blesus-titlebar-search");
           if (el instanceof HTMLInputElement) {
@@ -204,7 +179,7 @@ export function useKeyboardShortcuts(): void {
         }
 
         // --- Toggle check on focused row ---------------------------------
-        case "x": {
+        case "select": {
           const target = selected?.id ?? threads[0]?.id;
           if (target == null) return;
           e.preventDefault();
@@ -213,12 +188,12 @@ export function useKeyboardShortcuts(): void {
         }
 
         // --- Compose ------------------------------------------------------
-        case "c": {
+        case "compose": {
           e.preventDefault();
           useComposerStore.getState().openCompose(activeAccount?.signatureHtml ?? null);
           return;
         }
-        case "r": {
+        case "reply": {
           if (!selected) return;
           e.preventDefault();
           const body = bodyForThread(selected);
@@ -234,7 +209,7 @@ export function useKeyboardShortcuts(): void {
             );
           return;
         }
-        case "a": {
+        case "replyAll": {
           if (!selected || !activeAccount) return;
           e.preventDefault();
           const body = bodyForThread(selected);
@@ -249,7 +224,7 @@ export function useKeyboardShortcuts(): void {
             );
           return;
         }
-        case "f": {
+        case "forward": {
           if (!selected) return;
           e.preventDefault();
           const body = bodyForThread(selected);
@@ -265,7 +240,7 @@ export function useKeyboardShortcuts(): void {
         }
 
         // --- Row / bulk actions ------------------------------------------
-        case "e": {
+        case "archive": {
           e.preventDefault();
           if (hasSelection) {
             const ids = [...ui.selectedIds];
@@ -278,8 +253,7 @@ export function useKeyboardShortcuts(): void {
           void useThreadsStore.getState().archiveThread(selected.id);
           return;
         }
-        case "#":
-        case "Delete": {
+        case "trash": {
           e.preventDefault();
           const { folders: kbFolders, activeFolderId: kbFolderId } = accounts;
           const kbActiveFolder = kbFolders.find((fl) => fl.id === kbFolderId);
@@ -307,7 +281,7 @@ export function useKeyboardShortcuts(): void {
           }
           return;
         }
-        case "s": {
+        case "star": {
           e.preventDefault();
           if (hasSelection) {
             void useThreadsStore.getState().toggleStarMany([...ui.selectedIds]);
@@ -317,14 +291,14 @@ export function useKeyboardShortcuts(): void {
           void useThreadsStore.getState().toggleStar(selected.id);
           return;
         }
-        case "!": {
+        case "spam": {
           if (!selected) return;
           e.preventDefault();
           ui.selectThread(null);
           void useThreadsStore.getState().markAsSpam(selected.id);
           return;
         }
-        case "m": {
+        case "move": {
           if (!selected) return;
           e.preventDefault();
           ui.openMove(selected.id);
