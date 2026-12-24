@@ -20,7 +20,7 @@ import {
   parseNameEmail,
   getOcrTextByMessageId,
   upsertAttachmentText,
-  seedContact,
+  seedContacts,
   updateMessageFlags,
   upsertMessageSummaries,
   upsertSearchIndexEntries,
@@ -57,6 +57,9 @@ import { flog } from "@/lib/logger";
 import { indexNewArrivals } from "@/lib/indexAllMail";
 import { downloadAhead } from "@/lib/downloadAhead";
 import { copyNewVerificationCode } from "@/lib/copyCodes";
+
+/** Folder id → `total:uidNext` when deletions were last looked for. */
+const expungeCheckedAt = new Map<number, string>();
 
 export interface FetchFolderOptions {
   /**
@@ -954,6 +957,14 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       void upsertSearchIndexEntries(
         summaries.map((s) => toSearchEntry(s, accountId, folderPath)),
       ).catch(() => {});
+      // Seed the composer autocomplete with real senders — skip newsletters
+      // and automated transactional mail so the pool stays clean. Seeding
+      // only adds contacts; it never bumps interaction_count.
+      void seedContacts(
+        summaries.flatMap((s) =>
+          !s.isBulk && !s.isAuto && s.from ? (parseNameEmail(s.from) ?? []) : [],
+        ),
+      ).catch(() => {});
       for (const s of summaries) {
         // OCR backfill: for messages moved between folders (new UID assigned),
         // check OCR cache by Message-ID and write attachment_text if found.
@@ -966,16 +977,6 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
               void upsertAttachmentText(accountId, folderPath, s.uid, text).catch(() => {});
             }
           }).catch(() => {});
-        }
-
-        // Seed the composer autocomplete with real senders — skip newsletters
-        // and automated transactional mail so the pool stays clean. seedContact
-        // only adds new entries; it never bumps interaction_count.
-        if (!s.isBulk && !s.isAuto && s.from) {
-          const parsed = parseNameEmail(s.from);
-          if (parsed) {
-            void seedContact(parsed.email, parsed.name).catch(() => {});
-          }
         }
       }
 
@@ -1015,10 +1016,17 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         // messages deleted (and expunged) on another client between syncs.
         // Runs async — the UI already shows the fresh IMAP page; the DB
         // cleanup is a best-effort background operation.
-        ipc.imapFetchAllUids(config, folderPath)
-          .then((serverUids) =>
-            purgeDeletedMessages(folderId, folderPath, accountId, serverUids),
-          )
+        // Listing every UID is slow on big folders, and nothing can have been
+        // expunged while both the total and UIDNEXT stand still.
+        ipc.imapFolderStatus(config, folderPath)
+          .then(async ({ total, uidNext }) => {
+            const mark = `${total}:${uidNext}`;
+            if (uidNext != null && expungeCheckedAt.get(folderId) === mark) return 0;
+            const serverUids = await ipc.imapFetchAllUids(config, folderPath);
+            const purged = await purgeDeletedMessages(folderId, folderPath, accountId, serverUids);
+            expungeCheckedAt.set(folderId, mark);
+            return purged;
+          })
           .then((purged) => {
             if (purged > 0 && !rulesOnly) {
               // Re-read the DB so purged messages disappear from the thread list.

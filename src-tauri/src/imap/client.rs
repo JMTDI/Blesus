@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_imap::Session;
@@ -391,6 +392,18 @@ async fn run_checked(session: &mut TlsSession, command: String) -> Result<()> {
         .map_err(|e| command_error(name, e))
 }
 
+async fn delete_uids(session: &mut TlsSession, uid_set: &str) -> Result<()> {
+    run_checked(session, format!("UID STORE {uid_set} +FLAGS (\\Deleted)")).await?;
+    match run_checked(session, format!("UID EXPUNGE {uid_set}")).await {
+        // Servers without UIDPLUS: the messages stay marked \Deleted.
+        Err(Error::Rejected(reason)) => {
+            log::warn!("expunge not done: {reason}");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 /// A change gives up rather than hang on a dead connection, so the queue keeps
 /// moving and retries it later. Dropping the lease discards the connection.
 async fn within_limit(name: &str, change: impl std::future::Future<Output = Result<()>>) -> Result<()> {
@@ -457,11 +470,9 @@ async fn expunge_inner(
     if uids.is_empty() {
         return Ok(());
     }
-    let uid_set = uid_set(uids);
     let mut session = pool::mailbox(config, "expunge_uids").await?;
     select_for_change(&mut session, folder, uid_validity).await?;
-    run_checked(&mut session, format!("UID STORE {uid_set} +FLAGS (\\Deleted)")).await?;
-    run_checked(&mut session, format!("UID EXPUNGE {uid_set}")).await?;
+    delete_uids(&mut session, &uid_set(uids)).await?;
     session.release().await;
     Ok(())
 }
@@ -474,7 +485,18 @@ pub async fn move_uids(
     uids: &[u32],
     uid_validity: Option<u32>,
 ) -> Result<()> {
-    within_limit("move", move_inner(config, folder, dest_folder, uids, uid_validity)).await
+    let copying = AtomicBool::new(false);
+    within_limit("move", move_inner(config, folder, dest_folder, uids, uid_validity, &copying))
+        .await
+        .map_err(|e| match e {
+            // Once COPY has been sent, running the move again could duplicate
+            // the mail, so it must not stay queued.
+            Error::Rejected(_) => e,
+            _ if copying.load(Ordering::Relaxed) => {
+                Error::Rejected(format!("{e}; the mail may now be in both folders"))
+            }
+            _ => e,
+        })
 }
 
 async fn move_inner(
@@ -483,6 +505,7 @@ async fn move_inner(
     dest_folder: &str,
     uids: &[u32],
     uid_validity: Option<u32>,
+    copying: &AtomicBool,
 ) -> Result<()> {
     use async_imap::error::Error as Imap;
     if uids.is_empty() {
@@ -497,12 +520,12 @@ async fn move_inner(
         Ok(_) => {}
         Err(Imap::No(_) | Imap::Bad(_)) => {
             // Fallback: COPY + STORE +FLAGS \Deleted + UID EXPUNGE.
+            copying.store(true, Ordering::Relaxed);
             session
                 .uid_copy(&uid_set, dest_folder)
                 .await
                 .map_err(|e| command_error("uid_copy", e))?;
-            run_checked(&mut session, format!("UID STORE {uid_set} +FLAGS (\\Deleted)")).await?;
-            run_checked(&mut session, format!("UID EXPUNGE {uid_set}")).await?;
+            delete_uids(&mut session, &uid_set).await?;
         }
         Err(e) => return Err(command_error("uid_mv", e)),
     }

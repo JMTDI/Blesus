@@ -12,18 +12,35 @@ export function normalizeSubject(subject: string | null | undefined): string {
     .toLowerCase();
 }
 
-let cached: Database | null = null;
+let opening: Promise<Database> | null = null;
 
-export async function getDb(): Promise<Database> {
-  if (!cached) {
-    // The DB lives in a portable folder next to the executable
-    // (`<exe_dir>/blesus-files/blesus.db`). The Rust side computes the absolute
-    // SQLite URL at startup and registers migrations against it; we have to
-    // load with the exact same string, hence the IPC round-trip.
-    const url = await ipc.getDatabaseUrl();
-    cached = await Database.load(url);
-  }
-  return cached;
+// SQLite has one writer. Queueing here stops the plugin's pooled connections
+// competing for the lock until some give up and drop their write.
+function oneWriteAtATime(db: Database): Database {
+  const execute = db.execute.bind(db);
+  let tail: Promise<unknown> = Promise.resolve();
+  db.execute = (query, values) => {
+    const run = tail.then(() => execute(query, values));
+    tail = run.catch(() => {});
+    return run;
+  };
+  return db;
+}
+
+export function getDb(): Promise<Database> {
+  // The DB lives in a portable folder next to the executable
+  // (`<exe_dir>/blesus-files/blesus.db`). The Rust side computes the absolute
+  // SQLite URL at startup and registers migrations against it; we have to
+  // load with the exact same string, hence the IPC round-trip.
+  opening ??= ipc
+    .getDatabaseUrl()
+    .then((url) => Database.load(url))
+    .then(oneWriteAtATime)
+    .catch((err) => {
+      opening = null;
+      throw err;
+    });
+  return opening;
 }
 
 export interface StoredAccount {
@@ -140,19 +157,14 @@ export async function setAccountSortOrders(
 ): Promise<void> {
   if (orderedIds.length === 0) return;
   const db = await getDb();
-  await db.execute("BEGIN");
-  try {
-    for (let i = 0; i < orderedIds.length; i++) {
-      await db.execute(
-        `UPDATE accounts SET sort_order = $1, updated_at = unixepoch() WHERE id = $2`,
-        [i, orderedIds[i]],
-      );
-    }
-    await db.execute("COMMIT");
-  } catch (err) {
-    await db.execute("ROLLBACK").catch(() => {});
-    throw err;
-  }
+  // One statement: BEGIN and COMMIT could land on different pooled connections.
+  const whens = orderedIds.map((_, i) => `WHEN $${i + 1} THEN ${i}`).join(" ");
+  const ids = orderedIds.map((_, i) => `$${i + 1}`).join(", ");
+  await db.execute(
+    `UPDATE accounts SET sort_order = CASE id ${whens} END, updated_at = unixepoch()
+      WHERE id IN (${ids})`,
+    orderedIds,
+  );
 }
 
 export async function getAccount(id: number): Promise<StoredAccount | null> {
@@ -604,22 +616,29 @@ export async function upsertContact(
 /** Add to the pool without bumping. Use on fetched senders so the user
  *  gets useful autocomplete on day one without those senders outranking
  *  the people they actually email. */
-export async function seedContact(
-  email: string,
-  displayName: string | null,
+export async function seedContacts(
+  senders: Array<{ email: string; name: string | null }>,
 ): Promise<void> {
-  const addr = email.trim().toLowerCase();
-  if (!addr || !addr.includes("@")) return;
-  if (isAutomatedEmail(addr)) return;
-  const name = displayName?.trim() || null;
+  const names = new Map<string, string | null>();
+  for (const sender of senders) {
+    const addr = sender.email.trim().toLowerCase();
+    if (!addr || !addr.includes("@") || isAutomatedEmail(addr)) continue;
+    names.set(addr, sender.name?.trim() || names.get(addr) || null);
+  }
+  if (names.size === 0) return;
   const db = await getDb();
-  await db.execute(
-    `INSERT INTO contacts (email, display_name, interaction_count, last_interaction_at)
-     VALUES ($1, $2, 0, NULL)
-     ON CONFLICT(email) DO UPDATE SET
-       display_name = COALESCE(NULLIF(excluded.display_name, ''), contacts.display_name)`,
-    [addr, name],
-  );
+  for (const rows of chunk([...names], 200)) {
+    const tuples = rows.map((_, i) => `($${2 * i + 1}, $${2 * i + 2}, 0, NULL)`).join(", ");
+    // The WHERE leaves unchanged contacts unwritten.
+    await db.execute(
+      `INSERT INTO contacts (email, display_name, interaction_count, last_interaction_at)
+       VALUES ${tuples}
+       ON CONFLICT(email) DO UPDATE SET display_name = excluded.display_name
+        WHERE excluded.display_name IS NOT NULL
+          AND excluded.display_name IS NOT contacts.display_name`,
+      rows.flat(),
+    );
+  }
 }
 
 export async function searchContacts(
@@ -653,16 +672,9 @@ export async function backfillContactsFromSearchIndex(): Promise<void> {
   const rows = await db.select<{ from_address: string | null }[]>(
     `SELECT DISTINCT from_address FROM search_index WHERE from_address IS NOT NULL`,
   );
-  for (const r of rows) {
-    if (!r.from_address) continue;
-    const parsed = parseNameEmail(r.from_address);
-    if (!parsed) continue;
-    try {
-      await seedContact(parsed.email, parsed.name);
-    } catch {
-      // Keep going on per-row errors.
-    }
-  }
+  await seedContacts(
+    rows.flatMap((r) => (r.from_address && parseNameEmail(r.from_address)) || []),
+  );
 }
 
 export interface SentLogInput {
@@ -2855,6 +2867,18 @@ export async function setFolderUidValidity(
   uidValidity: number,
 ): Promise<void> {
   const db = await getDb();
+  const renumbered = await db.select<{ id: number }[]>(
+    `SELECT id FROM folders WHERE account_id = $1 AND path = $2 AND uid_validity != $3`,
+    [accountId, path, uidValidity],
+  );
+  if (renumbered[0]) {
+    // Cached UIDs now name different messages; acting on one could hit the wrong mail.
+    await db.execute(`DELETE FROM messages WHERE folder_id = $1`, [renumbered[0].id]);
+    await db.execute(`DELETE FROM search_index WHERE account_id = $1 AND folder_path = $2`, [
+      accountId,
+      path,
+    ]);
+  }
   await db.execute(
     `UPDATE folders SET uid_validity = $1
       WHERE account_id = $2 AND path = $3 AND uid_validity IS NOT $1`,
