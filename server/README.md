@@ -51,6 +51,20 @@ docker compose run --rm --no-deps -T blesus tar -C /data -cz . > blesus-backup.t
 docker compose start blesus
 ```
 
+## AI search
+
+Search for anything, or type a question, then tap **Ask AI**. A small model on
+the server reads the five emails that match best and answers, so no mail leaves
+the server. It can be wrong; the emails it read are listed under the answer. It
+answers one question at a time and takes a while on one processor core. It only
+sees mail that Blesus has already loaded.
+
+## Email links
+
+Under your name, **Use Blesus for email links** makes `mailto:` links on other
+websites open Blesus. Chrome, Edge and Firefox on a computer support this;
+phones don't.
+
 ## Phones
 
 On a phone the app shows one screen at a time, and the back button or swipe
@@ -74,6 +88,7 @@ screen like an app.
 | `BLESUS_WEB` | The built web files | `dist-web` |
 | `BLESUS_BEHIND_PROXY` | `1` to take visitors' addresses from the proxy | off |
 | `BLESUS_ALLOW_PRIVATE_HOSTS` | `1` to allow mail servers on private networks | off |
+| `BLESUS_AI_URL` | A llama.cpp or other OpenAI-style server for **Ask AI** | off |
 
 ## Develop
 

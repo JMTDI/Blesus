@@ -22,7 +22,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::space::{self, Space};
 use crate::users::{Login, User, MIN_PASSWORD, SESSION_DAYS};
-use crate::{invoke, App};
+use crate::{ai, invoke, App};
 
 /// Uploads and cached attachments travel in request bodies.
 const BODY_LIMIT: usize = 100 * 1024 * 1024;
@@ -233,7 +233,16 @@ async fn logout(State(app): State<Shared>, Signed(_, token): Signed) -> Response
 
 async fn me(State(app): State<Shared>, Signed(user, _): Signed) -> Json<Value> {
     let used = space::size_of(&space::user_dir(&app.data, user.id));
-    Json(json!({ "user": user, "usedBytes": used }))
+    Json(json!({ "user": user, "usedBytes": used, "ai": app.ai.is_some() }))
+}
+
+async fn ask(
+    State(app): State<Shared>,
+    Signed(..): Signed,
+    Json(question): Json<ai::Question>,
+) -> Result<Response, Error> {
+    let ai = app.ai.as_ref().ok_or_else(|| Error(StatusCode::NOT_FOUND, "There's no AI on this server.".into()))?;
+    ai.answer(question).await.map_err(|(status, message)| Error(status, message))
 }
 
 fn require_password(app: &App, user: &User, password: &str) -> Result<(), Error> {
@@ -565,6 +574,7 @@ pub fn router(app: Shared, web: &FsPath) -> Router {
         .route("/me/totp/disable", post(totp_disable))
         .route("/me/sessions", get(sessions))
         .route("/me/sessions/end-others", post(end_other_sessions))
+        .route("/ai/ask", post(ask))
         .route("/invoke/:command", post(run))
         .route("/events", get(events))
         .route("/files/*name", put(upload).get(download))

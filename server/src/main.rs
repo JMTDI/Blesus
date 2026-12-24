@@ -3,6 +3,7 @@
 //! The screens are the desktop app's. This answers the commands they would
 //! send to the desktop's Rust side, keeping each user's data apart.
 
+mod ai;
 mod invoke;
 mod net;
 mod space;
@@ -36,6 +37,8 @@ pub struct App {
     secure_cookie: bool,
     allow_private: bool,
     started: Instant,
+    /// Set when a model runs beside the server.
+    ai: Option<ai::Ai>,
 }
 
 impl App {
@@ -122,6 +125,7 @@ async fn start() -> Result<(), String> {
         secure_cookie: public_url.starts_with("https://"),
         allow_private: flag("BLESUS_ALLOW_PRIVATE_HOSTS"),
         started: Instant::now(),
+        ai: ai::Ai::new(std::env::var("BLESUS_AI_URL").ok()),
     });
 
     let web = PathBuf::from(env("BLESUS_WEB", "dist-web"));

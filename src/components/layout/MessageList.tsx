@@ -32,6 +32,7 @@ import { getOverallSyncStatus, type OverallSyncStatus } from "@/lib/syncStatus";
 import { indexAllMail } from "@/lib/indexAllMail";
 import { backfillAttachmentIndex } from "@/lib/fullSync";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { AskAi } from "@/web/AskAi";
 import { useFullSyncStore } from "@/stores/fullSync";
 import { useComposerStore } from "@/stores/composer";
 import { toast } from "@/stores/toasts";
@@ -739,6 +740,7 @@ export function MessageList() {
         {listQuery.trim() ? (
           // ── Search results ────────────────────────────────────────────────
           <div className="flex-1 overflow-y-auto">
+            {__WEB__ && <AskAi question={listQuery.trim()} />}
             {searchLoading && searchHits.length === 0 && (
               <div className="px-4 py-6 text-[12.5px] text-muted text-center">Searching…</div>
             )}

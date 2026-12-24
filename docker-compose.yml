@@ -8,11 +8,45 @@ services:
     environment:
       BLESUS_PUBLIC_URL: https://${BLESUS_DOMAIN:?set BLESUS_DOMAIN in .env}
       BLESUS_BEHIND_PROXY: "1"
+      # Remove this and the ai service below to run without AI search.
+      BLESUS_AI_URL: http://ai:8080
     volumes:
       - data:/data
     read_only: true
     tmpfs:
       - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  # A small model for questions about mail (llama.cpp running LFM2.5 1.2B,
+  # under the LFM Open License). Only the blesus service can reach it. It
+  # downloads about 700 MB on first start and uses about 1 GB of memory.
+  ai:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:51eedc876589a6ac3f0d99b62aa37a538250801c3045e9fdf344cd3c3bdd63fe
+    restart: unless-stopped
+    command:
+      - --hf-repo
+      - LiquidAI/LFM2.5-1.2B-Instruct-GGUF
+      - --hf-file
+      - LFM2.5-1.2B-Instruct-Q4_0.gguf
+      - --ctx-size
+      - "4096"
+      - --parallel
+      - "1"
+      - --jinja
+      - --no-webui
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    environment:
+      LLAMA_CACHE: /models
+    volumes:
+      - ai-models:/models
+    # Mail comes first when both want the processor.
+    cpu_shares: 256
+    mem_limit: 2g
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
@@ -40,5 +74,6 @@ networks:
 
 volumes:
   data:
+  ai-models:
   caddy-data:
   caddy-config:

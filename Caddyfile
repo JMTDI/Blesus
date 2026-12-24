@@ -1,6 +1,7 @@
 {$BLESUS_DOMAIN} {
-	# Live events have to arrive as they happen, so they aren't compressed.
-	@compressible not path /api/events
+	# Live events and AI answers have to arrive as they're written, so they
+	# aren't compressed.
+	@compressible not path /api/events /api/ai/*
 	encode @compressible zstd gzip
 	reverse_proxy blesus:8080
 }

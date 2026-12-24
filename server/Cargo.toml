@@ -17,7 +17,7 @@ serde_json = "1"
 # Shares libsqlite3 with the sqlx version core uses.
 rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
-reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
 argon2 = "0.5"
 aes-gcm = "0.10"
 hmac = "0.12"
