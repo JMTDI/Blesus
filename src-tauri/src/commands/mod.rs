@@ -275,8 +275,11 @@ pub async fn imap_move_uids(
 }
 
 #[tauri::command]
-pub fn notify_code(app: tauri::AppHandle, code: String, from: String) -> bool {
-    crate::code_notification::show(app, code, from)
+pub async fn notify_code(app: tauri::AppHandle, code: String, from: String) -> bool {
+    // macOS waits for a permission answer, which must not block the window.
+    tauri::async_runtime::spawn_blocking(move || crate::code_notification::show(app, code, from))
+        .await
+        .unwrap_or(false)
 }
 
 #[tauri::command]

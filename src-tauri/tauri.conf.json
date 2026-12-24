@@ -44,6 +44,9 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
