@@ -3,7 +3,7 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
-import { ipc } from "@/lib/ipc";
+import { ipc, type MailTarget } from "@/lib/ipc";
 import { useUiStore } from "@/stores/ui";
 
 let permissionPromise: Promise<boolean> | null = null;
@@ -57,27 +57,36 @@ export async function sendTestNotification(): Promise<void> {
   });
 }
 
+/** Shows a clickable notification. False when none could be shown. */
+async function show(mail: Parameters<typeof ipc.notifyMail>[0], plainBody = mail.body): Promise<boolean> {
+  try {
+    if (await ipc.notifyMail(mail)) return true;
+    if (!(await ensurePermission())) return false;
+    // This desktop can't have clicks or buttons on a notification.
+    sendNotification({ title: mail.title, body: plainBody });
+    return true;
+  } catch (err) {
+    console.warn("notification failed:", err);
+    return false;
+  }
+}
+
 /** Announces a sign-in code. False when notifications are off or unavailable. */
-export async function notifyCode(code: string, from: string): Promise<boolean> {
+export async function notifyCode(code: string, from: string, open: MailTarget): Promise<boolean> {
   const ui = useUiStore.getState();
   if (!ui.notificationsEnabled) return false;
   if (ui.quietHoursEnabled && isInQuietHours(ui.quietHoursStart, ui.quietHoursEnd)) return false;
-  try {
-    if (await ipc.notifyCode(code, from)) return true;
-    if (!(await ensurePermission())) return false;
-    // This desktop can't put a button on a notification.
-    sendNotification({ title: `Code ${code}`, body: `From ${from}. Open Blesus to copy it.` });
-    return true;
-  } catch (err) {
-    console.warn("code notification failed:", err);
-    return false;
-  }
+  return show(
+    { title: `Code ${code}`, body: `From ${from}`, code, open },
+    `From ${from}. Open Blesus to copy it.`,
+  );
 }
 
 export async function notifyNewMail(
   subject: string,
   from: string,
   count: number,
+  open: MailTarget,
 ): Promise<void> {
   const ui = useUiStore.getState();
   if (!ui.notificationsEnabled) return;
@@ -88,12 +97,7 @@ export async function notifyNewMail(
     return;
   // Never spam when the user is actively looking at the app.
   if (windowIsFocused()) return;
-  if (!(await ensurePermission())) return;
-  try {
-    const title = count > 1 ? `${count} new messages` : "New message";
-    const body = count > 1 ? `${from}: ${subject}` : `${from} — ${subject}`;
-    sendNotification({ title, body });
-  } catch (err) {
-    console.warn("sendNotification failed:", err);
-  }
+  const title = count > 1 ? `${count} new messages` : "New message";
+  const body = count > 1 ? `${from}: ${subject}` : `${from} — ${subject}`;
+  await show({ title, body, open });
 }

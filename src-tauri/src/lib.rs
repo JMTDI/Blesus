@@ -1,12 +1,12 @@
 mod backup;
 mod badge;
 mod badge_data;
-mod code_notification;
 mod commands;
 mod db;
 mod error;
 mod file_access;
 mod imap;
+mod mail_notification;
 mod ocr;
 mod parser;
 mod secrets;
@@ -340,7 +340,7 @@ pub fn run() {
             commands::imap_move_uids,
             commands::imap_fetch_all_uids,
             commands::imap_search_by_subject,
-            commands::notify_code,
+            commands::notify_mail,
             commands::smtp_test_connection,
             commands::smtp_send,
             commands::resend_send,

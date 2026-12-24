@@ -3,10 +3,11 @@
 
 import { copyCode } from "@/components/mail/CodeButton";
 import { getMessageBody } from "@/lib/db";
-import { ipc, type ImapConfig, type MessageSummary } from "@/lib/ipc";
+import { ipc, type ImapConfig, type MailTarget, type MessageSummary } from "@/lib/ipc";
 import { notifyCode } from "@/lib/notifications";
 import { htmlToText } from "@/lib/preview";
 import { findVerificationCode } from "@/lib/verificationCode";
+import { useAccountsStore } from "@/stores/accounts";
 import { useCodesStore } from "@/stores/codes";
 import { useToastsStore } from "@/stores/toasts";
 import { useUiStore } from "@/stores/ui";
@@ -18,7 +19,7 @@ const ANNOUNCE_AGE_SECONDS = 10 * 60;
 
 const checked = new Set<string>();
 
-async function announce(code: string, from: string): Promise<boolean> {
+async function announce(code: string, from: string, open: MailTarget): Promise<boolean> {
   if (!document.hidden && document.hasFocus()) {
     useToastsStore.getState().push({
       kind: "info",
@@ -28,7 +29,7 @@ async function announce(code: string, from: string): Promise<boolean> {
     });
     return true;
   }
-  return notifyCode(code, from);
+  return notifyCode(code, from, open);
 }
 
 /**
@@ -69,7 +70,9 @@ export async function findNewCodes(
       if (!offered && !s.flags.includes("Seen") && (s.date ?? 0) > now - ANNOUNCE_AGE_SECONDS) {
         offered = true;
         const from = s.from?.replace(/\s*<.*>$/, "") || "a new message";
-        if (await announce(code, from)) announced = s.uid;
+        const accountId = useAccountsStore.getState().folders.find((f) => f.id === folderId)?.accountId;
+        if (accountId === undefined) continue;
+        if (await announce(code, from, { accountId, folderPath, uid: s.uid })) announced = s.uid;
       }
     } catch (err) {
       checked.delete(key);

@@ -1818,7 +1818,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
     title: "Notifications & Badges",
     items: [
       "Taskbar badge total reflects unread across all folders and clears when nothing remains unread.",
-      "System notifications for new arrivals via @tauri-apps/plugin-notification.",
+      "System notifications for new arrivals; click one to open the email.",
       "Toast system for in-app feedback (move/undo/error).",
       "Recompute-on-statusBatch keeps the badge accurate across IDLE pushes.",
       "Per-thread \"new\" badge clears when the conversation is opened, even for multi-message new conversations.",

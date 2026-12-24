@@ -4,6 +4,13 @@ import type { MailAction } from "./offlineQueue";
 export type ImapSecurity = "ssl" | "starttls" | "none";
 export type SmtpSecurity = "ssl" | "starttls" | "none";
 
+/** The email (or, without a uid, the folder) a notification opens. */
+export interface MailTarget {
+  accountId: number;
+  folderPath: string;
+  uid?: number;
+}
+
 export interface ImapConfig {
   host: string;
   port: number;
@@ -274,8 +281,10 @@ export const ipc = {
     held?: HeldChange[],
   ) => change(config, { kind: "move", folder, dest: destFolder, uids }, held),
 
-  /** A notification with a "Copy code" button; false where that isn't possible. */
-  notifyCode: (code: string, from: string) => invoke<boolean>("notify_code", { code, from }),
+  /** A notification that opens the email when clicked, with a "Copy code"
+   * button if there is a code; false where that isn't possible. */
+  notifyMail: (mail: { title: string; body: string; code?: string; open: MailTarget }) =>
+    invoke<boolean>("notify_mail", { mail }),
 
   smtpTestConnection: (config: SmtpConfig) =>
     invoke<void>("smtp_test_connection", { config }),

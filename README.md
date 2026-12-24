@@ -21,6 +21,7 @@ no cloud, no tracking.**
 - **Offline queue** — archive, delete, star and mark read without a connection; changes are sent in order once the server is reachable
 - **Undo** — take back an archive, move to Trash or move to folder for a few seconds (the Undo button, or `z`)
 - **Verification codes** — a Copy button on sign-in emails and on their notifications
+- **Notifications** — click one to open the email
 - **Threading** — automatic conversation grouping by Message-ID / In-Reply-To / References (RFC 5322); subject normalization strips Re:/Fwd:/Aw:/Sv: prefixes across 8+ languages
 - **Thread merge & split** — manually combine mis-threaded conversations or break messages out as standalone
 - **UID-based flag sync** — star, read, archive, trash propagated to the server via `UID STORE` / `UID MOVE`

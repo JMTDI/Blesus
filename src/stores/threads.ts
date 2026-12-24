@@ -898,6 +898,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
                 newest.subject,
                 newest.participants[0] ?? "Unknown",
                 fresh.length,
+                { accountId, folderPath, uid: fresh.length === 1 ? newest.id : undefined },
               );
             });
           }

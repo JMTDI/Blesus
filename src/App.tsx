@@ -17,6 +17,8 @@ import {
 import { getSnoozeUntil, isSnoozeFlag } from "@/lib/snooze";
 import { runScheduledSends } from "@/lib/scheduledSends";
 import { flushPending } from "@/lib/offline";
+import type { MailTarget } from "@/lib/ipc";
+import { openMail } from "@/lib/openMail";
 import { checkForUpdate } from "@/lib/updater";
 
 export default function App() {
@@ -35,6 +37,12 @@ export default function App() {
     console.log(`[autoMarkRead] selectedThreadId=${selectedThreadId}`);
     void useThreadsStore.getState().markRead(selectedThreadId).catch(() => {});
   }, [selectedThreadId]);
+
+  // ── Notification clicks ─────────────────────────────────────────────────
+  useEffect(() => {
+    const unlisten = listen<MailTarget>("open-mail", (event) => openMail(event.payload));
+    return () => void unlisten.then((stop) => stop());
+  }, []);
 
   // ── IMAP IDLE wiring ────────────────────────────────────────────────────
   // 1) When the active (account, folder) changes, stop any prior IDLE and
