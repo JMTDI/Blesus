@@ -1631,7 +1631,7 @@ function MessageReplyBar({
   }
 
   return (
-    <div className="flex items-center gap-2 px-7 py-3 border-t border-soft">
+    <div className="flex flex-wrap items-center gap-1 px-4 py-2 border-t border-soft">
       <ReplyButton onClick={() => openReply(syntheticThread, body?.html ?? null, body?.text ?? null, null, preferredFromAccountId, _activeAccount?.email ?? null)} disabled={!canReply}>
         <Reply size={14} /> Reply
       </ReplyButton>
@@ -2517,7 +2517,7 @@ function ReplyButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        "flex items-center gap-1.5 h-8 rounded-md px-3 text-[12.5px] font-medium",
+        "flex items-center gap-1.5 h-8 rounded-md px-2 text-[12.5px] font-medium whitespace-nowrap",
         "text-secondary bg-transparent border border-transparent",
         "hover:bg-hover hover:border-soft hover:text-primary transition-colors",
         "disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:border-transparent disabled:hover:text-secondary",

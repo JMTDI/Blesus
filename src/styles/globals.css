@@ -215,13 +215,16 @@ body {
   box-sizing: border-box;
 }
 
-button {
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
+/* In the base layer so that utility classes on a button can override it. */
+@layer base {
+  button {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0 solid;
+    padding: 0;
+    cursor: pointer;
+  }
 }
 
 /* Thin custom scrollbars */

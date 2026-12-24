@@ -525,10 +525,12 @@ export function MessageList() {
           <h1 className="text-[16px] font-semibold text-primary truncate">
             {starredView ? "Starred" : activeFolder?.name ?? "Inbox"}
           </h1>
-          <p className="text-[11.5px] text-muted tabular-nums">
+          <p className="text-[11.5px] text-muted tabular-nums truncate">
             {loading
               ? "Loading…"
-              : `${scopedThreads.length} conversations${counts.all ? ` · ${counts.all} unread` : ""}`}
+              : counts.all
+                ? `${counts.all} unread of ${scopedThreads.length}`
+                : `${scopedThreads.length} conversations`}
           </p>
           {syncStatus && syncStatus.total_local > 0 && (() => {
             const indexed = syncStatus.total_indexed;
@@ -920,7 +922,7 @@ function HeaderButton({
       disabled={disabled}
       title={title}
       className={cn(
-        "flex h-7 items-center gap-1 rounded-md px-2 text-muted",
+        "flex h-7 items-center gap-1 rounded-md px-1.5 text-muted",
         "hover:bg-hover hover:text-primary transition-colors",
         "disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent",
       )}

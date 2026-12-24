@@ -24,7 +24,7 @@ export function CategoryTabs({ counts }: { counts: Record<string, number> }) {
 
   return (
     <div
-      className="flex items-center justify-center gap-2 px-3 py-2"
+      className="flex items-center justify-center gap-1 px-2 py-2"
       style={{
         background: "linear-gradient(135deg, var(--color-accent-400) 0%, var(--color-accent-600) 100%)",
       }}
@@ -57,8 +57,8 @@ export function CategoryTabs({ counts }: { counts: Record<string, number> }) {
                   : { background: "transparent", color: "rgba(255,255,255,0.85)" }),
               }}
               className={cn(
-                "flex items-center justify-center gap-1.5 h-9 px-3.5",
-                "text-[12.5px] font-medium whitespace-nowrap flex-1 min-w-0",
+                "flex items-center justify-center gap-1.5 h-9 px-1.5",
+                "text-[12.5px] font-medium whitespace-nowrap flex-auto min-w-0",
                 "transition-colors duration-150",
                 !isActive && "hover:bg-white/15 hover:text-white",
               )}
