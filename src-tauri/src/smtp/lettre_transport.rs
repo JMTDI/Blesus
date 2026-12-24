@@ -9,6 +9,7 @@ use super::types::{
     OutgoingAttachment, OutgoingMessage, SaveToSent, SendResult, SmtpConfig, SmtpSecurity,
 };
 use crate::error::{Error, Result};
+use crate::secrets;
 
 /// Encode a subject string for use as an RFC 2047 MIME header value.
 ///
@@ -93,7 +94,7 @@ fn b64_encode(data: &[u8]) -> String {
 }
 
 pub async fn test_connection(config: &SmtpConfig) -> Result<()> {
-    let transport = build_transport(config)?;
+    let transport = build_transport(config).await?;
     let ok = transport
         .test_connection()
         .await
@@ -109,7 +110,7 @@ pub async fn send(
     outgoing: &OutgoingMessage,
     save_to_sent: Option<&SaveToSent>,
 ) -> Result<SendResult> {
-    let transport = build_transport(config)?;
+    let transport = build_transport(config).await?;
     let message = build_message(outgoing)?;
     // `formatted()` materialises the full RFC822 message once. We reuse the
     // same bytes for the IMAP APPEND below, so the Sent copy is byte-identical
@@ -153,7 +154,12 @@ pub async fn send(
     })
 }
 
-fn build_transport(config: &SmtpConfig) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
+async fn build_transport(config: &SmtpConfig) -> Result<AsyncSmtpTransport<Tokio1Executor>> {
+    // A saved password is never sent unencrypted.
+    if matches!(config.security, SmtpSecurity::None) && config.password.starts_with(secrets::REFERENCE) {
+        return Err(Error::Config("Choose SSL or STARTTLS to use the saved password.".into()));
+    }
+    let password = secrets::reveal(&config.password, secrets::Use::smtp(&config.host)).await?;
     let builder = match config.security {
         SmtpSecurity::Ssl => {
             AsyncSmtpTransport::<Tokio1Executor>::relay(&config.host)
@@ -167,7 +173,7 @@ fn build_transport(config: &SmtpConfig) -> Result<AsyncSmtpTransport<Tokio1Execu
             .tls(Tls::None),
     };
 
-    let creds = Credentials::new(config.username.clone(), config.password.clone());
+    let creds = Credentials::new(config.username.clone(), password);
 
     Ok(builder.port(config.port).credentials(creds).build())
 }

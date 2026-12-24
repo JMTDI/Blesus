@@ -101,10 +101,17 @@ export interface AccountInput {
 // Secrets are stored in the OS keychain (Windows Credential Manager / macOS
 // Keychain / libsecret on Linux) via the `keyring` crate. The BLOB columns
 // are kept for backwards compatibility: legacy plaintext passwords there are
-// still readable on first load and migrated into the keychain on next save.
+// moved into the keychain the first time they're read.
+//
+// Saved secrets are never read back here. What stands in for one is a
+// reference that the Rust side swaps for the real value when logging in.
 //
 // Keychain key layout: `imap.{accountId}`, `smtp.{accountId}`, `resend.{accountId}`.
 const KEYCHAIN_PLACEHOLDER = "__keychain__";
+
+export function savedSecret(keychainKey: string): string {
+  return `\u0001saved:${keychainKey}`;
+}
 
 function encodeSecret(_text: string): string {
   // Insert into the BLOB column as a marker; the real value lives in the
@@ -115,22 +122,32 @@ function encodeSecret(_text: string): string {
 async function loadSecret(
   keychainKey: string,
   blobValue: string | null,
+  column: "imap_password_enc" | "smtp_password_enc" | "resend_api_key_enc",
+  accountId: number,
+  host?: string | null,
 ): Promise<string> {
-  if (blobValue === KEYCHAIN_PLACEHOLDER) {
-    const v = await ipc.secretsLoad(keychainKey).catch(() => null);
-    return v ?? "";
+  if (!blobValue) return "";
+  if (blobValue !== KEYCHAIN_PLACEHOLDER) {
+    try {
+      await writeSecret(keychainKey, blobValue, host);
+      const db = await getDb();
+      await db.execute(`UPDATE accounts SET ${column} = $1 WHERE id = $2`, [KEYCHAIN_PLACEHOLDER, accountId]);
+    } catch (error) {
+      console.warn("moving a password into the keychain failed", error);
+      return blobValue;
+    }
   }
-  // Legacy plaintext fallback. The value stays readable; the next save path
-  // will promote it to the keychain and overwrite the BLOB with the marker.
-  return blobValue ?? "";
+  const saved = await ipc.secretsExists(keychainKey).catch(() => false);
+  return saved ? savedSecret(keychainKey) : "";
 }
 
-async function writeSecret(keychainKey: string, value: string): Promise<void> {
+/** `host` is the server the password may be sent to; API keys have none. */
+async function writeSecret(keychainKey: string, value: string, host?: string | null): Promise<void> {
   if (value === "") {
     await ipc.secretsDelete(keychainKey).catch(() => {});
     return;
   }
-  await ipc.secretsSave(keychainKey, value);
+  await ipc.secretsSave(keychainKey, value, host ?? undefined);
 }
 
 function secretKeyImap(id: number): string { return `imap.${id}`; }
@@ -227,8 +244,8 @@ export async function insertAccount(input: AccountInput): Promise<number> {
   );
   const id = Number(result.lastInsertId);
 
-  if (imapPasswordRaw) await writeSecret(secretKeyImap(id), imapPasswordRaw);
-  if (input.smtp) await writeSecret(secretKeySmtp(id), input.smtp.password);
+  if (imapPasswordRaw) await writeSecret(secretKeyImap(id), imapPasswordRaw, imapHost);
+  if (input.smtp?.host) await writeSecret(secretKeySmtp(id), input.smtp.password, input.smtp.host);
   if (input.resend) await writeSecret(secretKeyResend(id), input.resend.apiKey);
   return id;
 }
@@ -302,9 +319,11 @@ export async function updateAccount(id: number, input: AccountInput): Promise<vo
     ],
   );
 
-  if (imapPasswordRaw) await writeSecret(secretKeyImap(id), imapPasswordRaw);
+  if (imapPasswordRaw) await writeSecret(secretKeyImap(id), imapPasswordRaw, imapHost);
   if (input.smtp) {
-    if (smtpPasswordRaw) await writeSecret(secretKeySmtp(id), smtpPasswordRaw);
+    if (smtpPasswordRaw && input.smtp.host) {
+      await writeSecret(secretKeySmtp(id), smtpPasswordRaw, input.smtp.host);
+    }
   } else {
     await ipc.secretsDelete(secretKeySmtp(id)).catch(() => {});
   }
@@ -350,9 +369,8 @@ export interface AccountsBundle {
 }
 
 /**
- * Build a self-contained bundle (with secrets) for the given account ids.
- * Hits the keychain via `getAccountSecrets`, so callers should expect a
- * round-trip per account.
+ * Build a bundle for the given account ids. Passwords are still references;
+ * `backup_seal` fills them in after asking the user.
  */
 export async function buildAccountsBundle(
   accountIds: number[],
@@ -2410,12 +2428,15 @@ export async function getAccountSecrets(id: number): Promise<{
   );
   const row = rows[0];
   if (!row) throw new Error(`account ${id} not found`);
-  const imapPassword = await loadSecret(secretKeyImap(id), row.imap_password_enc);
+  const hosts = await getAccount(id);
+  const imapPassword = await loadSecret(
+    secretKeyImap(id), row.imap_password_enc, "imap_password_enc", id, hosts?.imap_host,
+  );
   const smtpPassword = row.smtp_password_enc
-    ? await loadSecret(secretKeySmtp(id), row.smtp_password_enc)
+    ? await loadSecret(secretKeySmtp(id), row.smtp_password_enc, "smtp_password_enc", id, hosts?.smtp_host)
     : null;
   const resendApiKey = row.resend_api_key_enc
-    ? await loadSecret(secretKeyResend(id), row.resend_api_key_enc)
+    ? await loadSecret(secretKeyResend(id), row.resend_api_key_enc, "resend_api_key_enc", id)
     : null;
   return { imapPassword, smtpPassword, resendApiKey };
 }

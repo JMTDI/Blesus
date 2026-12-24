@@ -15,6 +15,8 @@ import {
 
 type TestState = { status: "idle" | "running" | "ok" | "error"; message?: string };
 
+const SAVED_HINT = "Saved — leave blank to keep";
+
 const COLORS = [
   "#5B8DEF",
   "#8B5CF6",
@@ -84,15 +86,20 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
   const [resendApiKey, setResendApiKey] = useState("");
   const [resendFrom, setResendFrom] = useState(editing?.resend_from_address ?? "");
 
+  // Stand-ins for what's already stored; the fields stay empty.
+  const [saved, setSaved] = useState({ imap: "", smtp: "", resend: "" });
+
   useEffect(() => {
     if (!editing) return;
     let cancelled = false;
     getAccountSecrets(editing.id)
       .then((secrets) => {
         if (cancelled) return;
-        setImapPassword(secrets.imapPassword);
-        if (secrets.smtpPassword) setSmtpPassword(secrets.smtpPassword);
-        if (secrets.resendApiKey) setResendApiKey(secrets.resendApiKey);
+        setSaved({
+          imap: secrets.imapPassword,
+          smtp: secrets.smtpPassword ?? "",
+          resend: secrets.resendApiKey ?? "",
+        });
       })
       .catch(() => {
         // If secrets cannot be loaded the user just re-enters them.
@@ -172,7 +179,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
         host: imapHost,
         port: imapPort,
         username: imapUsername || email,
-        password: imapPassword,
+        password: imapPassword || saved.imap,
         security: imapSecurity,
       });
       setImapTest({ status: "ok", message: "Connected and authenticated." });
@@ -189,12 +196,12 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
           host: smtpHost,
           port: smtpPort,
           username: smtpUsername || email,
-          password: smtpPassword,
+          password: smtpPassword || saved.smtp,
           security: smtpSecurity,
         });
         setSmtpTest({ status: "ok", message: "SMTP connection ok." });
       } else {
-        await ipc.resendListTemplates(resendApiKey);
+        await ipc.resendListTemplates(resendApiKey || saved.resend);
         setSmtpTest({ status: "ok", message: "Resend API key is valid." });
       }
     } catch (err) {
@@ -231,6 +238,18 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
         setSaveError("Resend from-address is required.");
         return;
       }
+    }
+
+    // A saved password is only ever sent to the server it was saved for.
+    const moved = (before: string | null | undefined, after: string) =>
+      (before ?? "").toLowerCase() !== after.toLowerCase();
+    if (editing && !isSendOnly && saved.imap && !imapPassword && moved(editing.imap_host, imapHost)) {
+      setSaveError("Enter the IMAP password again to use a different server.");
+      return;
+    }
+    if (editing && sendingMode === "smtp" && saved.smtp && !smtpPassword && moved(editing.smtp_host, smtpHost)) {
+      setSaveError("Enter the SMTP password again to use a different server.");
+      return;
     }
 
     const input: AccountInput = {
@@ -442,6 +461,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
               type="password"
               value={imapPassword}
               onChange={(e) => setImapPassword(e.target.value)}
+              placeholder={saved.imap ? SAVED_HINT : undefined}
               autoComplete="new-password"
             />
           </Field>
@@ -450,7 +470,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
           <Button
             variant="secondary"
             size="sm"
-            disabled={!imapHost || !imapPassword || imapTest.status === "running"}
+            disabled={!imapHost || !(imapPassword || saved.imap) || imapTest.status === "running"}
             onClick={testImap}
             leading={<TestIcon status={imapTest.status} />}
           >
@@ -522,6 +542,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
                   type="password"
                   value={smtpPassword}
                   onChange={(e) => setSmtpPassword(e.target.value)}
+                  placeholder={saved.smtp ? SAVED_HINT : undefined}
                   autoComplete="new-password"
                 />
               </Field>
@@ -534,7 +555,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
                 type="password"
                 value={resendApiKey}
                 onChange={(e) => setResendApiKey(e.target.value)}
-                placeholder="re_..."
+                placeholder={saved.resend ? SAVED_HINT : "re_..."}
                 autoComplete="new-password"
                 spellCheck={false}
               />
@@ -560,7 +581,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
             size="sm"
             disabled={
               smtpTest.status === "running" ||
-              (sendingMode === "smtp" ? !smtpHost || !smtpPassword : !resendApiKey)
+              (sendingMode === "smtp" ? !smtpHost || !(smtpPassword || saved.smtp) : !(resendApiKey || saved.resend))
             }
             onClick={testSmtp}
             leading={<TestIcon status={smtpTest.status} />}

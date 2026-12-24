@@ -12,6 +12,7 @@ use tokio_native_tls::TlsStream;
 use super::pool;
 use super::types::{FlagMode, Folder, FolderStatus, ImapConfig, ImapSecurity, MessageBody, MessageSummary};
 use crate::error::{Error, Result};
+use crate::secrets;
 
 /// How long to wait for a TCP connection to the IMAP server to be established.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1010,9 +1011,10 @@ async fn finish_login(
     stream: TlsStream<TcpStream>,
     config: &ImapConfig,
 ) -> Result<TlsSession> {
+    let password = secrets::reveal(&config.password, secrets::Use::imap(&config.host)).await?;
     let client = async_imap::Client::new(stream);
     let session = client
-        .login(&config.username, &config.password)
+        .login(&config.username, &password)
         .await
         .map_err(|(e, _)| Error::Imap(format!("login: {e}")))?;
     Ok(session)

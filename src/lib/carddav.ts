@@ -1,13 +1,13 @@
 /**
  * CardDAV HTTP client.
  *
- * All HTTP calls go through @tauri-apps/plugin-http which routes them through
- * the Rust backend — CSP does not apply, and any CardDAV server URL works.
+ * Requests are made by the Rust side, which adds the password, so CSP does not
+ * apply and a saved password never reaches the window.
  *
  * Protocol reference: RFC 6352 (CardDAV), RFC 4918 (WebDAV).
  */
 
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { ipc } from "@/lib/ipc";
 
 export interface CardDavListEntry {
   /** Absolute or server-relative href of the .vcf resource. */
@@ -20,10 +20,22 @@ export interface CardDavCard extends CardDavListEntry {
   vcard: string;
 }
 
-// ── Auth ──────────────────────────────────────────────────────────────────
+// ── Requests ──────────────────────────────────────────────────────────────
 
-function basicAuth(username: string, password: string): string {
-  return "Basic " + btoa(`${username}:${password}`);
+async function request(
+  method: string,
+  url: string,
+  username: string,
+  password: string,
+  headers: Record<string, string> = {},
+  body?: string,
+) {
+  const resp = await ipc.cardDavRequest({ method, url, username, password, headers, body });
+  return {
+    ...resp,
+    ok: resp.status >= 200 && resp.status < 300,
+    etag: (resp.etag ?? "").replace(/"/g, ""),
+  };
 }
 
 /** Resolve a server-relative href against the base server origin. */
@@ -56,22 +68,20 @@ export async function cardDavListCollection(
   </d:prop>
 </d:propfind>`;
 
-  const resp = await tauriFetch(url, {
-    method: "PROPFIND",
-    headers: {
-      Authorization: basicAuth(username, password),
-      "Content-Type": "application/xml; charset=utf-8",
-      Depth: "1",
-    },
+  const resp = await request(
+    "PROPFIND",
+    url,
+    username,
+    password,
+    { "Content-Type": "application/xml; charset=utf-8", Depth: "1" },
     body,
-  });
+  );
 
   if (resp.status !== 207 && !resp.ok) {
     throw new Error(`PROPFIND ${url} → HTTP ${resp.status}`);
   }
 
-  const xml = await resp.text();
-  return parsePropfindResponse(xml);
+  return parsePropfindResponse(resp.body);
 }
 
 // ── GET ───────────────────────────────────────────────────────────────────
@@ -82,15 +92,10 @@ export async function cardDavGetCard(
   username: string,
   password: string,
 ): Promise<{ vcard: string; etag: string }> {
-  const resp = await tauriFetch(url, {
-    method: "GET",
-    headers: { Authorization: basicAuth(username, password) },
-  });
+  const resp = await request("GET", url, username, password);
 
   if (!resp.ok) throw new Error(`GET ${url} → HTTP ${resp.status}`);
-  const vcard = await resp.text();
-  const etag = (resp.headers.get("ETag") ?? "").replace(/"/g, "");
-  return { vcard, etag };
+  return { vcard: resp.body, etag: resp.etag };
 }
 
 // ── PUT ───────────────────────────────────────────────────────────────────
@@ -108,19 +113,14 @@ export async function cardDavPutCard(
   existingEtag?: string,
 ): Promise<string> {
   const headers: Record<string, string> = {
-    Authorization: basicAuth(username, password),
     "Content-Type": "text/vcard; charset=utf-8",
   };
   if (existingEtag) headers["If-Match"] = `"${existingEtag}"`;
 
-  const resp = await tauriFetch(url, {
-    method: "PUT",
-    headers,
-    body: vcard,
-  });
+  const resp = await request("PUT", url, username, password, headers, vcard);
 
   if (!resp.ok) throw new Error(`PUT ${url} → HTTP ${resp.status}`);
-  return (resp.headers.get("ETag") ?? "").replace(/"/g, "");
+  return resp.etag;
 }
 
 // ── DELETE ────────────────────────────────────────────────────────────────
@@ -132,15 +132,10 @@ export async function cardDavDeleteCard(
   password: string,
   existingEtag?: string,
 ): Promise<void> {
-  const headers: Record<string, string> = {
-    Authorization: basicAuth(username, password),
-  };
+  const headers: Record<string, string> = {};
   if (existingEtag) headers["If-Match"] = `"${existingEtag}"`;
 
-  const resp = await tauriFetch(url, {
-    method: "DELETE",
-    headers,
-  });
+  const resp = await request("DELETE", url, username, password, headers);
 
   if (!resp.ok && resp.status !== 404) {
     throw new Error(`DELETE ${url} → HTTP ${resp.status}`);

@@ -122,7 +122,7 @@ export async function indexAllMail(options?: { forceReOcr?: boolean }): Promise<
       if (!account) { console.warn(`[indexAllMail] no account for folder ${folder.path}`); continue; }
       console.log(`[indexAllMail] fetching secrets for account ${account.id}`);
       const secrets = await getAccountSecrets(folder.accountId);
-      console.log(`[indexAllMail] got secrets (password length: ${secrets.imapPassword.length}), calling imapFolderStatus`);
+      console.log(`[indexAllMail] got secrets, calling imapFolderStatus`);
       const cfg = buildImapConfig(account, secrets.imapPassword);
 
       // Get total count from server

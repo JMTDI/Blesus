@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::types::{OutgoingMessage, SaveToSent, SendResult};
 use crate::error::{Error, Result};
+use crate::secrets;
 
 const BASE: &str = "https://api.resend.com";
 
@@ -27,6 +28,7 @@ pub async fn send(
     outgoing: &OutgoingMessage,
     save_to_sent: Option<&SaveToSent>,
 ) -> Result<SendResult> {
+    let api_key = &secrets::reveal(api_key, secrets::Use::resend()).await?;
     let client = reqwest::Client::new();
     let mut body = json!({
         "from": outgoing.from,
@@ -133,6 +135,7 @@ pub async fn send_template(
     to: &[String],
     variables: &serde_json::Value,
 ) -> Result<SendResult> {
+    let api_key = &secrets::reveal(api_key, secrets::Use::resend()).await?;
     let client = reqwest::Client::new();
     let body = json!({
         "from": from,
@@ -162,6 +165,7 @@ pub async fn send_template(
 }
 
 pub async fn list_templates(api_key: &str) -> Result<Vec<ResendTemplateSummary>> {
+    let api_key = &secrets::reveal(api_key, secrets::Use::resend()).await?;
     let client = reqwest::Client::new();
     let response = client
         .get(format!("{BASE}/templates"))

@@ -22,13 +22,14 @@ pub fn ping() -> &'static str {
 }
 
 #[tauri::command]
-pub fn secrets_save(key: String, value: String) -> Result<()> {
-    crate::secrets::save(&key, &value)
+pub fn secrets_save(key: String, value: String, host: Option<String>) -> Result<()> {
+    crate::secrets::save(&key, &value, host.as_deref())
 }
 
 #[tauri::command]
-pub fn secrets_load(key: String) -> Result<Option<String>> {
-    crate::secrets::load(&key)
+pub fn secrets_exists(key: String) -> Result<bool> {
+    crate::secrets::check_key(&key)?;
+    Ok(crate::secrets::load(&key)?.is_some())
 }
 
 #[tauri::command]
@@ -42,8 +43,38 @@ pub fn app_quit(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub fn backup_seal(password: String, plaintext: String) -> std::result::Result<String, String> {
-    crate::backup::seal(&password, &plaintext)
+pub async fn carddav_request(request: crate::carddav::Request) -> Result<crate::carddav::Response> {
+    crate::carddav::send(request).await
+}
+
+/// Encrypts a backup. Saved passwords are filled in here, after the user agrees
+/// in a system dialog the window can't answer itself.
+#[tauri::command]
+pub async fn backup_seal(
+    app: tauri::AppHandle,
+    password: String,
+    plaintext: String,
+) -> std::result::Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut bundle: serde_json::Value = serde_json::from_str(&plaintext).map_err(|e| e.to_string())?;
+        if crate::secrets::has_reference(&bundle) {
+            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+            let agreed = app
+                .dialog()
+                .message("This backup will contain your email passwords, locked with the backup password you chose.")
+                .title("Include saved passwords?")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom("Include".into(), "Cancel".into()))
+                .blocking_show();
+            if !agreed {
+                return Err("Export cancelled.".to_string());
+            }
+            crate::secrets::fill(&mut bundle).map_err(|e| e.to_string())?;
+        }
+        crate::backup::seal(&password, &bundle.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

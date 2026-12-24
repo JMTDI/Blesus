@@ -12,6 +12,7 @@ import {
   insertCardDavAccount,
   updateCardDavAccount,
   deleteCardDavAccount,
+  savedSecret,
   type CardDavAccountRow,
 } from "@/lib/db";
 import {
@@ -45,7 +46,7 @@ export function CardDavTab() {
   const handleSync = async (a: CardDavAccountRow) => {
     setSyncing((s) => ({ ...s, [a.id]: true }));
     try {
-      const password = await ipc.secretsLoad(secretKeyCardDav(a.id)).catch(() => null) ?? "";
+      const password = savedSecret(secretKeyCardDav(a.id));
       let imported = 0;
       let errors = 0;
 
@@ -150,16 +151,20 @@ export function CardDavTab() {
         <CardDavAccountForm
           account={editAccount}
           onSave={async (data, password) => {
+            const origin = new URL(data.serverUrl).origin;
             if (editAccount) {
+              if (!password && new URL(editAccount.server_url).origin !== origin) {
+                throw new Error("Enter the password again to use a different server.");
+              }
               await updateCardDavAccount(editAccount.id, {
                 displayName: data.displayName,
                 serverUrl: data.serverUrl,
                 username: data.username,
               });
-              if (password) await ipc.secretsSave(secretKeyCardDav(editAccount.id), password);
+              if (password) await ipc.secretsSave(secretKeyCardDav(editAccount.id), password, origin);
             } else {
               const id = await insertCardDavAccount(data);
-              if (password) await ipc.secretsSave(secretKeyCardDav(id), password);
+              if (password) await ipc.secretsSave(secretKeyCardDav(id), password, origin);
             }
             toast.success(editAccount ? "Updated." : "Server added.");
             setShowForm(false);
@@ -210,7 +215,8 @@ function CardDavAccountForm({
     setTestResult(null);
     setError(null);
     try {
-      await cardDavListCollection(serverUrl.trim(), username.trim(), password);
+      const saved = account ? savedSecret(secretKeyCardDav(account.id)) : "";
+      await cardDavListCollection(serverUrl.trim(), username.trim(), password || saved);
       setTestResult("ok");
     } catch (e) {
       setTestResult("fail");

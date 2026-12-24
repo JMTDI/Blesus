@@ -1,6 +1,7 @@
 mod backup;
 mod badge;
 mod badge_data;
+mod carddav;
 mod commands;
 mod db;
 mod error;
@@ -159,6 +160,12 @@ pub fn run() {
         &initial_checksum,
     )) {
         eprintln!("database repair failed: {err}");
+    }
+
+    // Read before the window exists, so it can't have been tampered with.
+    match tauri::async_runtime::block_on(db::known_hosts::known_hosts(&db_url)) {
+        Ok(hosts) => secrets::set_known_hosts(hosts),
+        Err(err) => eprintln!("reading account hosts failed: {err}"),
     }
 
     let logs_dir = data_dir.join("logs");
@@ -349,12 +356,13 @@ pub fn run() {
             commands::unsubscribe_one_click,
             commands::ping,
             commands::secrets_save,
-            commands::secrets_load,
+            commands::secrets_exists,
             commands::secrets_delete,
             commands::window_set_unread_badge,
             commands::app_quit,
             commands::imap_idle_start,
             commands::imap_idle_stop,
+            commands::carddav_request,
             commands::backup_seal,
             commands::backup_unseal,
             commands::backup_write_file,

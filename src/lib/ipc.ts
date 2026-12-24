@@ -329,12 +329,19 @@ export const ipc = {
   unsubscribeOneClick: (url: string) =>
     invoke<void>("unsubscribe_one_click", { url }),
 
-  secretsSave: (key: string, value: string) =>
-    invoke<void>("secrets_save", { key, value }),
-  secretsLoad: (key: string) =>
-    invoke<string | null>("secrets_load", { key }),
+  secretsSave: (key: string, value: string, host?: string) =>
+    invoke<void>("secrets_save", { key, value, host }),
+  secretsExists: (key: string) => invoke<boolean>("secrets_exists", { key }),
   secretsDelete: (key: string) =>
     invoke<void>("secrets_delete", { key }),
+  cardDavRequest: (request: {
+    method: string;
+    url: string;
+    username: string;
+    password: string;
+    headers: Record<string, string>;
+    body?: string;
+  }) => invoke<{ status: number; etag: string | null; body: string }>("carddav_request", { request }),
 
   windowSetUnreadBadge: (count: number) =>
     invoke<void>("window_set_unread_badge", { count }),

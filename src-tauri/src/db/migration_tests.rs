@@ -65,6 +65,26 @@ async fn applied(pool: &SqlitePool) -> i64 {
 }
 
 #[tokio::test]
+async fn saved_passwords_are_matched_to_their_servers() {
+    let db = TempDb::new("hosts");
+    let pool = db.pool().await;
+    migrate(&pool, as_sqlx()).await;
+    for sql in [
+        "INSERT INTO accounts (id, email, imap_host, imap_port, imap_security, imap_password_enc, smtp_mode, smtp_host)
+         VALUES (3, 'a@x.test', 'imap.x.test', 993, 'ssl', '__keychain__', 'smtp', 'smtp.x.test')",
+        "INSERT INTO carddav_accounts (id, display_name, server_url, username)
+         VALUES (2, 'Book', 'https://dav.x.test:443/books/a/', 'a')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+
+    let hosts = super::known_hosts::known_hosts(&db.url()).await.unwrap();
+    assert_eq!(hosts["imap.3"], "imap.x.test");
+    assert_eq!(hosts["smtp.3"], "smtp.x.test");
+    assert_eq!(hosts["carddav.2"], "https://dav.x.test");
+}
+
+#[tokio::test]
 async fn a_new_install_applies_every_migration() {
     let db = TempDb::new("fresh");
     repair_original_initial(&db.url(), &[]).await.unwrap();
