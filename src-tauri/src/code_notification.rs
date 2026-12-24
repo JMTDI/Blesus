@@ -34,7 +34,37 @@ pub fn show(app: AppHandle, code: String, from: String) -> bool {
     true
 }
 
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+/// Returns false if Windows won't show it.
+#[cfg(windows)]
+pub fn show(app: AppHandle, code: String, from: String) -> bool {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    use tauri_winrt_notification::{Duration, Toast};
+
+    // Registered with Windows by the installer, or by win_notify_setup.
+    let app_id = app.config().identifier.clone();
+    let title = format!("Code {code}");
+    let shown = Toast::new(&app_id)
+        .title(&title)
+        .text1(&format!("From {from}"))
+        // Stays up long enough to reach the button.
+        .duration(Duration::Long)
+        .add_button("Copy code", "copy")
+        .on_activated(move |action| {
+            if action.as_deref() == Some("copy") {
+                if let Err(err) = app.clipboard().write_text(code.clone()) {
+                    log::warn!("copying code failed: {err}");
+                }
+            }
+            Ok(())
+        })
+        .show();
+    if let Err(err) = &shown {
+        log::warn!("code notification failed: {err}");
+    }
+    shown.is_ok()
+}
+
+#[cfg(target_os = "macos")]
 pub fn show(_app: AppHandle, _code: String, _from: String) -> bool {
     false
 }
