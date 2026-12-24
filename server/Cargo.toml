@@ -1,0 +1,32 @@
+[package]
+name = "blesus-server"
+version = "0.1.0"
+description = "Blesus in a browser: a self-hosted, multi-user mail client"
+license = "Apache-2.0"
+edition = "2021"
+
+[dependencies]
+blesus-core = { path = "../core" }
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures = "0.3"
+tower-http = { version = "0.6", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Shares libsqlite3 with the sqlx version core uses.
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+argon2 = "0.5"
+aes-gcm = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+codegen-units = 4
+strip = true

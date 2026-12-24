@@ -1,0 +1,44 @@
+# Blesus behind Caddy, which gets and renews the HTTPS certificate itself.
+# Put BLESUS_DOMAIN=your.domain in .env, then: docker compose up -d --build
+
+services:
+  blesus:
+    build: .
+    restart: unless-stopped
+    environment:
+      BLESUS_PUBLIC_URL: https://${BLESUS_DOMAIN:?set BLESUS_DOMAIN in .env}
+      BLESUS_BEHIND_PROXY: "1"
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [blesus]
+    environment:
+      BLESUS_DOMAIN: ${BLESUS_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+networks:
+  default:
+    driver_opts:
+      # A fixed name, so deploy/firewall.sh can refer to it.
+      com.docker.network.bridge.name: br-blesus
+
+volumes:
+  data:
+  caddy-data:
+  caddy-config:

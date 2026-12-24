@@ -1,4 +1,5 @@
-import { Minus, Square, X } from "lucide-react";
+import { X, Minus, Square } from "lucide-react";
+import { UserMenu } from "@/web/UserMenu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/cn";
 
@@ -21,31 +22,37 @@ export function TitleBar() {
       <div className="flex-1" />
 
       <div className="no-drag flex items-center">
-        <WindowButton
-          onClick={() => {
-            win.minimize().catch((e) => console.error("minimize failed:", e));
-          }}
-        >
-          <Minus size={13} />
-        </WindowButton>
-        <WindowButton
-          onClick={() => {
-            win
-              .toggleMaximize()
-              .catch((e) => console.error("toggleMaximize failed:", e));
-          }}
-        >
-          <Square size={11} />
-        </WindowButton>
-        <WindowButton
-          onClick={() => {
-            // Raises close-requested, which lib/closeToTray.ts turns into
-            // hide or quit according to the setting.
-            win.close().catch((e) => console.error("close failed:", e));
-          }}
-        >
-          <X size={14} />
-        </WindowButton>
+        {__WEB__ ? (
+          <UserMenu />
+        ) : (
+          <>
+            <WindowButton
+              onClick={() => {
+                win.minimize().catch((e) => console.error("minimize failed:", e));
+              }}
+            >
+              <Minus size={13} />
+            </WindowButton>
+            <WindowButton
+              onClick={() => {
+                win
+                  .toggleMaximize()
+                  .catch((e) => console.error("toggleMaximize failed:", e));
+              }}
+            >
+              <Square size={11} />
+            </WindowButton>
+            <WindowButton
+              onClick={() => {
+                // Raises close-requested, which lib/closeToTray.ts turns into
+                // hide or quit according to the setting.
+                win.close().catch((e) => console.error("close failed:", e));
+              }}
+            >
+              <X size={14} />
+            </WindowButton>
+          </>
+        )}
       </div>
     </div>
   );

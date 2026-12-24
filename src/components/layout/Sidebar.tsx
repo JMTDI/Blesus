@@ -74,6 +74,7 @@ export function Sidebar() {
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const pendingChanges = useOfflineStore((s) => s.pending);
   const quitKey = useUiStore((s) => keysFor("quit", s.shortcuts)[0]);
+  const quitLabel = __WEB__ ? "Sign out" : "Quit Blesus";
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
   const openSettings = useUiStore((s) => s.openSettings);
   const openSettingsAt = useUiStore((s) => s.openSettingsAt);
@@ -489,8 +490,8 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => void ipc.appQuit().catch(() => {})}
-          title={quitKey ? `Quit Blesus (${formatChord(quitKey)})` : "Quit Blesus"}
-          aria-label="Quit Blesus"
+          title={quitKey ? `${quitLabel} (${formatChord(quitKey)})` : quitLabel}
+          aria-label={quitLabel}
           className="flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-[color:var(--color-danger)]"
         >
           <Power size={15} />

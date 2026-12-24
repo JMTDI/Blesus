@@ -127,6 +127,12 @@ impl IdleManager {
         }
     }
 
+    pub async fn stop_all(&self) {
+        for (_, notify) in self.handles.lock().await.drain() {
+            notify.notify_one();
+        }
+    }
+
 }
 
 enum IdleOutcome {

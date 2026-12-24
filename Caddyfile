@@ -1,0 +1,6 @@
+{$BLESUS_DOMAIN} {
+	# Live events have to arrive as they happen, so they aren't compressed.
+	@compressible not path /api/events
+	encode @compressible zstd gzip
+	reverse_proxy blesus:8080
+}

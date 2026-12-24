@@ -12,9 +12,9 @@ use crate::secrets;
 #[derive(Debug, Deserialize)]
 pub struct Request {
     method: String,
-    url: String,
+    pub url: String,
     username: String,
-    password: String,
+    pub password: String,
     #[serde(default)]
     headers: HashMap<String, String>,
     body: Option<String>,

@@ -1,0 +1,14 @@
+*
+!package.json
+!package-lock.json
+!vite.web.config.ts
+!web.html
+!tsconfig.json
+!tsconfig.node.json
+!public
+!src
+!src-tauri/icons
+!core
+!server
+core/target
+server/target

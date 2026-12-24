@@ -1,0 +1,79 @@
+# Blesus server
+
+Blesus in a browser, self-hosted, for several people. It shows the desktop
+app's screens and keeps each user's mail cache, settings and passwords apart.
+
+## Install
+
+You need a server with Docker, a domain pointing at it, and ports 80 and 443
+open (on Oracle Cloud, add them to the subnet's security list too).
+
+```sh
+git clone <this repository> /opt/blesus
+cd /opt/blesus
+echo "BLESUS_DOMAIN=mail.example.com" > .env
+docker compose up -d --build
+docker compose logs blesus   # prints the link that creates the first admin
+```
+
+To stop the containers reaching private networks, including the cloud's
+metadata service:
+
+```sh
+sudo cp deploy/blesus-firewall.service /etc/systemd/system/
+sudo systemctl enable --now blesus-firewall
+```
+
+Update with `git pull && docker compose up -d --build`.
+
+## Accounts
+
+Sign-up is off to begin with. The **Admin** page creates accounts and one-time
+invite links, turns sign-up on or off, disables or deletes users, resets
+passwords and two-step sign-in, and sets storage limits. Each user can change
+their password, turn on two-step sign-in and see their signed-in devices under
+their own name at the top right.
+
+Locked out:
+
+```sh
+docker compose exec blesus blesus-server reset-password NAME
+```
+
+## Back up
+
+Everything is in the `data` volume, including the key that decrypts saved mail
+passwords, so keep copies private. With the server stopped:
+
+```sh
+docker compose stop blesus
+docker compose run --rm --no-deps -T blesus tar -C /data -cz . > blesus-backup.tar.gz
+docker compose start blesus
+```
+
+## Limits
+
+- Mail is checked, and scheduled messages are sent, only while a tab is open.
+- There is no phone layout yet.
+- Notifications appear only while a tab is open.
+- Outlook and Hotmail accounts can't sign in (Blesus has no OAuth).
+- Whoever runs the server can read its users' mail and passwords.
+
+## Settings
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `BLESUS_PUBLIC_URL` | Address people use; `https` makes cookies secure | `http://localhost:8080` |
+| `BLESUS_LISTEN` | Address and port to listen on | `127.0.0.1:8080` |
+| `BLESUS_DATA` | Where everything is stored | `data` |
+| `BLESUS_WEB` | The built web files | `dist-web` |
+| `BLESUS_BEHIND_PROXY` | `1` to take visitors' addresses from the proxy | off |
+| `BLESUS_ALLOW_PRIVATE_HOSTS` | `1` to allow mail servers on private networks | off |
+
+## Develop
+
+```sh
+npm ci
+npx vite build -c vite.web.config.ts
+cargo run --manifest-path server/Cargo.toml
+```

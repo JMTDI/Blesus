@@ -1,0 +1,589 @@
+//! The HTTP side: signing in, administration, and passing commands through.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::Path as FsPath;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use futures::{Stream, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio_stream::wrappers::BroadcastStream;
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::space::{self, Space};
+use crate::users::{Login, User, MIN_PASSWORD, SESSION_DAYS};
+use crate::{invoke, App};
+
+/// Uploads and cached attachments travel in request bodies.
+const BODY_LIMIT: usize = 100 * 1024 * 1024;
+const COOKIE: &str = "blesus_session";
+
+type Shared = Arc<App>;
+
+pub struct Error(StatusCode, String);
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Error(StatusCode::BAD_REQUEST, message)
+    }
+}
+
+fn denied(message: &str) -> Error {
+    Error(StatusCode::UNAUTHORIZED, message.into())
+}
+
+type Reply = Result<Json<Value>, Error>;
+
+fn done() -> Reply {
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .map(|(_, value)| value.to_string())
+}
+
+/// A signed-in user and the session they're using.
+pub struct Signed(User, String);
+
+#[axum::async_trait]
+impl FromRequestParts<Shared> for Signed {
+    type Rejection = Error;
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Error> {
+        let token = cookie(&parts.headers).ok_or_else(|| denied("Sign in first."))?;
+        let user = app.users.session_user(&token).ok_or_else(|| denied("Sign in first."))?;
+        Ok(Signed(user, token))
+    }
+}
+
+pub struct Admin(User);
+
+#[axum::async_trait]
+impl FromRequestParts<Shared> for Admin {
+    type Rejection = Error;
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Error> {
+        let Signed(user, _) = Signed::from_request_parts(parts, app).await?;
+        if !user.is_admin {
+            return Err(Error(StatusCode::FORBIDDEN, "Admins only.".into()));
+        }
+        Ok(Admin(user))
+    }
+}
+
+/// The browser's address, for rate limits and the session list.
+pub struct Client {
+    ip: String,
+    agent: String,
+}
+
+#[axum::async_trait]
+impl FromRequestParts<Shared> for Client {
+    type Rejection = Infallible;
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Infallible> {
+        let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+        // Behind the proxy, the connection comes from the proxy itself; it
+        // appends the real address last.
+        let forwarded = app
+            .behind_proxy
+            .then(|| header("x-forwarded-for")?.rsplit(',').next().map(|ip| ip.trim().to_string()))
+            .flatten();
+        let ip = forwarded.unwrap_or_else(|| {
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map_or_else(String::new, |c| c.0.ip().to_string())
+        });
+        Ok(Client { ip, agent: header("user-agent").unwrap_or_default().to_string() })
+    }
+}
+
+fn session_cookie(app: &App, token: &str, seconds: i64) -> HeaderValue {
+    let secure = if app.secure_cookie { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!(
+        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}"
+    ))
+    .expect("tokens are plain text")
+}
+
+fn signed_in(app: &App, user: &User, client: &Client) -> Result<Response, Error> {
+    let token = app.users.start_session(user.id, &client.ip, &client.agent)?;
+    let mut response = Json(json!({ "user": user })).into_response();
+    response.headers_mut().insert(header::SET_COOKIE, session_cookie(app, &token, SESSION_DAYS * 86400));
+    Ok(response)
+}
+
+async fn status(State(app): State<Shared>) -> Json<Value> {
+    Json(json!({
+        "setupNeeded": app.users.count() == 0,
+        "signupOpen": app.users.signup_open(),
+        "minPassword": MIN_PASSWORD,
+    }))
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    code: String,
+    username: String,
+    password: String,
+}
+
+async fn setup(State(app): State<Shared>, client: Client, Json(body): Json<Setup>) -> Result<Response, Error> {
+    let keys = vec![format!("ip:{}", client.ip)];
+    wait_check(&app, &keys)?;
+    let mut code = app.setup_code.lock().await;
+    if app.users.count() != 0 || code.as_deref() != Some(body.code.trim()) {
+        app.limiter.failed(&keys);
+        return Err(denied("That setup code isn't right. It's printed in the server's log."));
+    }
+    let user = app.users.create(&body.username, &body.password, true)?;
+    *code = None;
+    signed_in(&app, &user, &client)
+}
+
+#[derive(Deserialize)]
+struct Signup {
+    username: String,
+    password: String,
+    invite: Option<String>,
+}
+
+async fn signup(State(app): State<Shared>, client: Client, Json(body): Json<Signup>) -> Result<Response, Error> {
+    let keys = vec![format!("signup:{}", client.ip)];
+    wait_check(&app, &keys)?;
+    let open = app.users.signup_open();
+    let result = app.users.sign_up(&body.username, &body.password, body.invite.as_deref());
+    // While sign-up is open, successes count too, so accounts can't be churned
+    // out. Otherwise each one already used up an invite.
+    if open || result.is_err() {
+        app.limiter.failed(&keys);
+    }
+    signed_in(&app, &result?, &client)
+}
+
+fn wait_check(app: &App, keys: &[String]) -> Result<(), Error> {
+    match app.limiter.wait(keys) {
+        Some(seconds) => Err(Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many tries. Wait {seconds} seconds."),
+        )),
+        None => Ok(()),
+    }
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    username: String,
+    password: String,
+    code: Option<String>,
+}
+
+async fn login(State(app): State<Shared>, client: Client, Json(body): Json<Credentials>) -> Result<Response, Error> {
+    let keys = vec![
+        format!("ip:{}", client.ip),
+        format!("user:{}:{}", client.ip, body.username.to_lowercase()),
+    ];
+    wait_check(&app, &keys)?;
+    let worker = app.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        worker.users.login(&body.username, &body.password, body.code.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match outcome {
+        Login::Ok(user) => {
+            app.limiter.succeeded(&keys);
+            signed_in(&app, &user, &client)
+        }
+        Login::NeedsCode => Ok(Json(json!({ "needsCode": true })).into_response()),
+        Login::Failed => {
+            app.limiter.failed(&keys);
+            Err(denied("Wrong username, password or code."))
+        }
+    }
+}
+
+async fn logout(State(app): State<Shared>, Signed(_, token): Signed) -> Response {
+    app.users.end_session(&token);
+    let mut response = Json(json!({ "ok": true })).into_response();
+    response.headers_mut().insert(header::SET_COOKIE, session_cookie(&app, "", 0));
+    response
+}
+
+async fn me(State(app): State<Shared>, Signed(user, _): Signed) -> Json<Value> {
+    let used = space::size_of(&space::user_dir(&app.data, user.id));
+    Json(json!({ "user": user, "usedBytes": used }))
+}
+
+fn require_password(app: &App, user: &User, password: &str) -> Result<(), Error> {
+    if app.users.check_password(user.id, password) {
+        Ok(())
+    } else {
+        Err(Error(StatusCode::BAD_REQUEST, "That password isn't right.".into()))
+    }
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    current: String,
+    new: String,
+}
+
+async fn change_password(
+    State(app): State<Shared>,
+    Signed(user, token): Signed,
+    Json(body): Json<PasswordChange>,
+) -> Reply {
+    require_password(&app, &user, &body.current)?;
+    app.users.set_password(user.id, &body.new)?;
+    app.users.end_sessions(user.id, Some(&token))?;
+    done()
+}
+
+#[derive(Deserialize)]
+struct Password {
+    password: String,
+}
+
+async fn totp_setup(State(app): State<Shared>, Signed(user, _): Signed, Json(body): Json<Password>) -> Reply {
+    require_password(&app, &user, &body.password)?;
+    let secret = app.users.start_totp(user.id)?;
+    let url = format!("otpauth://totp/Blesus:{}?secret={secret}&issuer=Blesus", user.username);
+    Ok(Json(json!({ "secret": secret, "url": url })))
+}
+
+#[derive(Deserialize)]
+struct Code {
+    code: String,
+}
+
+async fn totp_confirm(State(app): State<Shared>, Signed(user, _): Signed, Json(body): Json<Code>) -> Reply {
+    if !app.users.confirm_totp(user.id, &body.code) {
+        return Err("That code isn't right. Try the newest one.".to_string().into());
+    }
+    done()
+}
+
+async fn totp_disable(State(app): State<Shared>, Signed(user, _): Signed, Json(body): Json<Password>) -> Reply {
+    require_password(&app, &user, &body.password)?;
+    app.users.disable_totp(user.id)?;
+    done()
+}
+
+async fn sessions(State(app): State<Shared>, Signed(user, token): Signed) -> Reply {
+    Ok(Json(json!(app.users.sessions(user.id, &token)?)))
+}
+
+async fn end_other_sessions(State(app): State<Shared>, Signed(user, token): Signed) -> Reply {
+    app.users.end_sessions(user.id, Some(&token))?;
+    done()
+}
+
+async fn run(
+    State(app): State<Shared>,
+    Signed(user, _): Signed,
+    Path(command): Path<String>,
+    Json(args): Json<Value>,
+) -> Result<Json<Value>, Error> {
+    let space = app.space(&user).await?;
+    Ok(Json(invoke::invoke(&app, &user, &space, &command, args).await?))
+}
+
+/// Stops the mail server connections once a user's last tab has closed.
+struct Listening(Arc<Space>);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let space = self.0.clone();
+        tokio::spawn(async move {
+            // This tab's receiver is still counted while it is being dropped.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            if space.events.receiver_count() == 0 {
+                space.idle.stop_all().await;
+            }
+        });
+    }
+}
+
+async fn events(
+    State(app): State<Shared>,
+    Signed(user, _): Signed,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Error> {
+    let space = app.space(&user).await?;
+    let receiver = space.events.subscribe();
+    let guard = Listening(space);
+    let stream = BroadcastStream::new(receiver).filter_map(move |message| {
+        let _ = &guard;
+        let event = message.ok().and_then(|(name, payload)| {
+            Event::default().json_data(json!({ "event": name, "payload": payload })).ok()
+        });
+        futures::future::ready(event.map(Ok))
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+async fn upload(
+    State(app): State<Shared>,
+    Signed(user, _): Signed,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let space = app.space(&user).await?;
+    let path = space.upload_path(&format!("upload:/{name}"))?;
+    space.has_room(body.len() as u64)?;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
+    }
+    tokio::fs::write(path, body).await.map_err(|e| e.to_string())?;
+    done()
+}
+
+async fn download(
+    State(app): State<Shared>,
+    Signed(user, _): Signed,
+    Path(name): Path<String>,
+) -> Result<Response, Error> {
+    let space = app.space(&user).await?;
+    let path = space.upload_path(&format!("upload:/{name}"))?;
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| Error(StatusCode::NOT_FOUND, "No such file.".into()))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+// ── Administration ──────────────────────────────────────────────────────────
+
+async fn admin_users(State(app): State<Shared>, _: Admin) -> Reply {
+    let users: Vec<Value> = app
+        .users
+        .list()?
+        .into_iter()
+        .map(|user| {
+            let used = space::size_of(&space::user_dir(&app.data, user.id));
+            json!({ "user": user, "usedBytes": used })
+        })
+        .collect();
+    Ok(Json(Value::Array(users)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewUser {
+    username: String,
+    password: String,
+    #[serde(default)]
+    is_admin: bool,
+}
+
+async fn admin_create(State(app): State<Shared>, _: Admin, Json(body): Json<NewUser>) -> Reply {
+    Ok(Json(json!(app.users.create(&body.username, &body.password, body.is_admin)?)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserChange {
+    is_admin: Option<bool>,
+    disabled: Option<bool>,
+    password: Option<String>,
+    quota_mb: Option<i64>,
+    reset_totp: Option<bool>,
+    sign_out: Option<bool>,
+}
+
+async fn admin_change(
+    State(app): State<Shared>,
+    _: Admin,
+    Path(id): Path<i64>,
+    Json(change): Json<UserChange>,
+) -> Reply {
+    if app.users.get(id).is_none() {
+        return Err("No such user.".to_string().into());
+    }
+    if let Some(is_admin) = change.is_admin {
+        app.users.set_admin(id, is_admin)?;
+    }
+    if let Some(disabled) = change.disabled {
+        app.users.set_disabled(id, disabled)?;
+    }
+    if let Some(password) = change.password {
+        app.users.set_password(id, &password)?;
+        app.users.end_sessions(id, None)?;
+    }
+    if let Some(quota) = change.quota_mb {
+        app.users.set_quota(id, quota)?;
+    }
+    if change.reset_totp == Some(true) {
+        app.users.disable_totp(id)?;
+    }
+    if change.sign_out == Some(true) {
+        app.users.end_sessions(id, None)?;
+    }
+    // Reopened on next use, with the new limits.
+    if change.disabled.is_some() || change.quota_mb.is_some() {
+        app.close_space(id).await;
+    }
+    done()
+}
+
+async fn admin_delete(State(app): State<Shared>, Admin(admin): Admin, Path(id): Path<i64>) -> Reply {
+    if id == admin.id {
+        return Err("You can't delete yourself.".to_string().into());
+    }
+    app.users.delete(id)?;
+    app.close_space(id).await;
+    let dir: &FsPath = &space::user_dir(&app.data, id);
+    if dir.exists() {
+        tokio::fs::remove_dir_all(dir).await.map_err(|e| e.to_string())?;
+    }
+    done()
+}
+
+async fn admin_settings(State(app): State<Shared>, _: Admin) -> Json<Value> {
+    Json(json!({ "signupOpen": app.users.signup_open(), "defaultQuotaMb": app.users.default_quota() }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Settings {
+    signup_open: Option<bool>,
+    default_quota_mb: Option<i64>,
+}
+
+async fn admin_set_settings(State(app): State<Shared>, _: Admin, Json(body): Json<Settings>) -> Reply {
+    if let Some(open) = body.signup_open {
+        app.users.set_signup_open(open)?;
+    }
+    if let Some(mb) = body.default_quota_mb {
+        app.users.set_default_quota(mb)?;
+    }
+    done()
+}
+
+async fn admin_invites(State(app): State<Shared>, _: Admin) -> Reply {
+    Ok(Json(json!(app.users.invites()?)))
+}
+
+#[derive(Deserialize)]
+struct NewInvite {
+    #[serde(default)]
+    note: String,
+    days: i64,
+}
+
+async fn admin_invite(State(app): State<Shared>, _: Admin, Json(body): Json<NewInvite>) -> Reply {
+    Ok(Json(json!({ "code": app.users.create_invite(&body.note, body.days)? })))
+}
+
+async fn admin_delete_invite(State(app): State<Shared>, _: Admin, Path(id): Path<String>) -> Reply {
+    app.users.delete_invite(&id)?;
+    done()
+}
+
+async fn admin_stats(State(app): State<Shared>, _: Admin) -> Json<Value> {
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptimeSeconds": app.started.elapsed().as_secs(),
+        "dataBytes": space::size_of(&app.data),
+        "users": app.users.count(),
+    }))
+}
+
+// ── Protection for every response ──────────────────────────────────────────
+
+/// Changes must come from our own pages: other sites can't add this header
+/// without the browser asking first, which is never allowed.
+async fn same_origin(request: Request, next: Next) -> Response {
+    let reads = matches!(*request.method(), Method::GET | Method::HEAD);
+    if !reads && !request.headers().contains_key("x-blesus") {
+        return Error(StatusCode::FORBIDDEN, "Request refused.".into()).into_response();
+    }
+    next.run(request).await
+}
+
+async fn security_headers(request: Request, next: Next) -> Response {
+    let api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    let mut set = |name: &'static str, value: &'static str| {
+        headers.insert(name, HeaderValue::from_static(value));
+    };
+    set(
+        "content-security-policy",
+        "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' https://cdn.jsdelivr.net; \
+         worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; \
+         connect-src 'self' data: blob: https://cdn.jsdelivr.net; img-src 'self' data: blob: https: http:; \
+         media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    );
+    set("x-content-type-options", "nosniff");
+    set("referrer-policy", "no-referrer");
+    set("x-frame-options", "DENY");
+    if api {
+        set("cache-control", "no-store");
+    }
+    response
+}
+
+pub fn router(app: Shared, web: &FsPath) -> Router {
+    let api = Router::new()
+        .route("/status", get(status))
+        .route("/setup", post(setup))
+        .route("/signup", post(signup))
+        .route("/login", post(login))
+        .route("/logout", post(logout))
+        .route("/me", get(me))
+        .route("/me/password", post(change_password))
+        .route("/me/totp/setup", post(totp_setup))
+        .route("/me/totp/confirm", post(totp_confirm))
+        .route("/me/totp/disable", post(totp_disable))
+        .route("/me/sessions", get(sessions))
+        .route("/me/sessions/end-others", post(end_other_sessions))
+        .route("/invoke/:command", post(run))
+        .route("/events", get(events))
+        .route("/files/*name", put(upload).get(download))
+        .route("/admin/users", get(admin_users).post(admin_create))
+        .route("/admin/users/:id", post(admin_change).delete(admin_delete))
+        .route("/admin/settings", get(admin_settings).post(admin_set_settings))
+        .route("/admin/invites", get(admin_invites).post(admin_invite))
+        .route("/admin/invites/:id", delete(admin_delete_invite))
+        .route("/admin/stats", get(admin_stats))
+        .fallback(|| async { Error(StatusCode::NOT_FOUND, "Not found.".into()) })
+        .layer(middleware::from_fn(same_origin))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .with_state(app);
+    Router::new()
+        .nest("/api", api)
+        .fallback_service(
+            ServeDir::new(web)
+                .append_index_html_on_directories(false)
+                .fallback(ServeFile::new(web.join("web.html"))),
+        )
+        .layer(middleware::from_fn(security_headers))
+}

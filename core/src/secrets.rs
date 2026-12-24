@@ -116,6 +116,17 @@ fn reveal_from(store: &Access, value: &str, to: &Use) -> Result<String> {
     Ok(secret)
 }
 
+/// Turns a reference into the password using one particular store. For a
+/// server, where each user has their own; every entry there has a host.
+pub fn reveal_with(backend: &dyn Backend, value: &str, to: &Use) -> Result<String> {
+    let store = Access {
+        load: &|key| backend.load(key),
+        save: &|key, value| backend.put(key, value),
+        known_hosts: None,
+    };
+    reveal_from(&store, value, to)
+}
+
 /// The password itself, for logging in. Keychains can block, so this stays off
 /// the async runtime.
 pub async fn reveal(value: &str, to: Use) -> Result<String> {
@@ -143,16 +154,20 @@ pub fn has_reference(value: &serde_json::Value) -> bool {
 
 /// Puts the real secrets into a backup the user has agreed to include them in.
 pub fn fill(value: &mut serde_json::Value) -> Result<()> {
+    fill_with(backend()?, value)
+}
+
+pub fn fill_with(backend: &dyn Backend, value: &mut serde_json::Value) -> Result<()> {
     use serde_json::Value;
     match value {
         Value::String(s) => {
             if let Some(key) = s.strip_prefix(REFERENCE) {
                 check_key(key)?;
-                *s = load(key)?.unwrap_or_default();
+                *s = backend.load(key)?.unwrap_or_default();
             }
         }
-        Value::Array(items) => items.iter_mut().try_for_each(fill)?,
-        Value::Object(map) => map.values_mut().try_for_each(fill)?,
+        Value::Array(items) => items.iter_mut().try_for_each(|v| fill_with(backend, v))?,
+        Value::Object(map) => map.values_mut().try_for_each(|v| fill_with(backend, v))?,
         _ => {}
     }
     Ok(())
@@ -226,14 +241,18 @@ mod tests {
 
 /// Saves a secret together with the host it may be sent to.
 pub fn save(key: &str, value: &str, host: Option<&str>) -> Result<()> {
+    save_with(backend()?, key, value, host)
+}
+
+pub fn save_with(backend: &dyn Backend, key: &str, value: &str, host: Option<&str>) -> Result<()> {
     check_key(key)?;
     let fixed = key.starts_with("resend.");
     if !fixed && host.is_none_or(str::is_empty) {
         return Err(Error::Config("a password needs the server it belongs to".into()));
     }
-    put(key, value)?;
+    backend.put(key, value)?;
     match host {
-        Some(host) if !fixed => put(&host_key(key), host),
+        Some(host) if !fixed => backend.put(&host_key(key), host),
         _ => Ok(()),
     }
 }
@@ -247,8 +266,11 @@ pub fn load(key: &str) -> Result<Option<String>> {
 }
 
 pub fn delete(key: &str) -> Result<()> {
+    delete_with(backend()?, key)
+}
+
+pub fn delete_with(backend: &dyn Backend, key: &str) -> Result<()> {
     check_key(key)?;
-    let backend = backend()?;
     backend.remove(key)?;
     backend.remove(&host_key(key))
 }
