@@ -4,6 +4,7 @@ mod badge_data;
 mod commands;
 mod db;
 mod error;
+mod file_access;
 mod imap;
 mod ocr;
 mod parser;
@@ -207,6 +208,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        // Remembers dialog-picked files, so drafts and scheduled messages can
+        // still read their attachments after a restart. Must follow fs.
+        .plugin(tauri_plugin_persisted_scope::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
@@ -259,6 +263,16 @@ pub fn run() {
                 webview2_check::report_webview_creation_failure(err);
             }
             webview_build_result?;
+
+            // The SQL plugin runs migrations on first load, so on a new install
+            // there is nothing to read yet; the next launch records it.
+            let handle = app.handle().clone();
+            let db_url = app.state::<DbUrl>().0.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = file_access::allow_saved_attachments(&handle, &db_url).await {
+                    log::warn!("{err}");
+                }
+            });
 
             // System tray is optional: on Linux desktops without StatusNotifierItem
             // support (e.g. stock GNOME/Wayland without the AppIndicator extension)

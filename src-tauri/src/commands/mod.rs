@@ -1,12 +1,20 @@
 use std::sync::Arc;
 
 use crate::error::Result;
+use crate::file_access;
 use crate::imap::idle::IdleManager;
 use crate::imap::types::{FlagMode, Folder, FolderStatus, ImapConfig, MessageBody, MessageSummary};
 use crate::imap::{self};
 use crate::smtp::resend::ResendTemplateSummary;
 use crate::smtp::types::{OutgoingMessage, SaveToSent, SendResult, SmtpConfig};
 use crate::smtp::{lettre_transport, resend};
+
+fn ensure_attachments_allowed(app: &tauri::AppHandle, message: &OutgoingMessage) -> Result<()> {
+    message
+        .attachments
+        .iter()
+        .try_for_each(|a| file_access::ensure_allowed(app, &a.path))
+}
 
 #[tauri::command]
 pub fn ping() -> &'static str {
@@ -44,12 +52,18 @@ pub fn backup_unseal(password: String, blob: String) -> std::result::Result<Stri
 }
 
 #[tauri::command]
-pub fn backup_write_file(path: String, contents: String) -> std::result::Result<(), String> {
+pub fn backup_write_file(
+    app: tauri::AppHandle,
+    path: String,
+    contents: String,
+) -> std::result::Result<(), String> {
+    file_access::ensure_allowed(&app, &path).map_err(|e| e.to_string())?;
     std::fs::write(&path, contents.as_bytes()).map_err(|e| format!("write {}: {}", path, e))
 }
 
 #[tauri::command]
-pub fn backup_read_file(path: String) -> std::result::Result<String, String> {
+pub fn backup_read_file(app: tauri::AppHandle, path: String) -> std::result::Result<String, String> {
+    file_access::ensure_allowed(&app, &path).map_err(|e| e.to_string())?;
     std::fs::read_to_string(&path).map_err(|e| format!("read {}: {}", path, e))
 }
 
@@ -159,12 +173,14 @@ pub async fn imap_expunge_uids(
 
 #[tauri::command]
 pub async fn imap_save_attachment(
+    app: tauri::AppHandle,
     config: ImapConfig,
     folder: String,
     uid: u32,
     index: u32,
     dest_path: String,
 ) -> Result<()> {
+    file_access::ensure_allowed(&app, &dest_path)?;
     imap::client::save_attachment(&config, &folder, uid, index, &dest_path).await
 }
 
@@ -306,10 +322,12 @@ pub async fn smtp_test_connection(config: SmtpConfig) -> Result<()> {
 
 #[tauri::command]
 pub async fn smtp_send(
+    app: tauri::AppHandle,
     config: SmtpConfig,
     message: OutgoingMessage,
     save_to_sent: Option<SaveToSent>,
 ) -> Result<SendResult> {
+    ensure_attachments_allowed(&app, &message)?;
     log::info!(
         "smtp_send → host={} port={} from={} to={:?} subj={:?}",
         config.host, config.port, message.from, message.to, message.subject,
@@ -328,10 +346,12 @@ pub async fn smtp_send(
 
 #[tauri::command]
 pub async fn resend_send(
+    app: tauri::AppHandle,
     api_key: String,
     message: OutgoingMessage,
     save_to_sent: Option<SaveToSent>,
 ) -> Result<SendResult> {
+    ensure_attachments_allowed(&app, &message)?;
     log::info!(
         "resend_send → from={} to={:?} subj={:?} attachments={}",
         message.from, message.to, message.subject, message.attachments.len(),

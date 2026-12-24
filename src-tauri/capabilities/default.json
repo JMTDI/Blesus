@@ -35,15 +35,16 @@
     "opener:default",
     "dialog:default",
     "fs:default",
-    "fs:write-all",
     {
       "identifier": "fs:allow-write-file",
-      "allow": [{ "path": "$TEMP/**" }, { "path": "$TEMP/*" }, { "path": "**" }]
+      "allow": [{ "path": "$TEMP/**" }, { "path": "$TEMP/*" }]
     },
     {
       "identifier": "fs:allow-read-file",
-      "allow": [{ "path": "$TEMP/**" }, { "path": "$TEMP/*" }, { "path": "**" }]
+      "allow": [{ "path": "$TEMP/**" }, { "path": "$TEMP/*" }]
     },
+    "fs:allow-read-text-file",
+    "fs:allow-write-text-file",
     "http:default",
     "os:default",
     "process:default",
