@@ -9,17 +9,13 @@ import { useKeyboardShortcuts } from "@/lib/keyboard";
 import { ipc, type ImapUpdateEvent } from "@/lib/ipc";
 import { markReadInFlight } from "@/stores/threads";
 import {
-  deleteScheduledSend,
   getAccount,
   getAccountSecrets,
-  listDueScheduledSends,
   listSnoozedMessages,
   setMessageFlagList,
-  type DraftMode,
 } from "@/lib/db";
 import { getSnoozeUntil, isSnoozeFlag } from "@/lib/snooze";
-import { executeOutgoingSend, type SendPayload } from "@/lib/sender";
-import { toast } from "@/stores/toasts";
+import { runScheduledSends } from "@/lib/scheduledSends";
 
 export default function App() {
   useKeyboardShortcuts();
@@ -317,51 +313,16 @@ export default function App() {
   }, []);
 
   // ── Scheduled-sends worker ──────────────────────────────────────────────
-  // Once a minute, drain the scheduled_sends table for entries whose deadline
-  // has passed and dispatch them through the same sender.ts pipeline as a
-  // normal send. Successful sends delete the row; failures keep it (and toast
-  // the user) so we can retry on the next tick rather than silently lose mail.
+  // Once a minute, send whatever in scheduled_sends has come due. Failures
+  // stay queued and are retried on the next tick.
   useEffect(() => {
-    let cancelled = false;
-    async function tick() {
-      if (cancelled) return;
-      try {
-        const due = await listDueScheduledSends(Math.floor(Date.now() / 1000));
-        for (const entry of due) {
-          let payload: SendPayload;
-          try {
-            payload = JSON.parse(entry.payload_json) as SendPayload;
-          } catch (err) {
-            console.warn("scheduled send: bad payload, dropping", err);
-            await deleteScheduledSend(entry.id).catch(() => {});
-            continue;
-          }
-          try {
-            await executeOutgoingSend(payload, {
-              accountId: entry.account_id,
-              mode: (entry.mode as DraftMode) ?? "new",
-              replyUid: entry.reply_uid,
-              draftId: entry.draft_id,
-            });
-            await deleteScheduledSend(entry.id);
-            toast.success("Scheduled message sent");
-          } catch (err) {
-            console.error("scheduled send failed", err);
-            toast.error(`Scheduled send failed: ${err}`);
-            // Leave the row in place; next tick retries. A future Settings
-            // page entry can offer manual cancel for stuck sends.
-          }
-        }
-      } catch (err) {
-        console.warn("scheduled sends worker tick failed", err);
-      }
-    }
+    const tick = () =>
+      void runScheduledSends().catch((err) =>
+        console.warn("scheduled sends worker tick failed", err),
+      );
     const id = window.setInterval(tick, 60_000);
-    void tick();
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
+    tick();
+    return () => window.clearInterval(id);
   }, []);
 
   return <Shell />;

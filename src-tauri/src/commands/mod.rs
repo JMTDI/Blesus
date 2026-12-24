@@ -379,7 +379,15 @@ pub async fn resend_list_templates(api_key: String) -> Result<Vec<ResendTemplate
 /// error with the status + body on non-2xx so the UI can surface it.
 #[tauri::command]
 pub async fn unsubscribe_one_click(url: String) -> Result<()> {
-    let client = reqwest::Client::new();
+    // RFC 8058 allows only https, and the endpoint must not redirect.
+    if !url.to_ascii_lowercase().starts_with("https://") {
+        return Err(crate::error::Error::Config(
+            "one-click unsubscribe needs an https link".into(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
     let response = client
         .post(&url)
         .header("Content-Type", "application/x-www-form-urlencoded")

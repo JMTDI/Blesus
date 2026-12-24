@@ -39,7 +39,9 @@ export function TitleBar() {
         </WindowButton>
         <WindowButton
           onClick={() => {
-            win.minimize().catch((e) => console.error("minimize failed:", e));
+            // Raises close-requested, which lib/closeToTray.ts turns into
+            // hide or quit according to the setting.
+            win.close().catch((e) => console.error("close failed:", e));
           }}
         >
           <X size={14} />

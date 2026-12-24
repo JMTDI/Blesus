@@ -119,7 +119,9 @@ fn extract_unsubscribe(
     // One-click per RFC 8058 §3.1: header must contain the literal
     // `List-Unsubscribe=One-Click`. Only valid when an https URI exists —
     // mailto one-click isn't a thing.
-    let one_click = http.is_some()
+    let one_click = http
+        .as_deref()
+        .is_some_and(|u| u.to_ascii_lowercase().starts_with("https://"))
         && list_unsubscribe_post
             .split(',')
             .any(|p| p.trim().eq_ignore_ascii_case("List-Unsubscribe=One-Click"));

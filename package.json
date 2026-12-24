@@ -16,6 +16,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
+    "test": "node --test \"tests/*.test.ts\"",
     "relaunch": "powershell -ExecutionPolicy Bypass -File scripts/rebuild-and-launch.ps1",
     "relaunch:no-launch": "powershell -ExecutionPolicy Bypass -File scripts/rebuild-and-launch.ps1 -NoLaunch"
   },

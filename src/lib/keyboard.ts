@@ -321,6 +321,8 @@ export function useKeyboardShortcuts(): void {
         case "!": {
           if (!selected) return;
           e.preventDefault();
+          ui.selectThread(null);
+          void useThreadsStore.getState().markAsSpam(selected.id);
           return;
         }
         case "m": {
