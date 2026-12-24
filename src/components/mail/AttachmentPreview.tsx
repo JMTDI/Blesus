@@ -38,6 +38,7 @@ import { writeFile } from "@tauri-apps/plugin-fs";
 import { tempDir } from "@tauri-apps/api/path";
 import jsPDF from "jspdf";
 import { cn } from "@/lib/cn";
+import { BLOCK_REMOTE_META } from "@/lib/remoteContent";
 import { ipc, type Attachment, type OutgoingAttachment } from "@/lib/ipc";
 import { useComposerStore } from "@/stores/composer";
 import { toast } from "@/stores/toasts";
@@ -1985,7 +1986,7 @@ function HtmlViewer({ b64Data }: { b64Data: string }) {
   })();
   return (
     <iframe
-      srcDoc={html}
+      srcDoc={BLOCK_REMOTE_META + html}
       sandbox=""
       title="HTML preview"
       className="w-full h-full border-0"

@@ -8,63 +8,46 @@ import { Copy, Download, ExternalLink, ImageOff } from "lucide-react";
 import { useUiStore } from "@/stores/ui";
 import { useComposerStore } from "@/stores/composer";
 import { flog } from "@/lib/logger";
+import { BLOCK_REMOTE_META, isRemoteReference, stripRemoteStyleUrls } from "@/lib/remoteContent";
 
 interface Props {
   html: string;
   uid: number;
 }
 
-// Strips remote resources from sanitized HTML. Returns the modified HTML
-// plus a count of blocked <img> tags so the reader can show a "load images"
-// banner when policy is "ask".
+// Strips remote resources from sanitized HTML. Returns the modified HTML plus a
+// count of elements that referred to one, so the reader can offer to load them.
+// The frame's content security policy is what actually prevents requests.
 function applyImagePolicy(html: string): { html: string; blocked: number } {
   const template = document.createElement("template");
   template.innerHTML = html;
-  let blocked = 0;
+  const blocked = new Set<Element>();
 
-  const stripRemote = (el: Element, attr: string): boolean => {
-    const v = el.getAttribute(attr);
-    if (v && /^https?:/i.test(v)) {
-      el.removeAttribute(attr);
-      return true;
+  for (const el of Array.from(template.content.querySelectorAll("*"))) {
+    for (const attr of ["src", "srcset", "poster", "background", "href", "xlink:href"]) {
+      // Following a link is the reader's choice; only fetched hrefs count.
+      if (attr.endsWith("href") && !["image", "use"].includes(el.localName)) continue;
+      const value = el.getAttribute(attr);
+      if (value && isRemoteReference(value)) {
+        el.removeAttribute(attr);
+        blocked.add(el);
+      }
     }
-    return false;
-  };
-
-  for (const img of Array.from(template.content.querySelectorAll("img"))) {
-    let any = false;
-    if (stripRemote(img, "src")) any = true;
-    if (stripRemote(img, "srcset")) any = true;
-    if (any) {
-      blocked++;
-      // Keep an alt hint so the reader shows the broken-image placeholder
-      // only when the email had one; otherwise collapse the tag.
-      if (!img.getAttribute("alt")) img.remove();
+    const style = el.getAttribute("style");
+    if (style) {
+      const next = stripRemoteStyleUrls(style);
+      if (next !== style) {
+        el.setAttribute("style", next);
+        blocked.add(el);
+      }
     }
-  }
-  for (const el of Array.from(template.content.querySelectorAll("source"))) {
-    stripRemote(el, "src");
-    stripRemote(el, "srcset");
-  }
-  for (const el of Array.from(template.content.querySelectorAll("video,audio"))) {
-    stripRemote(el, "src");
-    stripRemote(el, "poster");
-  }
-  for (const el of Array.from(template.content.querySelectorAll("link"))) {
-    el.remove();
-  }
-  for (const el of Array.from(template.content.querySelectorAll("[style]"))) {
-    const s = el.getAttribute("style") ?? "";
-    if (/url\(\s*['"]?https?:/i.test(s)) {
-      const next = s.replace(
-        /url\(\s*['"]?https?:[^)'"\s]+['"]?\s*\)/gi,
-        "none",
-      );
-      el.setAttribute("style", next);
-    }
+    if (el.localName === "link") el.remove();
+    // Keep an alt hint so the reader shows the broken-image placeholder
+    // only when the email had one; otherwise collapse the tag.
+    if (el.localName === "img" && blocked.has(el) && !el.getAttribute("alt")) el.remove();
   }
 
-  return { html: template.innerHTML, blocked };
+  return { html: template.innerHTML, blocked: blocked.size };
 }
 
 /**
@@ -425,6 +408,7 @@ export function HtmlViewer({ html, uid }: Props) {
 <html>
   <head>
     <meta charset="utf-8" />
+    ${allowed ? "" : BLOCK_REMOTE_META}
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <base target="_blank" />
     <style>
@@ -597,7 +581,7 @@ export function HtmlViewer({ html, uid }: Props) {
       iframe.removeEventListener("load", sizeIframe);
       cancelAnimationFrame(raf);
     };
-  }, [renderedHtml]);
+  }, [renderedHtml, allowed, uid]);
 
   const showBanner = remoteImages === "ask" && blocked > 0 && !allowed;
 
@@ -627,7 +611,10 @@ export function HtmlViewer({ html, uid }: Props) {
         </div>
       )}
       <div className="relative">
+        {/* A content security policy outlives doc.open(), so a change of
+            image policy needs a new frame. */}
         <iframe
+          key={`${uid}:${allowed}`}
           ref={iframeRef}
           sandbox="allow-same-origin"
           className="w-full border-0 bg-raised"
