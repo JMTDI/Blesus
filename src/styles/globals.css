@@ -321,6 +321,37 @@ body {
   pointer-events: none;
 }
 
+/* ---- The browser version's type: a step heavier, with stronger text colors ---- */
+html.web {
+  /* "Inter Variable" is bundled by web/main.tsx, so phones have it too. */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-weight-normal: 500;
+  --font-weight-medium: 600;
+  --font-weight-semibold: 750;
+  --font-weight-bold: 800;
+}
+html.web body {
+  font-weight: var(--font-weight-normal);
+}
+html.web:not(.dark, .black) {
+  --fg-primary: #07090d;
+  --fg-secondary: #262c37;
+  --fg-muted: #454d5c;
+  --fg-disabled: #697180;
+}
+html.web.dark {
+  --fg-primary: #ffffff;
+  --fg-secondary: #d9dee8;
+  --fg-muted: #b3bac9;
+  --fg-disabled: #838a9d;
+}
+html.web.black {
+  --fg-primary: #ffffff;
+  --fg-secondary: #d8dde6;
+  --fg-muted: #adb4c2;
+  --fg-disabled: #7b8292;
+}
+
 /* ---- Phones (browser version) ---- */
 @media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
   html.web body {

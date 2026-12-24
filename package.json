@@ -21,6 +21,7 @@
     "relaunch:no-launch": "powershell -ExecutionPolicy Bypass -File scripts/rebuild-and-launch.ps1 -NoLaunch"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
     "@tanstack/react-router": "^1.159.5",
     "@tauri-apps/api": "~2.10.1",
     "@tauri-apps/plugin-autostart": "^2.5.1",

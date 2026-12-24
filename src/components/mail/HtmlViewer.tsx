@@ -424,6 +424,7 @@ export function HtmlViewer({ html, uid }: Props) {
         word-wrap: break-word;
       }
       ${isPhone() ? "body { padding: 16px; }" : ""}
+      ${__WEB__ ? "body { font-weight: 500; }" : ""}
       a { color: ${linkColor.trim()}; text-decoration: none; }
       a:hover { text-decoration: underline; }
       img { max-width: 100%; height: auto; }

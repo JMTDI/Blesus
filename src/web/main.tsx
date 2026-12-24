@@ -1,6 +1,7 @@
 // The browser version starts here: sign in first, then the desktop's screens.
 
 import ReactDOM from "react-dom/client";
+import "@fontsource-variable/inter";
 import "@/styles/globals.css";
 import { request, type User } from "./api";
 import { Account } from "./pages/Account";
