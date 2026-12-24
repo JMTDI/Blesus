@@ -2773,6 +2773,37 @@ export async function searchContactGroups(query: string): Promise<ContactGroupSe
   return results;
 }
 
+// --- Snippets ------------------------------------------------------------
+
+export interface Snippet {
+  id: number;
+  name: string;
+  body: string;
+}
+
+export async function listSnippets(): Promise<Snippet[]> {
+  const db = await getDb();
+  return db.select<Snippet[]>(`SELECT id, name, body FROM snippets ORDER BY name COLLATE NOCASE`);
+}
+
+export async function saveSnippet(snippet: { id?: number; name: string; body: string }): Promise<void> {
+  const db = await getDb();
+  if (snippet.id === undefined) {
+    await db.execute(`INSERT INTO snippets (name, body) VALUES ($1, $2)`, [snippet.name, snippet.body]);
+  } else {
+    await db.execute(`UPDATE snippets SET name = $1, body = $2 WHERE id = $3`, [
+      snippet.name,
+      snippet.body,
+      snippet.id,
+    ]);
+  }
+}
+
+export async function deleteSnippet(id: number): Promise<void> {
+  const db = await getDb();
+  await db.execute(`DELETE FROM snippets WHERE id = $1`, [id]);
+}
+
 // --- Offline queue -------------------------------------------------------
 
 export async function findAccountIdByImap(host: string, username: string): Promise<number | null> {

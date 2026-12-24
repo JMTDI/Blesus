@@ -171,7 +171,8 @@ import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { tempDir } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
-import { useComposerStore, signatureBlock, type ComposerSnapshot } from "@/stores/composer";
+import { useComposerStore, signatureBlock, escapeHtml, type ComposerSnapshot } from "@/stores/composer";
+import { SnippetMenu } from "@/components/composer/SnippetMenu";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import {
@@ -1639,6 +1640,18 @@ function Toolbar({
     setCurrentHighlight(color);
   };
 
+  const handleSnippet = (text: string) => {
+    const html = escapeHtml(text).replace(/\r?\n/g, "<br>");
+    const raw = rawBodyTarget();
+    if (raw) {
+      raw.focus();
+      document.execCommand("insertHTML", false, html);
+      onRawBodyChange?.(raw.innerHTML);
+    } else {
+      editor?.chain().focus().insertContent(html).run();
+    }
+  };
+
   const handleBodyEmoji = (data: EmojiClickData) => {
     const emoji = data.emoji;
     // Flag emojis are pairs of regional indicator characters (e.g. 1f1fa-1f1f8).
@@ -1942,6 +1955,7 @@ function Toolbar({
         </ToolButton>
       )}
       <Divider />
+      <SnippetMenu onInsert={handleSnippet} />
       <div ref={emojiContainerRef} className="relative" onMouseDown={(e) => e.stopPropagation()}>
         <ToolButton onClick={() => setEmojiOpen((v) => !v)} title="Insert emoji" active={emojiOpen}>
           <Smile size={13} />

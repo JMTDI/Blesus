@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   Star,
   ArrowLeft,
+  TextQuote,
   BookOpen,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -58,6 +59,7 @@ import { AccountForm } from "@/components/settings/AccountForm";
 import { AddressBook } from "@/components/settings/AddressBook";
 import { ExportAccountsModal } from "@/components/settings/ExportAccountsModal";
 import { ImportAccountsModal } from "@/components/settings/ImportAccountsModal";
+import { SnippetsSettings } from "@/components/settings/SnippetsSettings";
 import type { Theme, ReadingPane, Density } from "@/types";
 
 /** The 500 shade of each palette in globals.css. */
@@ -70,7 +72,7 @@ const ACCENT_SWATCHES: Record<AccentColor, string> = {
   graphite: "#6b7280",
 };
 
-type SectionId = "accounts" | "appearance" | "general" | "rules" | "keyboard" | "contacts" | "features";
+type SectionId = "accounts" | "appearance" | "general" | "rules" | "keyboard" | "snippets" | "contacts" | "features";
 type AccountsMode = "list" | "form";
 
 const SECTIONS: Array<{ id: SectionId; label: string; icon: React.ElementType }> = [
@@ -79,6 +81,7 @@ const SECTIONS: Array<{ id: SectionId; label: string; icon: React.ElementType }>
   { id: "general", label: "General", icon: Sliders },
   { id: "rules", label: "Rules", icon: Filter },
   { id: "contacts", label: "Contacts", icon: Users },
+  { id: "snippets", label: "Snippets", icon: TextQuote },
   { id: "keyboard", label: "Keyboard", icon: Keyboard },
   { id: "features", label: "Features documentation", icon: BookOpen },
 ];
@@ -132,6 +135,15 @@ export function SettingsPage() {
               {section === "appearance" && <AppearanceSection />}
               {section === "general" && <GeneralSection />}
               {section === "rules" && <RulesSection />}
+              {section === "snippets" && (
+                <>
+                  <SectionHeader
+                    title="Snippets"
+                    description="Reusable replies. Insert one from the composer toolbar."
+                  />
+                  <SnippetsSettings />
+                </>
+              )}
               {section === "keyboard" && <KeyboardSection />}
               {section === "features" && <FeaturesSection />}
             </div>

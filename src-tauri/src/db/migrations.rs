@@ -188,5 +188,11 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../../migrations/31_pending_actions.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 32,
+            description: "reusable text snippets",
+            sql: include_str!("../../migrations/32_snippets.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
