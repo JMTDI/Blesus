@@ -65,8 +65,11 @@ function iconForFolder(folder: MailFolder): typeof Inbox {
 }
 
 export function Sidebar() {
-  const { accounts, folders, activeAccountId, activeFolderId, setActiveFolder } =
-    useAccountsStore();
+  const accounts = useAccountsStore((s) => s.accounts);
+  const folders = useAccountsStore((s) => s.folders);
+  const activeAccountId = useAccountsStore((s) => s.activeAccountId);
+  const activeFolderId = useAccountsStore((s) => s.activeFolderId);
+  const setActiveFolder = useAccountsStore((s) => s.setActiveFolder);
   const createFolder = useAccountsStore((s) => s.createFolder);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const pendingChanges = useOfflineStore((s) => s.pending);

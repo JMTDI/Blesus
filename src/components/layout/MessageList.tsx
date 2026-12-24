@@ -187,13 +187,15 @@ export function MessageList() {
     }
     // Silently backfill any attachment text from OCR cache before searching
     // (catches emails moved between folders that haven't been opened yet).
-    backfillAttachmentIndex().catch(() => {});
+    const backfilled = backfillAttachmentIndex().catch(() => {});
     let cancelled = false;
     setSearchLoading(true);
     setSearchOffset(0);
     setSearchHasMore(false);
     const handle = setTimeout(async () => {
       try {
+        await backfilled;
+        if (cancelled) return;
         const hits = await searchMessages(q, SEARCH_PAGE + 1, 0);
         if (!cancelled) {
           setSearchHasMore(hits.length > SEARCH_PAGE);

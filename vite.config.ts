@@ -16,8 +16,9 @@ export default defineConfig({
       output: {
         manualChunks: {
           tiptap: ["@tiptap/react", "@tiptap/starter-kit"],
-          pdf: ["pdfjs-dist"],
-          vendor: ["emoji-picker-react", "jspdf", "mammoth", "xlsx", "react-virtuoso", "zustand"],
+          // Only libraries needed at startup belong here: a manual chunk is
+          // fetched whole, so listing a lazily imported one would load it early.
+          vendor: ["react-virtuoso", "zustand"],
         },
       },
     },

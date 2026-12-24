@@ -22,12 +22,41 @@ const ImageGalleryModal = lazy(async () => {
   return { default: mod.ImageGalleryModal };
 });
 import { useImageGalleryStore } from "@/stores/imageGallery";
+import { useAttachmentPreviewStore } from "@/stores/attachmentPreview";
 import {
   X,
   Loader2,
   Music2,
   Lock,
 } from "lucide-react";
+
+/** True from the first time `value` is true, so a lazy modal stays mounted afterwards. */
+function useOnceTrue(value: boolean): boolean {
+  const [seen, setSeen] = useState(value);
+  if (value && !seen) setSeen(true);
+  return seen || value;
+}
+
+/** Fetches the attachment viewers' code only once one of them is first opened. */
+function AttachmentModals() {
+  const previewUsed = useOnceTrue(useAttachmentPreviewStore((s) => s.track !== null));
+  const galleryUsed = useOnceTrue(useImageGalleryStore((s) => s.session !== null));
+  const gallerySessionId = useImageGalleryStore((s) => s.sessionId);
+  return (
+    <>
+      {previewUsed && (
+        <Suspense fallback={null}>
+          <AttachmentPreviewModal />
+        </Suspense>
+      )}
+      {galleryUsed && (
+        <Suspense fallback={null}>
+          <ImageGalleryModal key={gallerySessionId} />
+        </Suspense>
+      )}
+    </>
+  );
+}
 
 function LockedFolderPlaceholder() {
   return (
@@ -152,7 +181,6 @@ export function Shell() {
   const checkAutoLock = useUiStore((s) => s.checkAutoLock);
   const starredView = useUiStore((s) => s.starredView);
   const { activeFolderId } = useAccountsStore();
-  const gallerySessionId = useImageGalleryStore((s) => s.sessionId);
   const selectedThreadId = useUiStore((s) => s.selectedThreadId);
   const selectThread = useUiStore((s) => s.selectThread);
   const paneOffOpen = readingPane === "off" && selectedThreadId != null;
@@ -224,10 +252,7 @@ export function Shell() {
                 <div className="fixed inset-x-0 bottom-0 z-[40]" style={{ top: 40 }}>
                   <MessageView fullHeight />
                 </div>
-                <Suspense fallback={null}>
-                  <AttachmentPreviewModal />
-                  <ImageGalleryModal key={gallerySessionId} />
-                </Suspense>
+                <AttachmentModals />
               </>,
               document.body,
             )}
@@ -238,10 +263,7 @@ export function Shell() {
       <CommandPalette />
       <MoveToFolderPicker />
       <PersistentMediaPlayer />
-      <Suspense fallback={null}>
-        <AttachmentPreviewModal />
-        <ImageGalleryModal key={gallerySessionId} />
-      </Suspense>
+      <AttachmentModals />
       <Toaster />
     </div>
   );

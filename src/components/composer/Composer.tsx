@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Paragraph } from "@tiptap/extension-paragraph";
@@ -164,7 +164,7 @@ import {
   Camera,
   RemoveFormatting,
 } from "lucide-react";
-import EmojiPicker, { type EmojiClickData, Theme, EmojiStyle } from "emoji-picker-react";
+import type { EmojiClickData } from "emoji-picker-react";
 import { createPortal } from "react-dom";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
@@ -197,7 +197,15 @@ import {
 } from "@/lib/ipc";
 import { toast } from "@/stores/toasts";
 import { flog } from "@/lib/logger";
-import { ImageViewer, PdfViewer } from "@/components/mail/AttachmentPreview";
+
+// The composer itself stays eager so no keystroke is lost while it opens.
+const EmojiPickerPanel = lazy(() => import("@/components/composer/EmojiPickerPanel"));
+const ImageViewer = lazy(async () => ({
+  default: (await import("@/components/mail/AttachmentPreview")).ImageViewer,
+}));
+const PdfViewer = lazy(async () => ({
+  default: (await import("@/components/mail/AttachmentPreview")).PdfViewer,
+}));
 
 interface PendingAttachment {
   id: string;
@@ -341,8 +349,16 @@ function LocalFilePreviewModal({
               <p className="text-[13px] text-danger text-center">{err}</p>
             </div>
           )}
-          {!loading && !err && b64 && isPdf && <PdfViewer b64Data={b64} track={null} initialScale={0.5} />}
-          {!loading && !err && b64 && isImage && <ImageViewer b64Data={b64} contentType={mimeType} initialZoom={0.75} />}
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center h-full">
+                <Loader2 size={24} className="animate-spin text-muted" />
+              </div>
+            }
+          >
+            {!loading && !err && b64 && isPdf && <PdfViewer b64Data={b64} track={null} initialScale={0.5} />}
+            {!loading && !err && b64 && isImage && <ImageViewer b64Data={b64} contentType={mimeType} initialZoom={0.75} />}
+          </Suspense>
           {!loading && !err && !isPdf && !isImage && (
             <div className="flex items-center justify-center h-full p-6">
               <p className="text-[13px] text-muted text-center">
@@ -2009,15 +2025,15 @@ function PortalEmojiPicker({
   if (!open) return null;
   return createPortal(
     <div ref={portalRef} style={{ position: "fixed", top: coords.top, left: coords.left, zIndex: 9999 }}>
-      <EmojiPicker
-        onEmojiClick={(data) => { onEmojiClick(data); onClose(); }}
-        theme={Theme.AUTO}
-        emojiStyle={EmojiStyle.GOOGLE}
-        lazyLoadEmojis
-        height={380}
-        width={320}
-        searchPlaceholder="Search emoji…"
-      />
+      <Suspense
+        fallback={
+          <div className="flex items-center justify-center rounded-lg border border-strong bg-raised" style={{ width: 320, height: 380 }}>
+            <Loader2 size={20} className="animate-spin text-muted" />
+          </div>
+        }
+      >
+        <EmojiPickerPanel onEmojiClick={(data) => { onEmojiClick(data); onClose(); }} />
+      </Suspense>
     </div>,
     document.body,
   );

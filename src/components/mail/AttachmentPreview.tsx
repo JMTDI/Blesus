@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState, useCallback, forwardRef, type CSSProperties } from "react";
 import DOMPurify from "dompurify";
-import * as pdfjsLib from "pdfjs-dist";
+import type * as pdfjsTypes from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import pdfWorkerCode from "pdfjs-dist/build/pdf.worker.min.mjs?raw";
 import { invoke } from "@tauri-apps/api/core";
-import mammoth from "mammoth";
-import * as XLSX from "xlsx";
 import {
   X,
   Loader2,
@@ -36,7 +33,6 @@ import {
 import { save, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { tempDir } from "@tauri-apps/api/path";
-import jsPDF from "jspdf";
 import { cn } from "@/lib/cn";
 import { BLOCK_REMOTE_META } from "@/lib/remoteContent";
 import { ipc, type Attachment, type OutgoingAttachment } from "@/lib/ipc";
@@ -48,21 +44,6 @@ import { loadAttachmentB64 } from "@/lib/attachmentCache";
 import { useAttachmentPreviewStore } from "@/stores/attachmentPreview";
 import type { PreviewTrack } from "@/stores/attachmentPreview";
 import { useImageGalleryStore } from "@/stores/imageGallery";
-
-// Inline the worker as a blob URL — guarantees application/javascript MIME type
-// regardless of how Tauri's custom protocol serves .mjs files.
-pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
-  new Blob([pdfWorkerCode], { type: "application/javascript" }),
-);
-
-// pdfjs v5 checks window.location.origin and treats custom schemes like tauri://
-// as opaque (origin === "null"). When origin is null, it wraps the workerSrc in a
-// "CDN wrapper" blob that does `await import(originalUrl)`. That inner import() is
-// blocked by our script-src CSP (which doesn't include blob:). Fix: override the
-// static _isSameOrigin method to always return true so the CDN wrapper is skipped
-// and pdfjs creates new Worker(blobUrl, {type:"module"}) directly.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-(pdfjsLib as any).PDFWorker._isSameOrigin = () => true;
 
 // JBig2 / OpenJPEG WASM base directory. Files are copied to public/pdfjs-wasm/
 // at build time so Vite serves them as static assets at a stable URL.
@@ -560,7 +541,7 @@ const PdfPage = forwardRef<HTMLDivElement, {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
-  const [renderViewport, setRenderViewport] = useState<pdfjsLib.PageViewport | null>(null);
+  const [renderViewport, setRenderViewport] = useState<pdfjsTypes.PageViewport | null>(null);
   const [widgetAnnotations, setWidgetAnnotations] = useState<any[]>([]);
 
   // Text segment data for search highlighting (populated during render)
@@ -569,10 +550,11 @@ const PdfPage = forwardRef<HTMLDivElement, {
 
   useEffect(() => {
     let cancelled = false;
-    let renderTask: ReturnType<pdfjsLib.PDFPageProxy["render"]> | null = null;
+    let renderTask: ReturnType<pdfjsTypes.PDFPageProxy["render"]> | null = null;
 
     (async () => {
-      const page = await pdf.getPage(pageNum);
+      // Already loaded by PdfViewer, so this resolves immediately.
+      const [{ Util }, page] = await Promise.all([import("@/lib/pdfjs"), pdf.getPage(pageNum)]);
       if (cancelled) return;
 
       const viewport = page.getViewport({ scale });
@@ -621,7 +603,7 @@ const PdfPage = forwardRef<HTMLDivElement, {
         for (const item of content.items) {
           if (!("str" in item) || !item.str) continue;
           const textItem = item as { str: string; transform: number[]; width: number; height: number; fontName?: string };
-          const tx = pdfjsLib.Util.transform(viewport.transform, textItem.transform);
+          const tx = Util.transform(viewport.transform, textItem.transform);
           const angle = Math.atan2(tx[1], tx[0]);
           const fontHeight = Math.max(Math.hypot(tx[2], tx[3]), 1);
           const ascent = fontHeight * 0.8;
@@ -1330,6 +1312,7 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
     const first = pageCanvases[0];
     if (!first) return;
     const orientation = first.vp.width > first.vp.height ? "landscape" : "portrait";
+    const { default: jsPDF } = await import("jspdf");
     const doc = new jsPDF({ orientation, unit: "px", format: [first.vp.width, first.vp.height], compress: true });
     pageCanvases.forEach(({ canvas, vp }, idx) => {
       if (idx > 0) doc.addPage([vp.width, vp.height], vp.width > vp.height ? "landscape" : "portrait");
@@ -1406,6 +1389,7 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
       const first = pageCanvases[0];
       if (!first) return;
       const orientation = first.vp.width > first.vp.height ? "landscape" : "portrait";
+      const { default: jsPDF } = await import("jspdf");
       const doc = new jsPDF({ orientation, unit: "px", format: [first.vp.width, first.vp.height], compress: true });
       pageCanvases.forEach(({ canvas, vp }, idx) => {
         if (idx > 0) doc.addPage([vp.width, vp.height], vp.width > vp.height ? "landscape" : "portrait");
@@ -1448,9 +1432,9 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
     setHasForm(false);
     const bytes = b64ToBytes(b64Data);
     console.log(`[PDF] loading ${bytes.length} bytes`);
-    pdfjsLib
-      .getDocument({ data: bytes, wasmUrl: WASM_BASE_URL })
-      .promise.then((doc) => {
+    import("@/lib/pdfjs")
+      .then(({ getDocument }) => getDocument({ data: bytes, wasmUrl: WASM_BASE_URL }).promise)
+      .then((doc) => {
         console.log(`[PDF] loaded, pages: ${doc.numPages}`);
         setPdf(doc);
         setNumPages(doc.numPages);
@@ -1832,6 +1816,7 @@ function DocxViewer({ b64Data, filename, onDownload }: { b64Data: string; filena
           return;
         }
 
+        const { default: mammoth } = await import("mammoth");
         const result = await mammoth.convertToHtml({ arrayBuffer: bytes.buffer as ArrayBuffer });
         setHtml(result.value);
       } catch (e) {
@@ -2028,19 +2013,25 @@ function SpreadsheetViewer({ b64Data }: { b64Data: string }) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      const bytes = b64ToBytes(b64Data);
-      const wb = XLSX.read(bytes, { type: "array" });
-      const result: SheetData = wb.SheetNames.flatMap((name) => {
-        const sheet = wb.Sheets[name];
-        if (!sheet) return [];
-        return [{ name, html: XLSX.utils.sheet_to_html(sheet, { id: "sheet-table" }) }];
-      });
-      setSheets(result);
-      setActiveSheet(0);
-    } catch (e) {
-      setError(String(e));
-    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const XLSX = await import("xlsx");
+        if (cancelled) return;
+        const bytes = b64ToBytes(b64Data);
+        const wb = XLSX.read(bytes, { type: "array" });
+        const result: SheetData = wb.SheetNames.flatMap((name) => {
+          const sheet = wb.Sheets[name];
+          if (!sheet) return [];
+          return [{ name, html: XLSX.utils.sheet_to_html(sheet, { id: "sheet-table" }) }];
+        });
+        setSheets(result);
+        setActiveSheet(0);
+      } catch (e) {
+        if (!cancelled) setError(String(e));
+      }
+    })();
+    return () => { cancelled = true; };
   }, [b64Data]);
 
   if (error) return (

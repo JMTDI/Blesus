@@ -3,6 +3,7 @@ import {
   getOcrTextByMessageId,
   upsertAttachmentText,
 } from "@/lib/db";
+import { onceUnlessFailed } from "@/lib/once";
 
 /**
  * Lightweight pre-search backfill — no IMAP connection required.
@@ -14,13 +15,18 @@ import {
  * being scanned, so their attachment text is searchable immediately when
  * the search box is first used.
  *
+ * Runs once per session (again only after a failure). Messages that arrive or
+ * move later are stamped by folder sync and the indexer.
+ *
  * Note: full-mailbox header + body + attachment indexing now lives in
  * `indexAllMail()` (src/lib/indexAllMail.ts). The previous
  * `indexAllMailForSearch` helper — and its overlay UI — was removed in
  * favour of the inline search box above the message list, whose Reindex
  * button invokes `indexAllMail` directly.
  */
-export async function backfillAttachmentIndex(): Promise<void> {
+export const backfillAttachmentIndex = onceUnlessFailed(runBackfill);
+
+async function runBackfill(): Promise<void> {
   const db = await getDb();
 
   // Find messages that have attachments_json but whose search_index row
@@ -43,9 +49,12 @@ export async function backfillAttachmentIndex(): Promise<void> {
      WHERE m.attachments_json IS NOT NULL
        AND m.message_id_header IS NOT NULL
        AND (si.attachments_indexed_at IS NULL OR si.attachment_text IS NULL)
-     LIMIT 500`,
-  ).catch(() => [] as never[]);
+       AND EXISTS (SELECT 1 FROM attachment_ocr_cache c
+                    WHERE c.account_id = m.account_id
+                      AND c.message_id_header = m.message_id_header)`,
+  );
 
+  let failure: unknown = null;
   for (const row of rows) {
     let atts: { index: number }[];
     try { atts = JSON.parse(row.attachments_json) as { index: number }[]; }
@@ -61,7 +70,8 @@ export async function backfillAttachmentIndex(): Promise<void> {
     if (combined) {
       await upsertAttachmentText(
         row.account_id, row.folder_path, row.imap_uid, combined,
-      ).catch(() => {});
+      ).catch((err: unknown) => { failure = err; });
     }
   }
+  if (failure) throw failure;
 }

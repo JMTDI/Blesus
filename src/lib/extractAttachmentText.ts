@@ -9,21 +9,14 @@
  *  - text/* — plain UTF-8 decode
  *
  * Returns null when the content type is unsupported or extraction fails.
+ *
+ * The parsing libraries are large, so each is imported when first needed.
  */
 
-import * as pdfjsLib from "pdfjs-dist";
-import mammoth from "mammoth";
-import * as XLSX from "xlsx";
-import { createWorker } from "tesseract.js";
+import type { Worker as TesseractWorker } from "tesseract.js";
 import { invoke } from "@tauri-apps/api/core";
 import { getOcrCache, setOcrCache } from "@/lib/db";
 import type { OcrWord } from "@/lib/db";
-
-// Configure pdfjs worker (idempotent — safe to call from multiple modules)
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  "pdfjs-dist/build/pdf.worker.min.mjs",
-  import.meta.url,
-).href;
 
 /**
  * URL that pdf.js uses to locate its native-code decoders.
@@ -67,10 +60,11 @@ export interface OcrCacheKey {
 }
 
 // Lazy singleton Tesseract worker (non-Windows fallback)
-let _ocrWorker: Awaited<ReturnType<typeof createWorker>> | null = null;
+let _ocrWorker: TesseractWorker | null = null;
 
 async function getTesseractWorker() {
   if (!_ocrWorker) {
+    const { default: { createWorker } } = await import("tesseract.js");
     const workerUrl = new URL(
       "tesseract.js/dist/worker.min.js",
       import.meta.url,
@@ -99,6 +93,7 @@ async function extractPdfText(
   // Pass `wasmUrl` so the worker can locate jbig2.wasm / openjpeg.wasm /
   // qcms_bg.wasm / quickjs-eval.wasm. Without this, any page that uses
   // JBig2 (faxes) or JPEG2000 image streams returns zero characters.
+  const pdfjsLib = await import("@/lib/pdfjs");
   const pdf = await pdfjsLib.getDocument({
     data,
     wasmUrl: PDFJS_WASM_URL,
@@ -205,6 +200,7 @@ async function extractPdfText(
 
 async function extractDocxText(b64: string): Promise<string> {
   const bytes = b64ToUint8Array(b64);
+  const { default: mammoth } = await import("mammoth");
   const result = await mammoth.extractRawText({
     arrayBuffer: bytes.buffer as ArrayBuffer,
   });
@@ -293,8 +289,9 @@ function extractEmlText(b64: string): string {
   return parts.filter(Boolean).join("\n\n");
 }
 
-function extractXlsxText(b64: string): string {
+async function extractXlsxText(b64: string): Promise<string> {
   const bytes = b64ToUint8Array(b64);
+  const XLSX = await import("xlsx");
   const wb = XLSX.read(bytes, { type: "array" });
   const parts: string[] = [];
   for (const name of wb.SheetNames) {
@@ -352,7 +349,7 @@ export async function extractAttachmentText(
     } else if (isDocx) {
       text = await extractDocxText(b64);
     } else if (isXlsx) {
-      text = extractXlsxText(b64);
+      text = await extractXlsxText(b64);
     } else if (isEml) {
       text = extractEmlText(b64);
     } else if (isHtml) {
