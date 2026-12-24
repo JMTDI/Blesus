@@ -75,6 +75,8 @@ pub struct MessageSummary {
     pub in_reply_to: String,
     /// Full chain from `References`, in order, same normalisation.
     pub references: Vec<String>,
+    /// The folder's UIDVALIDITY when this was read.
+    pub uid_validity: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]

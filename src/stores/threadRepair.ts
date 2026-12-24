@@ -10,7 +10,7 @@ import {
   getAccountSecrets,
   type StoredRepairItem,
 } from "@/lib/db";
-import { ipc, type ImapConfig } from "@/lib/ipc";
+import { ipc, performMailAction, type ImapConfig } from "@/lib/ipc";
 import { toast } from "@/stores/toasts";
 import type { Thread } from "@/types";
 
@@ -198,8 +198,10 @@ export const useThreadRepairStore = create<ThreadRepairState>((set, get) => ({
       // 3. Ensure "Thread Repair" IMAP folder exists (ignore "already exists" errors)
       await ipc.imapCreateFolder(config, REPAIR_FOLDER).catch(() => {});
 
-      // 4. Move message via IMAP
-      await ipc.imapMoveUid(config, folderPath, REPAIR_FOLDER, uid);
+      // 4. Move message via IMAP. Not queued: the next steps need it done.
+      await performMailAction(config, {
+        kind: "move", folder: folderPath, dest: REPAIR_FOLDER, uids: [uid],
+      });
 
       // 5. Remove from local messages DB
       await deleteMessage(folderId, uid).catch(() => {});
@@ -260,7 +262,9 @@ export const useThreadRepairStore = create<ThreadRepairState>((set, get) => ({
       }
 
       // Move back
-      await ipc.imapMoveUid(config, REPAIR_FOLDER, destFolderPath, found.uid);
+      await performMailAction(config, {
+        kind: "move", folder: REPAIR_FOLDER, dest: destFolderPath, uids: [found.uid],
+      });
       await removeFromThreadRepair(id).catch(() => {});
       set((s) => ({
         items: s.items.filter((i) => i.id !== id),

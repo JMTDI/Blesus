@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { MailAction } from "./offlineQueue";
 
 export type ImapSecurity = "ssl" | "starttls" | "none";
 export type SmtpSecurity = "ssl" | "starttls" | "none";
@@ -80,6 +81,8 @@ export interface MessageSummary {
   inReplyTo: string;
   /** Full chain from References, in order, same normalisation. */
   references: string[];
+  /** The folder's UIDVALIDITY when this was read. */
+  uidValidity?: number | null;
 }
 
 export interface MessageBody {
@@ -112,6 +115,60 @@ export interface ResendTemplateSummary {
 
 export type FlagMode = "add" | "remove" | "replace";
 
+/** Installed by the offline queue (lib/offline.ts). */
+export interface MailHooks {
+  /** Applies a change now or queues it for later. */
+  change: (config: ImapConfig, action: MailAction) => Promise<void>;
+  /** Brings a server listing up to date with changes it hasn't seen yet. */
+  listed: (
+    config: ImapConfig,
+    folder: string,
+    messages: MessageSummary[],
+  ) => Promise<MessageSummary[]>;
+}
+
+let mailHooks: MailHooks | null = null;
+export function setMailHooks(hooks: MailHooks): void {
+  mailHooks = hooks;
+}
+
+/** Sends a change straight to the server. */
+export function performMailAction(
+  config: ImapConfig,
+  action: MailAction,
+  uidValidity: number | null = null,
+): Promise<void> {
+  const { folder, uids } = action;
+  switch (action.kind) {
+    case "flags":
+      return invoke<void>("imap_set_flags_multi", {
+        config, folder, uids, flags: action.flags, mode: action.mode, uidValidity,
+      });
+    case "move":
+      return invoke<void>("imap_move_uids", {
+        config, folder, destFolder: action.dest, uids, uidValidity,
+      });
+    case "expunge":
+      return invoke<void>("imap_expunge_uids", { config, folder, uids, uidValidity });
+  }
+}
+
+function change(config: ImapConfig, action: MailAction): Promise<void> {
+  if (action.uids.length === 0) return Promise.resolve();
+  return mailHooks ? mailHooks.change(config, action) : performMailAction(config, action);
+}
+
+function listing(
+  config: ImapConfig,
+  folder: string,
+  command: string,
+  args: Record<string, unknown>,
+): Promise<MessageSummary[]> {
+  return invoke<MessageSummary[]>(command, { config, folder, ...args }).then((messages) =>
+    mailHooks ? mailHooks.listed(config, folder, messages) : messages,
+  );
+}
+
 /** When set, the Rust send commands APPEND the outgoing message to the
  *  sender's IMAP Sent folder after a successful send. */
 export interface SaveToSent {
@@ -135,12 +192,11 @@ export const ipc = {
     folder: string,
     limit: number,
     offset: number = 0,
-  ) =>
-    invoke<MessageSummary[]>("imap_fetch_messages", { config, folder, limit, offset }),
+  ) => listing(config, folder, "imap_fetch_messages", { limit, offset }),
   imapFetchUnread: (config: ImapConfig, folder: string, limit: number = 500) =>
-    invoke<MessageSummary[]>("imap_fetch_unread", { config, folder, limit }),
+    listing(config, folder, "imap_fetch_unread", { limit }),
   imapSearchBySubject: (config: ImapConfig, folder: string, subject: string) =>
-    invoke<MessageSummary[]>("imap_search_by_subject", { config, folder, subject }),
+    listing(config, folder, "imap_search_by_subject", { subject }),
   imapFetchAllUids: (config: ImapConfig, folder: string) =>
     invoke<number[]>("imap_fetch_all_uids", { config, folder }),
   imapFetchMessageBody: (config: ImapConfig, folder: string, uid: number) =>
@@ -149,10 +205,8 @@ export const ipc = {
     invoke<MessageBody[]>("imap_fetch_message_bodies_batch", { config, folder, uids }),
   imapFetchBodiesAhead: (config: ImapConfig, folder: string, uids: number[], maxBytes: number) =>
     invoke<MessageBody[]>("imap_fetch_bodies_ahead", { config, folder, uids, maxBytes }),
-  imapExpungeUid: (config: ImapConfig, folder: string, uid: number) =>
-    invoke<void>("imap_expunge_uid", { config, folder, uid }),
   imapExpungeUids: (config: ImapConfig, folder: string, uids: number[]) =>
-    invoke<void>("imap_expunge_uids", { config, folder, uids }),
+    change(config, { kind: "expunge", folder, uids }),
   imapSaveAttachment: (
     config: ImapConfig,
     folder: string,
@@ -187,27 +241,27 @@ export const ipc = {
     uid: number,
     flags: string[],
     mode: FlagMode,
-  ) => invoke<void>("imap_set_flags", { config, folder, uid, flags, mode }),
+  ) => change(config, { kind: "flags", folder, uids: [uid], flags, mode }),
   imapSetFlagsMulti: (
     config: ImapConfig,
     folder: string,
     uids: number[],
     flags: string[],
     mode: FlagMode,
-  ) => invoke<void>("imap_set_flags_multi", { config, folder, uids, flags, mode }),
+  ) => change(config, { kind: "flags", folder, uids, flags, mode }),
   imapMoveUid: (
     config: ImapConfig,
     folder: string,
     destFolder: string,
     uid: number,
-  ) => invoke<void>("imap_move_uid", { config, folder, destFolder, uid }),
+  ) => change(config, { kind: "move", folder, dest: destFolder, uids: [uid] }),
 
   imapMoveUids: (
     config: ImapConfig,
     folder: string,
     destFolder: string,
     uids: number[],
-  ) => invoke<void>("imap_move_uids", { config, folder, destFolder, uids }),
+  ) => change(config, { kind: "move", folder, dest: destFolder, uids }),
 
   smtpTestConnection: (config: SmtpConfig) =>
     invoke<void>("smtp_test_connection", { config }),

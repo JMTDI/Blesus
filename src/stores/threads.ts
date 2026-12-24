@@ -30,7 +30,7 @@ import {
   type StoredMessageSummary,
   type StoredRule,
 } from "@/lib/db";
-import { isSnoozedNow, snoozeKeyword, SNOOZE_REMOVE_GLOBS } from "@/lib/snooze";
+import { isSnoozedNow, snoozeKeyword } from "@/lib/snooze";
 import { ruleMatches, type RuleAction, type RuleSpec } from "@/lib/rules";
 
 /**
@@ -121,7 +121,6 @@ interface ThreadsState {
   toggleStar: (id: number) => Promise<void>;
   moveToFolder: (id: number, destPath: string) => Promise<void>;
   snoozeThread: (id: number, untilUnixSeconds: number) => Promise<void>;
-  unsnoozeThread: (id: number) => Promise<void>;
   archiveThread: (id: number) => Promise<void>;
   trashThread: (id: number) => Promise<void>;
   permanentDeleteThread: (id: number) => Promise<void>;
@@ -2051,26 +2050,6 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       console.error("snoozeThread failed:", err);
       toast.error(`Snooze failed: ${err}`);
       throw err;
-    }
-  },
-
-  unsnoozeThread: async (id) => {
-    const thread = get().threads.find((t) => t.id === id);
-    if (!thread) return;
-    // Find any snooze keyword on the message — could be one or more.
-    // (Caller usually just dropped the message back into the visible list,
-    // so we don't optimistic-update here.)
-    try {
-      const { config, folderPath } = await sessionFor(thread);
-      // Without persisted flags we don't know the exact keyword string;
-      // remove the family with a wildcard send. async-imap accepts any
-      // flag string in -FLAGS so we send `Blesus-SnoozedUntil:*` (and the
-      // most servers accept as a literal — failing that the keyword
-      // simply stays and gets cleared by the periodic checker once we
-      // have flags.
-      await ipc.imapSetFlags(config, folderPath, thread.id, SNOOZE_REMOVE_GLOBS, "remove").catch(() => {});
-    } catch (err) {
-      console.warn("unsnoozeThread failed:", err);
     }
   },
 

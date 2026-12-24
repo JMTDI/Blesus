@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { ipc } from "@/lib/ipc";
+import { useOfflineStore } from "@/lib/offline";
 import { cn } from "@/lib/cn";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
@@ -67,6 +68,7 @@ export function Sidebar() {
     useAccountsStore();
   const createFolder = useAccountsStore((s) => s.createFolder);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
+  const pendingChanges = useOfflineStore((s) => s.pending);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
   const openSettings = useUiStore((s) => s.openSettings);
   const openSettingsAt = useUiStore((s) => s.openSettingsAt);
@@ -452,6 +454,11 @@ export function Sidebar() {
         )}
       </nav>
 
+      {pendingChanges > 0 && !sidebarCollapsed && (
+        <p className="border-t border-soft px-4 py-1.5 text-[11.5px] text-muted" role="status">
+          {pendingChanges === 1 ? "1 change" : `${pendingChanges} changes`} waiting to sync
+        </p>
+      )}
       <div className="border-t border-soft px-2 py-2 flex items-center gap-1">
         <button
           type="button"

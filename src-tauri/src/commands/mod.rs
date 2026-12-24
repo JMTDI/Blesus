@@ -164,21 +164,13 @@ pub async fn imap_fetch_message_bodies_batch(
 }
 
 #[tauri::command]
-pub async fn imap_expunge_uid(
-    config: ImapConfig,
-    folder: String,
-    uid: u32,
-) -> Result<()> {
-    imap::client::expunge_uid(&config, &folder, uid).await
-}
-
-#[tauri::command]
 pub async fn imap_expunge_uids(
     config: ImapConfig,
     folder: String,
     uids: Vec<u32>,
+    uid_validity: Option<u32>,
 ) -> Result<()> {
-    imap::client::expunge_uids(&config, &folder, &uids).await
+    imap::client::expunge_uids(&config, &folder, &uids, uid_validity).await
 }
 
 #[tauri::command]
@@ -224,42 +216,21 @@ pub async fn imap_delete_folder(config: ImapConfig, path: String) -> Result<()> 
 }
 
 #[tauri::command]
-pub async fn imap_set_flags(
-    config: ImapConfig,
-    folder: String,
-    uid: u32,
-    flags: Vec<String>,
-    mode: FlagMode,
-) -> Result<()> {
-    log::info!(
-        "imap_set_flags → host={} folder={:?} uid={} mode={:?} flags={:?}",
-        config.host, folder, uid, mode, flags,
-    );
-    match imap::client::set_flags(&config, &folder, uid, &flags, mode).await {
-        Ok(()) => {
-            log::info!("imap_set_flags ok uid={}", uid);
-            Ok(())
-        }
-        Err(e) => {
-            log::error!("imap_set_flags failed uid={}: {e}", uid);
-            Err(e)
-        }
-    }
-}
-
-#[tauri::command]
 pub async fn imap_set_flags_multi(
     config: ImapConfig,
     folder: String,
     uids: Vec<u32>,
     flags: Vec<String>,
     mode: FlagMode,
+    uid_validity: Option<u32>,
 ) -> Result<()> {
     log::info!(
         "imap_set_flags_multi → host={} folder={:?} uids={:?} mode={:?} flags={:?}",
         config.host, folder, uids, mode, flags,
     );
-    imap::client::set_flags_multi(&config, &folder, &uids, &flags, mode).await
+    imap::client::set_flags_multi(&config, &folder, &uids, &flags, mode, uid_validity)
+        .await
+        .inspect_err(|e| log::error!("imap_set_flags_multi failed: {e}"))
 }
 
 #[tauri::command]
@@ -280,40 +251,18 @@ pub async fn imap_search_by_subject(
 }
 
 #[tauri::command]
-pub async fn imap_move_uid(
-    config: ImapConfig,
-    folder: String,
-    dest_folder: String,
-    uid: u32,
-) -> Result<()> {
-    log::info!(
-        "imap_move_uid → host={} from={:?} to={:?} uid={}",
-        config.host, folder, dest_folder, uid,
-    );
-    match imap::client::move_uid(&config, &folder, &dest_folder, uid).await {
-        Ok(()) => {
-            log::info!("imap_move_uid ok uid={}", uid);
-            Ok(())
-        }
-        Err(e) => {
-            log::error!("imap_move_uid failed uid={}: {e}", uid);
-            Err(e)
-        }
-    }
-}
-
-#[tauri::command]
 pub async fn imap_move_uids(
     config: ImapConfig,
     folder: String,
     dest_folder: String,
     uids: Vec<u32>,
+    uid_validity: Option<u32>,
 ) -> Result<()> {
     log::info!(
         "imap_move_uids → host={} from={:?} to={:?} uids={:?}",
         config.host, folder, dest_folder, uids,
     );
-    match imap::client::move_uids(&config, &folder, &dest_folder, &uids).await {
+    match imap::client::move_uids(&config, &folder, &dest_folder, &uids, uid_validity).await {
         Ok(()) => {
             log::info!("imap_move_uids ok count={}", uids.len());
             Ok(())

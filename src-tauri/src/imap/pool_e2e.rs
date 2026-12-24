@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::client::{self, connect};
 use super::types::{FlagMode, ImapConfig, ImapSecurity, MessageSummary};
+use crate::error::Error;
 
 #[tokio::test]
 #[ignore = "needs a local Dovecot, see the module docs"]
@@ -45,6 +46,8 @@ async fn operations_share_connections_and_survive_a_dropped_one() {
     let subject = |m: &MessageSummary| m.subject.clone().unwrap_or_default();
     let listed = client::fetch_messages(&config, inbox, 3, 0).await.unwrap();
     let uids: Vec<u32> = listed.iter().map(|m| m.uid).collect();
+    let validity = listed[0].uid_validity;
+    assert!(validity.is_some());
     assert_eq!(uids.len(), 3);
     assert!(listed.iter().all(|m| subject(m).starts_with("note ")));
 
@@ -59,17 +62,33 @@ async fn operations_share_connections_and_survive_a_dropped_one() {
     assert_eq!(bodies.len(), 3);
 
     let seen = ["\\Seen".to_string()];
-    client::set_flags(&config, inbox, uids[0], &seen, FlagMode::Add).await.unwrap();
-    client::set_flags_multi(&config, inbox, &uids[1..], &seen, FlagMode::Add)
+    client::set_flags_multi(&config, inbox, &uids, &seen, FlagMode::Add, validity)
         .await
         .unwrap();
     let listed = client::fetch_messages(&config, inbox, 3, 0).await.unwrap();
     assert!(listed.iter().all(|m| m.flags.iter().any(|f| f == "Seen")));
     assert!(client::fetch_unread(&config, inbox, 10).await.unwrap().is_empty());
 
+    // Keywords come back exactly as written, so snoozes survive a sync.
+    let keyword = ["Blesus-SnoozedUntil:1".to_string()];
+    client::set_flags_multi(&config, inbox, &uids, &keyword, FlagMode::Add, validity)
+        .await
+        .unwrap();
+    let listed = client::fetch_messages(&config, inbox, 3, 0).await.unwrap();
+    assert!(listed.iter().all(|m| m.flags.contains(&keyword[0])));
+
+    // A change the server refuses, or recorded before the folder was
+    // renumbered, is reported as rejected so it is never replayed.
+    let refused = client::move_uids(&config, inbox, "E2eMissing", &uids, None).await;
+    assert!(matches!(refused, Err(Error::Rejected(_))), "{refused:?}");
+    let stale = validity.map(|v| v + 1);
+    let renumbered = client::expunge_uids(&config, inbox, &uids, stale).await;
+    assert!(matches!(renumbered, Err(Error::Rejected(_))), "{renumbered:?}");
+    assert_eq!(client::folder_status(&config, inbox).await.unwrap().total, after.total);
+
     // A folder a pooled connection has selected can still be renamed and deleted.
     client::create_folder(&config, "E2eSource").await.unwrap();
-    client::move_uids(&config, inbox, "E2eSource", &uids).await.unwrap();
+    client::move_uids(&config, inbox, "E2eSource", &uids, validity).await.unwrap();
     assert_eq!(client::fetch_all_uids(&config, "E2eSource").await.unwrap().len(), 3);
     assert_eq!(
         client::search_by_subject(&config, "E2eSource", "note").await.unwrap().len(),
@@ -77,7 +96,7 @@ async fn operations_share_connections_and_survive_a_dropped_one() {
     );
     client::rename_folder(&config, "E2eSource", "E2eDone").await.unwrap();
     let moved = client::fetch_all_uids(&config, "E2eDone").await.unwrap();
-    client::expunge_uids(&config, "E2eDone", &moved).await.unwrap();
+    client::expunge_uids(&config, "E2eDone", &moved, None).await.unwrap();
     assert!(client::fetch_all_uids(&config, "E2eDone").await.unwrap().is_empty());
     client::delete_folder(&config, "E2eDone").await.unwrap();
     assert!(client::list_folders(&config)

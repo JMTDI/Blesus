@@ -1,5 +1,6 @@
 import Database from "@tauri-apps/plugin-sql";
 import { ipc, type MessageBody } from "@/lib/ipc";
+import type { MailAction, QueuedAction } from "@/lib/offlineQueue";
 import { makePreview } from "@/lib/preview";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the canonical subject for threading.
@@ -2770,4 +2771,61 @@ export async function searchContactGroups(query: string): Promise<ContactGroupSe
     results.push({ id: g.id, name: g.name, member_count: members.length, member_emails });
   }
   return results;
+}
+
+// --- Offline queue -------------------------------------------------------
+
+export async function findAccountIdByImap(host: string, username: string): Promise<number | null> {
+  const db = await getDb();
+  const rows = await db.select<{ id: number }[]>(
+    `SELECT id FROM accounts WHERE imap_host = $1 AND COALESCE(imap_username, email) = $2`,
+    [host, username],
+  );
+  return rows[0]?.id ?? null;
+}
+
+export async function listPendingActions(accountId: number): Promise<QueuedAction[]> {
+  const db = await getDb();
+  const rows = await db.select<{ id: number; action: string }[]>(
+    `SELECT id, action FROM pending_actions WHERE account_id = $1 ORDER BY id`,
+    [accountId],
+  );
+  return rows.map((row) => ({ id: row.id, ...JSON.parse(row.action) }));
+}
+
+export async function addPendingAction(accountId: number, action: MailAction): Promise<void> {
+  const db = await getDb();
+  const folder = await db.select<{ uid_validity: number | null }[]>(
+    `SELECT uid_validity FROM folders WHERE account_id = $1 AND path = $2`,
+    [accountId, action.folder],
+  );
+  await db.execute(
+    `INSERT INTO pending_actions (account_id, action, created_at) VALUES ($1, $2, unixepoch())`,
+    [accountId, JSON.stringify({ action, uidValidity: folder[0]?.uid_validity ?? null })],
+  );
+}
+
+export async function removePendingAction(id: number): Promise<void> {
+  const db = await getDb();
+  await db.execute(`DELETE FROM pending_actions WHERE id = $1`, [id]);
+}
+
+export async function countPendingActions(): Promise<Array<{ accountId: number; count: number }>> {
+  const db = await getDb();
+  return db.select(
+    `SELECT account_id AS accountId, COUNT(*) AS count FROM pending_actions GROUP BY account_id`,
+  );
+}
+
+export async function setFolderUidValidity(
+  accountId: number,
+  path: string,
+  uidValidity: number,
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE folders SET uid_validity = $1
+      WHERE account_id = $2 AND path = $3 AND uid_validity IS NOT $1`,
+    [uidValidity, accountId, path],
+  );
 }

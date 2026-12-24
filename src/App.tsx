@@ -16,6 +16,7 @@ import {
 } from "@/lib/db";
 import { getSnoozeUntil, isSnoozeFlag } from "@/lib/snooze";
 import { runScheduledSends } from "@/lib/scheduledSends";
+import { flushPending } from "@/lib/offline";
 
 export default function App() {
   useKeyboardShortcuts();
@@ -309,6 +310,19 @@ export default function App() {
     return () => {
       cancelled = true;
       window.clearInterval(id);
+    };
+  }, []);
+
+  // ── Offline queue ───────────────────────────────────────────────────────
+  useEffect(() => {
+    const flush = () =>
+      void flushPending().catch((err) => console.warn("offline queue flush failed", err));
+    const id = window.setInterval(flush, 30_000);
+    window.addEventListener("online", flush);
+    flush();
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("online", flush);
     };
   }, []);
 

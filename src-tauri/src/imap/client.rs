@@ -202,6 +202,7 @@ async fn fetch_messages_inner(
         .await
         .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
 
+    let uid_validity = mailbox.uid_validity;
     let exists = mailbox.exists;
     if exists == 0 || offset >= exists {
         session.release().await;
@@ -223,7 +224,7 @@ async fn fetch_messages_inner(
     let mut summaries: Vec<MessageSummary> = Vec::new();
     while let Some(item) = stream.next().await {
         let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        push_summary(&mut summaries, &fetch);
+        push_summary(&mut summaries, &fetch, uid_validity);
     }
     drop(stream);
     session.release().await;
@@ -242,10 +243,11 @@ pub async fn fetch_unread(
     limit: u32,
 ) -> Result<Vec<MessageSummary>> {
     let mut session = pool::mailbox(config, "fetch_unread").await?;
-    session
+    let uid_validity = session
         .select(folder)
         .await
-        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
+        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?
+        .uid_validity;
 
     let uids = session
         .uid_search("UNSEEN")
@@ -274,7 +276,7 @@ pub async fn fetch_unread(
     let mut summaries: Vec<MessageSummary> = Vec::new();
     while let Some(item) = stream.next().await {
         let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        push_summary(&mut summaries, &fetch);
+        push_summary(&mut summaries, &fetch, uid_validity);
     }
     drop(stream);
     session.release().await;
@@ -310,10 +312,11 @@ pub async fn search_by_subject(
     subject: &str,
 ) -> Result<Vec<MessageSummary>> {
     let mut session = pool::mailbox(config, "search_by_subject").await?;
-    session
+    let uid_validity = session
         .select(folder)
         .await
-        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
+        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?
+        .uid_validity;
 
     // RFC 3501 §6.4.4: SEARCH SUBJECT matches messages that contain `subject`
     // in the Subject header (case-insensitive by spec). We quote the term so
@@ -342,7 +345,7 @@ pub async fn search_by_subject(
     let mut summaries: Vec<MessageSummary> = Vec::new();
     while let Some(item) = stream.next().await {
         let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        push_summary(&mut summaries, &fetch);
+        push_summary(&mut summaries, &fetch, uid_validity);
     }
     drop(stream);
     session.release().await;
@@ -351,58 +354,57 @@ pub async fn search_by_subject(
     Ok(summaries)
 }
 
-pub async fn set_flags(
-    config: &ImapConfig,
+/// Sorts a failed command into "the server refused" and everything else.
+fn command_error(context: impl std::fmt::Display, err: async_imap::error::Error) -> Error {
+    use async_imap::error::Error as Imap;
+    match err {
+        Imap::No(_) | Imap::Bad(_) => Error::Rejected(format!("{context}: {err}")),
+        _ => Error::Imap(format!("{context}: {err}")),
+    }
+}
+
+/// SELECTs `folder` for a change. `uid_validity` is what the folder had when
+/// the UIDs were recorded; if the server has since renumbered it, they may
+/// point at different messages, so nothing is touched.
+async fn select_for_change(
+    session: &mut TlsSession,
     folder: &str,
-    uid: u32,
-    flags: &[String],
-    mode: FlagMode,
+    uid_validity: Option<u32>,
 ) -> Result<()> {
-    let mut session = pool::mailbox(config, "set_flags").await?;
-    session
+    let mailbox = session
         .select(folder)
         .await
-        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
-
-    let flag_list = flags.join(" ");
-    let prefix = match mode {
-        FlagMode::Add => "+FLAGS",
-        FlagMode::Remove => "-FLAGS",
-        FlagMode::Replace => "FLAGS",
-    };
-    let query = format!("{prefix} ({flag_list})");
-
-    let mut stream = session
-        .uid_store(uid.to_string(), &query)
-        .await
-        .map_err(|e| Error::Imap(format!("uid_store: {e}")))?;
-
-    // Drain the stream so the command completes on the wire.
-    while stream.next().await.is_some() {}
-    drop(stream);
-
-    session.release().await;
+        .map_err(|e| command_error(format!("select {folder}"), e))?;
+    if uid_validity.is_some() && mailbox.uid_validity != uid_validity {
+        return Err(Error::Rejected(format!(
+            "folder \"{folder}\" was rebuilt by the server since this change was made"
+        )));
+    }
     Ok(())
 }
 
-/// Same as `set_flags` but operates on a set of UIDs in a single round-trip.
-/// The UID list is formatted as a comma-separated sequence set, e.g. "101,103,107".
+async fn run_checked(session: &mut TlsSession, command: String) -> Result<()> {
+    let name = command.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    session
+        .run_command_and_check_ok(command)
+        .await
+        .map_err(|e| command_error(name, e))
+}
+
+/// Adds or removes flags on a set of UIDs in a single round-trip.
 pub async fn set_flags_multi(
     config: &ImapConfig,
     folder: &str,
     uids: &[u32],
     flags: &[String],
     mode: FlagMode,
+    uid_validity: Option<u32>,
 ) -> Result<()> {
     if uids.is_empty() {
         return Ok(());
     }
-    let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-    let mut session = pool::mailbox(config, "set_flags_multi").await?;
-    session
-        .select(folder)
-        .await
-        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
+    let mut session = pool::mailbox(config, "set_flags").await?;
+    select_for_change(&mut session, folder, uid_validity).await?;
 
     let flag_list = flags.join(" ");
     let prefix = match mode {
@@ -410,66 +412,30 @@ pub async fn set_flags_multi(
         FlagMode::Remove => "-FLAGS",
         FlagMode::Replace => "FLAGS",
     };
-    let query = format!("{prefix} ({flag_list})");
-
-    let mut stream = session
-        .uid_store(&uid_set, &query)
-        .await
-        .map_err(|e| Error::Imap(format!("uid_store_multi: {e}")))?;
-
-    while stream.next().await.is_some() {}
-    drop(stream);
+    run_checked(&mut session, format!("UID STORE {} {prefix} ({flag_list})", uid_set(uids))).await?;
 
     session.release().await;
     Ok(())
-}
-
-/// Permanently delete a single message: mark it `\Deleted` then issue
-/// `UID EXPUNGE` so the server removes it immediately.  Used when deleting
-/// from the Trash or Spam folder where "move to Trash" would be a no-op.
-pub async fn expunge_uid(config: &ImapConfig, folder: &str, uid: u32) -> Result<()> {
-    expunge_uids(config, folder, &[uid]).await
 }
 
 /// Permanently delete a batch of messages in one IMAP session.
 /// Marks all `uids` as `\Deleted` then issues a single `UID EXPUNGE`.
-pub async fn expunge_uids(config: &ImapConfig, folder: &str, uids: &[u32]) -> Result<()> {
+pub async fn expunge_uids(
+    config: &ImapConfig,
+    folder: &str,
+    uids: &[u32],
+    uid_validity: Option<u32>,
+) -> Result<()> {
     if uids.is_empty() {
         return Ok(());
     }
-    let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+    let uid_set = uid_set(uids);
     let mut session = pool::mailbox(config, "expunge_uids").await?;
-    session
-        .select(folder)
-        .await
-        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
-
-    let mut store = session
-        .uid_store(&uid_set, "+FLAGS (\\Deleted)")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_store \\Deleted: {e}")))?;
-    while store.next().await.is_some() {}
-    drop(store);
-
-    let expunge = session
-        .uid_expunge(&uid_set)
-        .await
-        .map_err(|e| Error::Imap(format!("uid_expunge: {e}")))?;
-    let mut expunge = Box::pin(expunge);
-    while expunge.next().await.is_some() {}
-    drop(expunge);
-
+    select_for_change(&mut session, folder, uid_validity).await?;
+    run_checked(&mut session, format!("UID STORE {uid_set} +FLAGS (\\Deleted)")).await?;
+    run_checked(&mut session, format!("UID EXPUNGE {uid_set}")).await?;
     session.release().await;
     Ok(())
-}
-
-pub async fn move_uid(
-    config: &ImapConfig,
-    folder: &str,
-    dest_folder: &str,
-    uid: u32,
-) -> Result<()> {
-    move_uids(config, folder, dest_folder, &[uid]).await
 }
 
 /// Move multiple UIDs from `folder` to `dest_folder` in a single IMAP session.
@@ -478,41 +444,29 @@ pub async fn move_uids(
     folder: &str,
     dest_folder: &str,
     uids: &[u32],
+    uid_validity: Option<u32>,
 ) -> Result<()> {
+    use async_imap::error::Error as Imap;
     if uids.is_empty() {
         return Ok(());
     }
-    let uid_set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+    let uid_set = uid_set(uids);
     let mut session = pool::mailbox(config, "move_uids").await?;
-    session
-        .select(folder)
-        .await
-        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
+    select_for_change(&mut session, folder, uid_validity).await?;
 
     // Try RFC 6851 UID MOVE first (supported by Dovecot, Gmail, Cyrus, etc).
     match session.uid_mv(&uid_set, dest_folder).await {
         Ok(_) => {}
-        Err(_move_err) => {
+        Err(Imap::No(_) | Imap::Bad(_)) => {
             // Fallback: COPY + STORE +FLAGS \Deleted + UID EXPUNGE.
             session
                 .uid_copy(&uid_set, dest_folder)
                 .await
-                .map_err(|e| Error::Imap(format!("uid_copy: {e}")))?;
-
-            let mut store = session
-                .uid_store(&uid_set, "+FLAGS (\\Deleted)")
-                .await
-                .map_err(|e| Error::Imap(format!("uid_store: {e}")))?;
-            while store.next().await.is_some() {}
-            drop(store);
-
-            let expunge = session
-                .uid_expunge(&uid_set)
-                .await
-                .map_err(|e| Error::Imap(format!("uid_expunge: {e}")))?;
-            let mut expunge = Box::pin(expunge);
-            while expunge.next().await.is_some() {}
+                .map_err(|e| command_error("uid_copy", e))?;
+            run_checked(&mut session, format!("UID STORE {uid_set} +FLAGS (\\Deleted)")).await?;
+            run_checked(&mut session, format!("UID EXPUNGE {uid_set}")).await?;
         }
+        Err(e) => return Err(command_error("uid_mv", e)),
     }
 
     session.release().await;
@@ -777,15 +731,31 @@ async fn fetch_raw_message(config: &ImapConfig, folder: &str, uid: u32) -> Resul
 /// Adds a header-fetch response to `summaries`. On a reused connection the
 /// server may slip in flag-only updates for other messages; those carry no
 /// header and must not be saved as blank messages.
-fn push_summary(summaries: &mut Vec<MessageSummary>, fetch: &async_imap::types::Fetch) {
+fn push_summary(
+    summaries: &mut Vec<MessageSummary>,
+    fetch: &async_imap::types::Fetch,
+    uid_validity: Option<u32>,
+) {
     if fetch.header().is_some() {
-        summaries.push(summary_from(fetch));
+        summaries.push(MessageSummary {
+            uid_validity,
+            ..summary_from(fetch)
+        });
+    }
+}
+
+/// System flags keep their variant name ("Seen"); keywords are passed through
+/// verbatim so the frontend can match them.
+fn flag_name(flag: async_imap::types::Flag<'_>) -> String {
+    match flag {
+        async_imap::types::Flag::Custom(name) => name.into_owned(),
+        other => format!("{other:?}"),
     }
 }
 
 fn summary_from(fetch: &async_imap::types::Fetch) -> MessageSummary {
     let uid = fetch.uid.unwrap_or(0);
-    let flags: Vec<String> = fetch.flags().map(|f| format!("{f:?}")).collect();
+    let flags: Vec<String> = fetch.flags().map(flag_name).collect();
     let internal_date = fetch.internal_date().map(|d| d.timestamp());
 
     // Parse the raw RFC822.HEADER bytes with mail-parser — this handles
@@ -875,6 +845,7 @@ fn summary_from(fetch: &async_imap::types::Fetch) -> MessageSummary {
         message_id,
         in_reply_to,
         references,
+        uid_validity: None,
     }
 }
 

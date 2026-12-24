@@ -182,5 +182,11 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../../migrations/30_message_unsubscribe.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 31,
+            description: "offline queue of pending mailbox changes",
+            sql: include_str!("../../migrations/31_pending_actions.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }

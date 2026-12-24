@@ -13,14 +13,6 @@ const LEGACY_SNOOZE_PREFIX = "Cursus-SnoozedUntil:";
  *  read-only treatment. */
 const LEGACY_SNOOZE_PREFIX_2 = "Flow-SnoozedUntil:";
 
-/** Wildcard form passed to `imapSetFlags(..., mode: "remove")` to strip every
- *  snooze keyword on a message regardless of which prefix-era set it. */
-export const SNOOZE_REMOVE_GLOBS: string[] = [
-  `${SNOOZE_PREFIX}*`,
-  `${LEGACY_SNOOZE_PREFIX}*`,
-  `${LEGACY_SNOOZE_PREFIX_2}*`,
-];
-
 export function snoozeKeyword(untilUnixSeconds: number): string {
   return `${SNOOZE_PREFIX}${Math.floor(untilUnixSeconds)}`;
 }

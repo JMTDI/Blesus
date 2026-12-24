@@ -11,6 +11,10 @@ pub enum Error {
     #[error("imap: {0}")]
     Imap(String),
 
+    /// The server understood and refused: retrying won't help.
+    #[error("rejected: {0}")]
+    Rejected(String),
+
     #[error("smtp: {0}")]
     Smtp(String),
 
