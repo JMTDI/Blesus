@@ -2,6 +2,14 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 @custom-variant black (&:where(.black, .black *));
+/* The browser version on a phone or small touch screen; see lib/phone.ts. */
+@custom-variant phone {
+  @media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
+    &:where(html.web *) {
+      @slot;
+    }
+  }
+}
 
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
@@ -311,4 +319,22 @@ body {
   content: attr(data-placeholder);
   color: var(--fg-disabled);
   pointer-events: none;
+}
+
+/* ---- Phones (browser version) ---- */
+@media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
+  html.web body {
+    overscroll-behavior: none;
+  }
+  html.web #root {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+  /* iOS zooms the page when a field with smaller text is focused. */
+  html.web input:not([type="checkbox"], [type="radio"]),
+  html.web select,
+  html.web textarea,
+  html.web [contenteditable="true"] {
+    font-size: 16px;
+  }
 }

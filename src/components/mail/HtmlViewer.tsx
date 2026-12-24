@@ -6,6 +6,7 @@ import { writeFile } from "@tauri-apps/plugin-fs";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { Copy, Download, ExternalLink, ImageOff } from "lucide-react";
 import { useUiStore } from "@/stores/ui";
+import { isPhone } from "@/lib/phone";
 import { useComposerStore } from "@/stores/composer";
 import { flog } from "@/lib/logger";
 import { BLOCK_REMOTE_META, isRemoteReference, stripRemoteStyleUrls } from "@/lib/remoteContent";
@@ -422,6 +423,7 @@ export function HtmlViewer({ html, uid }: Props) {
         padding: 24px 28px;
         word-wrap: break-word;
       }
+      ${isPhone() ? "body { padding: 16px; }" : ""}
       a { color: ${linkColor.trim()}; text-decoration: none; }
       a:hover { text-decoration: underline; }
       img { max-width: 100%; height: auto; }
@@ -475,12 +477,21 @@ export function HtmlViewer({ html, uid }: Props) {
     // Auto-size the iframe to its full content height so it flows naturally
     // inside the scrollable conversation list instead of clipping.
     const sizeIframe = () => {
-      const h = iframe.contentDocument?.documentElement.scrollHeight ?? 0;
+      const root = iframe.contentDocument?.documentElement;
+      const body = iframe.contentDocument?.body;
+      // Mail laid out for a wide screen is shrunk to fit a phone's.
+      if (isPhone() && root && body) {
+        body.style.zoom = "";
+        const fit = root.clientWidth / root.scrollWidth;
+        if (fit < 1) body.style.zoom = String(fit);
+      }
+      const h = root?.scrollHeight ?? 0;
       if (h > 0) iframe.style.height = `${h}px`;
     };
     const raf = requestAnimationFrame(sizeIframe);
     // Re-measure after images / fonts finish loading
     iframe.addEventListener("load", sizeIframe);
+    window.addEventListener("resize", sizeIframe);
 
     // Intercept link clicks
     const onClick = (event: Event) => {
@@ -591,6 +602,7 @@ export function HtmlViewer({ html, uid }: Props) {
       doc.removeEventListener("mouseout", onMouseOut, true);
       doc.removeEventListener("mousemove", onMouseMove, true);
       iframe.removeEventListener("load", sizeIframe);
+      window.removeEventListener("resize", sizeIframe);
       cancelAnimationFrame(raf);
     };
   }, [renderedHtml, allowed, uid]);

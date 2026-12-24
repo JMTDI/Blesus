@@ -17,7 +17,7 @@ export function UserMenu() {
           Admin
         </a>
       )}
-      <a href="#account" className={item}>
+      <a href="#account" className={`${item} max-w-[120px] truncate`}>
         {user?.username ?? "Account"}
       </a>
       <button

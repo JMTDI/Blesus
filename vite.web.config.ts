@@ -1,6 +1,6 @@
 // The browser version of Blesus, served by the server in server/.
 
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
@@ -10,8 +10,37 @@ const pkg = JSON.parse(readFileSync(path.resolve(__dirname, "package.json"), "ut
 const web = (file: string) => path.resolve(__dirname, "src/web/tauri", file);
 const plugins = web("plugins.ts");
 
+const icons = [
+  { name: "app-icon-180.png", file: "ios/AppIcon-60x60@3x.png", size: 180 },
+  { name: "app-icon-512.png", file: "icon.png", size: 512 },
+];
+
+/** Lets phones add Blesus to the home screen and open it full screen. */
+const homeScreen = (): Plugin => ({
+  name: "blesus-home-screen",
+  generateBundle() {
+    for (const { name, file } of icons) {
+      const source = readFileSync(path.resolve(__dirname, "src-tauri/icons", file));
+      this.emitFile({ type: "asset", fileName: name, source });
+    }
+    this.emitFile({
+      type: "asset",
+      fileName: "manifest.webmanifest",
+      source: JSON.stringify({
+        name: "Blesus",
+        short_name: "Blesus",
+        start_url: "/",
+        display: "standalone",
+        background_color: "#14161d",
+        theme_color: "#14161d",
+        icons: icons.map(({ name, size }) => ({ src: `/${name}`, sizes: `${size}x${size}`, type: "image/png" })),
+      }),
+    });
+  },
+});
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), homeScreen()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

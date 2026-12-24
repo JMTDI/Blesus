@@ -1,18 +1,28 @@
-import { X, Minus, Square } from "lucide-react";
+import { X, Minus, Square, Menu } from "lucide-react";
 import { UserMenu } from "@/web/UserMenu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/cn";
 
-export function TitleBar() {
+export function TitleBar({ onMenu }: { onMenu?: () => void }) {
   const win = getCurrentWindow();
 
   return (
     <div
       onDoubleClick={() => win.toggleMaximize()}
-      className="drag-region flex h-10 items-center justify-between border-b border-soft bg-sidebar select-none"
-      style={{ paddingLeft: 16, paddingRight: 4 }}
+      className="drag-region flex h-10 shrink-0 items-center justify-between border-b border-soft bg-sidebar select-none"
+      style={{ paddingLeft: onMenu ? 4 : 16, paddingRight: 4 }}
     >
       <div className="flex items-center gap-2">
+        {onMenu && (
+          <button
+            type="button"
+            onClick={onMenu}
+            aria-label="Folders"
+            className="flex h-10 w-10 items-center justify-center text-secondary"
+          >
+            <Menu size={18} />
+          </button>
+        )}
         <LogoMark />
         <span className="text-primary text-[13px] font-semibold tracking-tight">
           Blesus

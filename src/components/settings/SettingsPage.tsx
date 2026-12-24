@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/Button";
 import { Field, Input, Select } from "@/components/ui/Field";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { cn } from "@/lib/cn";
+import { useBackButton, useIsPhone } from "@/lib/phone";
 import {
   useUiStore,
   type AccentColor,
@@ -97,7 +98,7 @@ export function SettingsPage() {
 
   return (
     <section className="col-span-full flex flex-col bg-base overflow-hidden">
-      <header className="flex items-center justify-between px-8 py-4 border-b border-soft shrink-0">
+      <header className="flex items-center justify-between px-8 py-4 phone:px-3 phone:py-2 border-b border-soft shrink-0">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -112,8 +113,9 @@ export function SettingsPage() {
         <CloseSettingsButton onClick={closeSettings} />
       </header>
 
-      <div className="flex-1 grid grid-cols-[220px_1fr] overflow-hidden">
-        <nav className="border-r border-soft py-4 px-3 space-y-1">
+      <div className="flex-1 grid grid-cols-[220px_1fr] overflow-hidden phone:flex phone:flex-col">
+        {/* A strip of tabs along the top on a phone. */}
+        <nav className="border-r border-soft py-4 px-3 space-y-1 phone:flex phone:shrink-0 phone:gap-1 phone:space-y-0 phone:overflow-x-auto phone:border-r-0 phone:border-b phone:py-2">
           {SECTIONS.map((s) => (
             <NavTab
               key={s.id}
@@ -126,13 +128,13 @@ export function SettingsPage() {
           ))}
         </nav>
 
-        <div className="overflow-y-auto">
+        <div className="overflow-y-auto phone:min-h-0 phone:flex-1">
           {section === "contacts" ? (
-            <div className="px-10 py-8">
+            <div className="px-10 py-8 phone:px-4 phone:py-5">
               <AddressBook />
             </div>
           ) : (
-            <div className="px-10 py-8 max-w-3xl">
+            <div className="px-10 py-8 max-w-3xl phone:px-4 phone:py-5">
               {section === "accounts" && <AccountsSection />}
               {section === "appearance" && <AppearanceSection />}
               {section === "general" && <GeneralSection />}
@@ -192,7 +194,7 @@ function NavTab({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex h-8 items-center gap-2 w-full rounded-md px-3 text-[13px] text-left transition-colors",
+        "flex h-8 items-center gap-2 w-full rounded-md px-3 text-[13px] text-left transition-colors phone:h-9 phone:w-auto phone:shrink-0 phone:whitespace-nowrap",
         active
           ? "bg-accent-soft text-primary font-medium"
           : "text-secondary hover:bg-hover hover:text-primary",
@@ -207,6 +209,16 @@ function NavTab({
 function AccountsSection() {
   const [mode, setMode] = useState<AccountsMode>("list");
   const [editingAccount, setEditingAccount] = useState<StoredAccount | null>(null);
+  const phone = useIsPhone();
+  // On a phone, back leaves the form before it leaves Settings.
+  useBackButton(
+    phone && mode === "form"
+      ? () => {
+          setEditingAccount(null);
+          setMode("list");
+        }
+      : null,
+  );
   const [accounts, setAccounts] = useState<StoredAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -282,7 +294,7 @@ function AccountsSection() {
 
   return (
     <>
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between mb-6 phone:flex-col phone:items-start phone:gap-3">
         <div>
           <h2 className="text-[16px] font-semibold text-primary">Accounts</h2>
           <p className="text-[12.5px] text-muted mt-0.5">

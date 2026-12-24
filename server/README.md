@@ -51,10 +51,15 @@ docker compose run --rm --no-deps -T blesus tar -C /data -cz . > blesus-backup.t
 docker compose start blesus
 ```
 
+## Phones
+
+On a phone the app shows one screen at a time, and the back button or swipe
+closes the one on top. Use the browser's **Add to Home Screen** to open it full
+screen like an app.
+
 ## Limits
 
 - Mail is checked, and scheduled messages are sent, only while a tab is open.
-- There is no phone layout yet.
 - Notifications appear only while a tab is open.
 - Outlook and Hotmail accounts can't sign in (Blesus has no OAuth).
 - Whoever runs the server can read its users' mail and passwords.

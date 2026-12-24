@@ -519,11 +519,11 @@ export function MessageList() {
       className="relative flex flex-col bg-raised border-r border-soft overflow-hidden"
       aria-label="Message list"
     >
-      <header className="flex items-center gap-2 pl-3 pr-3 pt-3 pb-2 shrink-0">
+      <header className="flex items-center gap-2 pl-3 pr-3 pt-3 pb-2 shrink-0 phone:flex-wrap">
         {/* Title block: allowed to shrink so a narrow message-list panel
             doesn't starve the search box. Title truncates with an ellipsis
             instead. */}
-        <div className="min-w-0 shrink">
+        <div className="min-w-0 shrink phone:flex-1">
           <h1 className="text-[16px] font-semibold text-primary truncate">
             {starredView ? "Starred" : activeFolder?.name ?? "Inbox"}
           </h1>
@@ -566,7 +566,7 @@ export function MessageList() {
               : `Search indexed: ${indexed}/${total} headers, ${withBody}/${total} bodies${attachable > 0 ? `, ${withAttText}/${attachable} attachments` : ""}${pendingNoSi > 0 ? ` · ${pendingNoSi} missing index` : ""}${pendingBody > 0 ? ` · ${pendingBody} bodies pending` : ""}`;
             return (
               <p
-                className="text-[10.5px] text-muted tabular-nums flex items-center gap-1.5 mt-0.5"
+                className="text-[10.5px] text-muted tabular-nums flex items-center gap-1.5 mt-0.5 phone:hidden"
                 title={label + (ok ? "" : " · Click the database icon to reindex")}
               >
                 <span className={cn("inline-block w-1.5 h-1.5 rounded-full shrink-0", dotClass)} />
@@ -587,7 +587,7 @@ export function MessageList() {
             stays visually distinct against `--bg-raised` instead of fading
             into the header. */}
         <div
-          className="flex h-8 flex-1 min-w-[140px] max-w-xl items-center gap-2 rounded-full px-3 transition-colors"
+          className="flex h-8 flex-1 min-w-[140px] max-w-xl items-center gap-2 rounded-full px-3 transition-colors phone:order-last phone:h-10 phone:basis-full phone:max-w-none"
           style={{
             background: "var(--bg-soft)",
             border: `1px solid ${
@@ -971,7 +971,7 @@ function DraftRow({ draft, onClick, onDelete }: { draft: StoredDraft; onClick: (
         onClick={(e) => { e.stopPropagation(); onDelete(); }}
         title="Delete draft"
         aria-label="Delete draft"
-        className="absolute right-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 flex h-7 w-7 items-center justify-center rounded-md text-muted hover:text-[color:var(--color-danger)] hover:bg-hover transition-all"
+        className="absolute right-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 phone:opacity-100 flex h-7 w-7 items-center justify-center rounded-md text-muted hover:text-[color:var(--color-danger)] hover:bg-hover transition-all"
       >
         <Trash2 size={14} />
       </button>

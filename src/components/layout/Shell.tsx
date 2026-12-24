@@ -13,6 +13,9 @@ import { Toaster } from "@/components/ui/Toaster";
 import { useUiStore } from "@/stores/ui";
 import { useAccountsStore } from "@/stores/accounts";
 import { useMediaPlayerStore } from "@/stores/mediaPlayer";
+import { useComposerStore } from "@/stores/composer";
+import { useBackButton, useIsPhone } from "@/lib/phone";
+import { cn } from "@/lib/cn";
 const AttachmentPreviewModal = lazy(async () => {
   const mod = await import("@/components/mail/AttachmentPreview");
   return { default: mod.AttachmentPreviewModal };
@@ -169,6 +172,8 @@ function PersistentMediaPlayer() {
 }
 
 export function Shell() {
+  const phone = useIsPhone();
+  const [navOpen, setNavOpen] = useState(false);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const readingPane = useUiStore((s) => s.readingPane);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
@@ -219,46 +224,100 @@ export function Shell() {
 
   const sidebarWidth = sidebarCollapsed ? 64 : 240;
 
+  const composerOpen = useComposerStore((s) => s.open);
+  // The folder drawer closes once it has led somewhere.
+  useEffect(() => setNavOpen(false), [activeFolderId, starredView, settingsOpen, composerOpen, phone]);
+  useBackButton(
+    !phone
+      ? null
+      : navOpen
+        ? () => setNavOpen(false)
+        : settingsOpen
+          ? closeSettings
+          : selectedThreadId != null
+            ? () => selectThread(null)
+            : null,
+  );
+
   return (
     <div className="h-full flex flex-col bg-base">
-      <TitleBar />
-      <div
-        className="flex-1 grid overflow-hidden"
-        style={{
-          gridTemplateColumns: settingsOpen
-            ? "1fr"
-            : readingPane === "right"
-              ? `${sidebarWidth}px ${messageListWidth}px 6px 1fr`
-              : `${sidebarWidth}px 1fr`,
-        }}
-      >
-        {settingsOpen ? (
-          <SettingsPage />
-        ) : (
-          <>
-            <Sidebar />
-            {isFolderLocked ? <LockedFolderPlaceholder /> : <MessageList />}
-            {readingPane === "right" && !isFolderLocked && (
-              <>
-                <ResizeHandle
-                  value={messageListWidth}
-                  onChange={setMessageListWidth}
-                />
-                <MessageView />
-              </>
-            )}
-            {paneOffOpen && !isFolderLocked && createPortal(
-              <>
-                <div className="fixed inset-x-0 bottom-0 z-[40]" style={{ top: 40 }}>
-                  <MessageView fullHeight />
-                </div>
-                <AttachmentModals />
-              </>,
+      <TitleBar
+        onMenu={phone && !settingsOpen && selectedThreadId == null ? () => setNavOpen(true) : undefined}
+      />
+      {phone ? (
+        <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
+          {settingsOpen ? (
+            <SettingsPage />
+          ) : isFolderLocked ? (
+            <LockedFolderPlaceholder />
+          ) : (
+            <MessageList />
+          )}
+          {/* Moved aside rather than hidden, so its dialogs still show. */}
+          {!settingsOpen && (
+            <>
+              {navOpen && <div className="fixed inset-0 z-20 bg-black/50" onClick={() => setNavOpen(false)} />}
+              <div
+                className={cn(
+                  "fixed inset-y-0 z-30 flex w-[280px] max-w-[85vw] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] bg-sidebar [&>aside]:flex-1",
+                  navOpen ? "left-0 shadow-lift" : "-left-full",
+                )}
+                onClick={(e) => {
+                  // The folder already open doesn't change anything, so close here.
+                  if ((e.target as HTMLElement).closest("[data-nav]")) setNavOpen(false);
+                }}
+              >
+                <Sidebar />
+              </div>
+            </>
+          )}
+          {!settingsOpen && !isFolderLocked && selectedThreadId != null &&
+            createPortal(
+              <div className="fixed inset-x-0 bottom-0 z-[40] top-[calc(40px+env(safe-area-inset-top))] pb-[env(safe-area-inset-bottom)] bg-raised">
+                <MessageView fullHeight />
+              </div>,
               document.body,
             )}
-          </>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div
+          className="flex-1 grid overflow-hidden"
+          style={{
+            gridTemplateColumns: settingsOpen
+              ? "1fr"
+              : readingPane === "right"
+                ? `${sidebarWidth}px ${messageListWidth}px 6px 1fr`
+                : `${sidebarWidth}px 1fr`,
+          }}
+        >
+          {settingsOpen ? (
+            <SettingsPage />
+          ) : (
+            <>
+              <Sidebar />
+              {isFolderLocked ? <LockedFolderPlaceholder /> : <MessageList />}
+              {readingPane === "right" && !isFolderLocked && (
+                <>
+                  <ResizeHandle
+                    value={messageListWidth}
+                    onChange={setMessageListWidth}
+                  />
+                  <MessageView />
+                </>
+              )}
+              {paneOffOpen && !isFolderLocked && createPortal(
+                <>
+                  <div className="fixed inset-x-0 bottom-0 z-[40]" style={{ top: 40 }}>
+                    <MessageView fullHeight />
+                  </div>
+                  <AttachmentModals />
+                </>,
+                document.body,
+              )}
+            </>
+          )}
+        </div>
+      )}
       <Composer />
       <CommandPalette />
       <MoveToFolderPicker />

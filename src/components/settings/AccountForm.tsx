@@ -304,7 +304,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
     <div className="flex flex-col gap-6 max-w-2xl">
       <section className="flex flex-col gap-4">
         <SectionTitle>Identity</SectionTitle>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">
           <Field label="Email address">
             <Input
               type="email"
@@ -413,7 +413,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
       {!isSendOnly && (
       <section className="flex flex-col gap-4">
         <SectionTitle>Incoming mail (IMAP)</SectionTitle>
-        <div className="grid grid-cols-[1fr_120px_180px] gap-4">
+        <div className="grid grid-cols-[1fr_120px_180px] gap-4 phone:grid-cols-1">
           <Field label="Host">
             <Input
               value={imapHost}
@@ -443,7 +443,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
             </Select>
           </Field>
         </div>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">
           <Field label="Username" hint="Leave blank to use the email address.">
             <Input
               value={imapUsername}
@@ -494,7 +494,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
 
         {sendingMode === "smtp" ? (
           <>
-            <div className="grid grid-cols-[1fr_120px_180px] gap-4">
+            <div className="grid grid-cols-[1fr_120px_180px] gap-4 phone:grid-cols-1">
               <Field label="Host">
                 <Input
                   value={smtpHost}
@@ -524,7 +524,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
                 </Select>
               </Field>
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">
               <Field label="Username" hint="Leave blank to use the email address.">
                 <Input
                   value={smtpUsername}
@@ -549,7 +549,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
             </div>
           </>
         ) : (
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">
             <Field label="Resend API key" hint="From resend.com/api-keys.">
               <Input
                 type="password"

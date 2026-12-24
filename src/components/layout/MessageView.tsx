@@ -453,7 +453,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
       aria-label="Thread messages"
     >
       {/* Thread header — always visible, never grows */}
-      <header className="flex items-center gap-3 pl-7 pr-4 pt-3 pb-2 shrink-0 border-b border-soft">
+      <header className="flex items-center gap-3 pl-7 pr-4 pt-3 pb-2 shrink-0 border-b border-soft phone:flex-wrap phone:gap-y-1 phone:px-2 phone:pt-2">
         <button
           type="button"
           onClick={() => selectThread(null)}
@@ -463,16 +463,16 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
           <ChevronLeft size={15} />
         </button>
 
-        <div className="flex-1 min-w-0 flex items-baseline gap-2">
+        <div className="flex-1 min-w-0 flex items-baseline gap-2 phone:order-last phone:basis-full phone:px-2">
           <span className="text-[12px] font-semibold text-muted tabular-nums shrink-0">
             {messages.length}
           </span>
-          <h1 className="text-[15px] font-semibold text-primary truncate leading-snug">
+          <h1 className="text-[15px] font-semibold text-primary truncate leading-snug phone:whitespace-normal phone:break-words">
             {renderWithFlags(thread.subject)}
           </h1>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 phone:ml-auto phone:gap-3 phone:pr-2">
           <ActionButton label={thread.isPinned ? "Unstar" : "Star"} active={thread.isPinned} onClick={() => void toggleStar(thread.id)}>
             <Star size={14} fill={thread.isPinned ? "currentColor" : "none"} />
           </ActionButton>

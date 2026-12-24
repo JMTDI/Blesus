@@ -172,6 +172,7 @@ import { tempDir } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
 import { useComposerStore, signatureBlock, escapeHtml, type ComposerSnapshot } from "@/stores/composer";
+import { useBackButton, useIsPhone } from "@/lib/phone";
 import { SnippetMenu } from "@/components/composer/SnippetMenu";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
@@ -944,6 +945,9 @@ export function Composer() {
     close();
   }
 
+  const phone = useIsPhone();
+  useBackButton(phone && open && !minimized ? () => void handleClose() : null);
+
   async function handleSend() {
     if (!editor) return;
     setError(null);
@@ -1215,6 +1219,8 @@ export function Composer() {
           "fixed z-50 shadow-lift rounded-xl bg-raised border border-strong overflow-hidden no-drag",
           minimized
             ? "bottom-4 right-4 w-[320px]"
+            : phone
+            ? "inset-0 rounded-none border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
             : maximized
             ? "inset-3"
             : "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[720px] max-w-[95vw] h-[560px] max-h-[90vh]",
@@ -1227,7 +1233,7 @@ export function Composer() {
             {subject || (prefillSubject ? "…" : "New message")}
           </h2>
           <div className="flex items-center gap-0.5">
-            {!minimized && (
+            {!minimized && !phone && (
               <HeaderIconButton onClick={() => setMaximized((m) => !m)} title={maximized ? "Restore" : "Maximise"}>
                 {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
               </HeaderIconButton>
@@ -1437,7 +1443,7 @@ export function Composer() {
                 Discard
               </Button>
               <div className="flex items-center gap-2">
-                <span className="text-[11.5px] text-muted tabular-nums">
+                <span className="text-[11.5px] text-muted tabular-nums phone:hidden">
                   {sending ? "Sending…" : canSend ? "Ready · Ctrl+Enter to send" : ""}
                 </span>
                 <Button

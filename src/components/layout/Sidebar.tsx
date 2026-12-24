@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { ipc } from "@/lib/ipc";
+import { useIsPhone } from "@/lib/phone";
 import { useOfflineStore } from "@/lib/offline";
 import { formatChord, keysFor } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
@@ -71,7 +72,9 @@ export function Sidebar() {
   const activeFolderId = useAccountsStore((s) => s.activeFolderId);
   const setActiveFolder = useAccountsStore((s) => s.setActiveFolder);
   const createFolder = useAccountsStore((s) => s.createFolder);
-  const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
+  const phone = useIsPhone();
+  // The phone's drawer is always shown in full.
+  const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed) && !phone;
   const pendingChanges = useOfflineStore((s) => s.pending);
   const quitKey = useUiStore((s) => keysFor("quit", s.shortcuts)[0]);
   const quitLabel = __WEB__ ? "Sign out" : "Quit Blesus";
@@ -468,7 +471,7 @@ export function Sidebar() {
       <div className="border-t border-soft px-2 py-2 flex items-center gap-1">
         <button
           type="button"
-          className="flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-primary"
+          className="flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-primary phone:hidden"
           onClick={toggleSidebar}
           aria-label="Toggle sidebar"
         >
@@ -481,7 +484,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={openSettings}
-            className="flex h-8 flex-1 items-center gap-2 rounded-md px-2 text-[12.5px] text-muted hover:bg-hover hover:text-primary"
+            className="flex h-8 phone:h-11 flex-1 items-center gap-2 rounded-md px-2 text-[12.5px] text-muted hover:bg-hover hover:text-primary"
           >
             <SettingsIcon size={15} />
             <span>Settings</span>
@@ -492,7 +495,7 @@ export function Sidebar() {
           onClick={() => void ipc.appQuit().catch(() => {})}
           title={quitKey ? `${quitLabel} (${formatChord(quitKey)})` : quitLabel}
           aria-label={quitLabel}
-          className="flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-[color:var(--color-danger)]"
+          className="flex h-8 w-8 phone:h-11 phone:w-11 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-[color:var(--color-danger)]"
         >
           <Power size={15} />
         </button>
@@ -719,10 +722,11 @@ function NavItem({
   return (
     <button
       type="button"
+      data-nav
       onClick={onClick}
       onContextMenu={onContextMenu}
       className={cn(
-        "flex h-8 items-center gap-2.5 w-full rounded-md px-2 transition-colors",
+        "flex h-8 phone:h-11 items-center gap-2.5 w-full rounded-md px-2 transition-colors",
         "text-[13px]",
         active
           ? "bg-accent-soft text-primary font-medium"
@@ -821,6 +825,7 @@ function AccountRow({
       )}
       <button
         type="button"
+        data-nav
         onClick={() => setActiveAccount(account.id)}
         style={
           active
