@@ -391,8 +391,27 @@ async fn run_checked(session: &mut TlsSession, command: String) -> Result<()> {
         .map_err(|e| command_error(name, e))
 }
 
+/// A change gives up rather than hang on a dead connection, so the queue keeps
+/// moving and retries it later. Dropping the lease discards the connection.
+async fn within_limit(name: &str, change: impl std::future::Future<Output = Result<()>>) -> Result<()> {
+    timeout(STATUS_TIMEOUT, change)
+        .await
+        .map_err(|_| Error::Imap(format!("{name}: timed out")))?
+}
+
 /// Adds or removes flags on a set of UIDs in a single round-trip.
 pub async fn set_flags_multi(
+    config: &ImapConfig,
+    folder: &str,
+    uids: &[u32],
+    flags: &[String],
+    mode: FlagMode,
+    uid_validity: Option<u32>,
+) -> Result<()> {
+    within_limit("set_flags", set_flags_inner(config, folder, uids, flags, mode, uid_validity)).await
+}
+
+async fn set_flags_inner(
     config: &ImapConfig,
     folder: &str,
     uids: &[u32],
@@ -426,6 +445,15 @@ pub async fn expunge_uids(
     uids: &[u32],
     uid_validity: Option<u32>,
 ) -> Result<()> {
+    within_limit("expunge", expunge_inner(config, folder, uids, uid_validity)).await
+}
+
+async fn expunge_inner(
+    config: &ImapConfig,
+    folder: &str,
+    uids: &[u32],
+    uid_validity: Option<u32>,
+) -> Result<()> {
     if uids.is_empty() {
         return Ok(());
     }
@@ -440,6 +468,16 @@ pub async fn expunge_uids(
 
 /// Move multiple UIDs from `folder` to `dest_folder` in a single IMAP session.
 pub async fn move_uids(
+    config: &ImapConfig,
+    folder: &str,
+    dest_folder: &str,
+    uids: &[u32],
+    uid_validity: Option<u32>,
+) -> Result<()> {
+    within_limit("move", move_inner(config, folder, dest_folder, uids, uid_validity)).await
+}
+
+async fn move_inner(
     config: &ImapConfig,
     folder: &str,
     dest_folder: &str,

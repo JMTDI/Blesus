@@ -17,7 +17,8 @@ export interface QueuedAction {
 
 export interface QueueIO<Config> {
   list: (accountId: number) => Promise<QueuedAction[]>;
-  add: (accountId: number, action: MailAction) => Promise<void>;
+  /** Returns the new entry's id; later entries get higher ids. */
+  add: (accountId: number, action: MailAction) => Promise<number>;
   remove: (id: number) => Promise<void>;
   perform: (config: Config, action: MailAction, uidValidity: number | null) => Promise<void>;
   isOnline: () => boolean;
@@ -33,8 +34,11 @@ export function isRejected(error: unknown): boolean {
 
 export function createQueue<Config>(io: QueueIO<Config>) {
   const tails = new Map<number, Promise<unknown>>();
+  // Entries whose submit() is still waiting, and refusals to hand back to it.
+  const awaited = new Set<number>();
+  const refused = new Map<number, unknown>();
 
-  // One change at a time per account, so a replay never overtakes a newer one.
+  // One flush at a time per account, so a replay never overtakes a newer one.
   function inOrder<T>(accountId: number, task: () => Promise<T>): Promise<T> {
     const run = (tails.get(accountId) ?? Promise.resolve()).then(task);
     tails.set(accountId, run.catch(() => {}));
@@ -44,39 +48,47 @@ export function createQueue<Config>(io: QueueIO<Config>) {
   function flush(config: Config, accountId: number): Promise<void> {
     return inOrder(accountId, async () => {
       for (const item of await io.list(accountId)) {
-        if (!io.isOnline()) return;
+        if (!io.isOnline()) break;
         try {
           await io.perform(config, item.action, item.uidValidity);
         } catch (error) {
-          if (!isRejected(error)) return;
-          io.rejected(item.action, error);
+          if (!isRejected(error)) break;
+          if (awaited.has(item.id)) refused.set(item.id, error);
+          else io.rejected(item.action, error);
         }
         await io.remove(item.id);
-        io.changed();
       }
+      io.changed();
     });
   }
 
   /**
-   * Applies a change now, or queues it. Resolves in both cases; rejects only
-   * when the server refuses, so the caller can undo its optimistic update.
+   * Applies a change now, or leaves it queued. Resolves in both cases; rejects
+   * only when the server refuses, so the caller can undo its optimistic update.
    */
   async function submit(config: Config, accountId: number, action: MailAction): Promise<void> {
-    const queued = await inOrder(accountId, async () => {
-      // Anything already waiting must go first.
-      if (io.isOnline() && (await io.list(accountId)).length === 0) {
-        try {
-          await io.perform(config, action, null);
-          return false;
-        } catch (error) {
-          if (isRejected(error)) throw error;
-        }
+    // Stored before it is tried, so quitting mid-request can't lose it.
+    const id = await io.add(accountId, action);
+    awaited.add(id);
+    try {
+      // Something older that nobody is waiting on means the server has been
+      // unreachable: don't make the caller wait for another timeout.
+      const backlog = (await io.list(accountId)).some((q) => q.id < id && !awaited.has(q.id));
+      if (backlog || !io.isOnline()) {
+        awaited.delete(id);
+        io.changed();
+        void flush(config, accountId);
+        return;
       }
-      await io.add(accountId, action);
-      io.changed();
-      return true;
-    });
-    if (queued) void flush(config, accountId);
+      await flush(config, accountId);
+    } finally {
+      awaited.delete(id);
+    }
+    if (refused.has(id)) {
+      const error = refused.get(id);
+      refused.delete(id);
+      throw error;
+    }
   }
 
   return { submit, flush };

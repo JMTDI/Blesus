@@ -6,18 +6,22 @@ const move = (uid: number): MailAction => ({ kind: "move", folder: "INBOX", dest
 
 function harness() {
   const stored: Array<QueuedAction & { accountId: number }> = [];
+  const atSend: number[] = [];
   const sent: MailAction[] = [];
   const rejected: MailAction[] = [];
   const state = { online: true, failure: null as string | null, nextId: 1 };
   const queue = createQueue<null>({
     list: async (accountId) => stored.filter((s) => s.accountId === accountId),
     add: async (accountId, action) => {
-      stored.push({ id: state.nextId++, accountId, action, uidValidity: 7 });
+      const id = state.nextId++;
+      stored.push({ id, accountId, action, uidValidity: 7 });
+      return id;
     },
     remove: async (id) => {
       stored.splice(stored.findIndex((s) => s.id === id), 1);
     },
     perform: async (_config, action) => {
+      atSend.push(stored.length);
       if (state.failure) throw state.failure;
       sent.push(action);
     },
@@ -25,8 +29,27 @@ function harness() {
     rejected: (action) => rejected.push(action),
     changed: () => {},
   });
-  return { queue, stored, sent, rejected, state };
+  return { queue, stored, sent, rejected, state, atSend };
 }
+
+test("a change is stored until the server has it", async () => {
+  const { queue, stored, atSend } = harness();
+  await queue.submit(null, 1, move(1));
+  assert.deepEqual(atSend, [1]);
+  assert.equal(stored.length, 0);
+});
+
+test("in a burst, each caller hears about its own refusal", async () => {
+  const { queue, stored, rejected, state } = harness();
+  state.failure = "rejected: no such mailbox";
+  const results = await Promise.allSettled([
+    queue.submit(null, 1, move(1)),
+    queue.submit(null, 1, move(2)),
+  ]);
+  assert.deepEqual(results.map((r) => r.status), ["rejected", "rejected"]);
+  assert.equal(rejected.length, 0);
+  assert.equal(stored.length, 0);
+});
 
 test("changes made offline are replayed in order", async () => {
   const { queue, stored, sent, state } = harness();

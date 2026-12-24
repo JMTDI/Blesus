@@ -2824,16 +2824,17 @@ export async function listPendingActions(accountId: number): Promise<QueuedActio
   return rows.map((row) => ({ id: row.id, ...JSON.parse(row.action) }));
 }
 
-export async function addPendingAction(accountId: number, action: MailAction): Promise<void> {
+export async function addPendingAction(accountId: number, action: MailAction): Promise<number> {
   const db = await getDb();
   const folder = await db.select<{ uid_validity: number | null }[]>(
     `SELECT uid_validity FROM folders WHERE account_id = $1 AND path = $2`,
     [accountId, action.folder],
   );
-  await db.execute(
+  const result = await db.execute(
     `INSERT INTO pending_actions (account_id, action, created_at) VALUES ($1, $2, unixepoch())`,
     [accountId, JSON.stringify({ action, uidValidity: folder[0]?.uid_validity ?? null })],
   );
+  return result.lastInsertId!;
 }
 
 export async function removePendingAction(id: number): Promise<void> {
