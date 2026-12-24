@@ -149,17 +149,14 @@ export default function App() {
     };
   }, [syncIntervalMs]);
 
-  // ── Periodic badge resync ───────────────────────────────────────────────
-  // Optimistic adjustFolderUnread keeps the taskbar badge close to reality,
-  // but a dropped IDLE event or a server-side flag change made elsewhere
-  // (webmail, other client) leaves it drifting. Every 30s — and on every
-  // visibility / online flip — we re-pull IMAP STATUS UNSEEN for each inbox
-  // folder and apply the authoritative count. Cheap one-line round-trip
-  // per inbox and self-corrects within a tick when the user reads on another
-  // device.
+  // ── Background mail check and badge resync ──────────────────────────────
+  // Every 30s, also while the window is hidden or in the tray, ask each inbox
+  // for its STATUS: apply the unread count (which self-corrects after reading
+  // on another device) and fetch when something new has arrived, so rules,
+  // notifications and sign-in codes work for every account.
   useEffect(() => {
     let cancelled = false;
-    // Inbox folder id → UIDNEXT at its last background sync.
+    // Inbox folder id → UIDNEXT at its last sync.
     const syncedUidNext = new Map<number, number>();
     async function tick() {
       if (cancelled) return;
@@ -168,10 +165,6 @@ export default function App() {
         (f) => f.specialUse === "inbox" && f.id > 0,
       );
       if (inboxes.length === 0) return;
-      // Avoid disturbing the active view while the user is composing or
-      // configuring; the next visibility-change tick will catch up.
-      if (useComposerStore.getState().open) return;
-      if (useUiStore.getState().settingsOpen) return;
       await Promise.all(
         inboxes.map(async (folder) => {
           try {
@@ -187,42 +180,45 @@ export default function App() {
             } as const;
             const status = await ipc.imapFolderStatus(config, folder.path);
             if (cancelled) return;
-            useAccountsStore.setState((state) => ({
-              folders: state.folders.map((f) => {
-                if (f.id !== folder.id) return f;
-                // If a markRead is currently in-flight for this folder, the
-                // server STATUS may still report the old \Unseen count because
-                // \Seen hasn't been confirmed yet. Skip the update in that case
-                // to prevent the badge from flickering back to 1 right after
-                // the user opened the email.
-                if (markReadInFlight.has(f.id)) {
-                  console.log(`[tick-inbox] ${f.name} skipped — markRead in-flight`);
-                  return f;
-                }
-                console.log(`[tick-inbox] ${f.name} ${f.unreadCount} → ${status.unseen}`);
-                return { ...f, unreadCount: status.unseen };
-              }),
-            }));
-            // If the inbox has unread messages and it is NOT the folder the
-            // user is currently viewing, run a background rule-only fetch so
-            // rules fire (moving messages to their target folders) even while
-            // the user stays in another folder.  rulesOnly: true means we
-            // fetch + process rules but never touch the visible thread list.
-            // Only when something new has arrived since the last such fetch:
-            // mail that merely stays unread must not re-sync every tick.
-            const { activeFolderId } = useAccountsStore.getState();
+            useAccountsStore.setState((state) => {
+              const current = state.folders.find((f) => f.id === folder.id);
+              // While a markRead is in flight the server may still report the
+              // old count, which would flash the badge back. Returning the same
+              // state otherwise spares an open composer a re-render.
+              if (
+                !current ||
+                current.unreadCount === status.unseen ||
+                markReadInFlight.has(folder.id)
+              ) {
+                return state;
+              }
+              return {
+                folders: state.folders.map((f) =>
+                  f.id === folder.id ? { ...f, unreadCount: status.unseen } : f,
+                ),
+              };
+            });
+            // Fetch once at startup, so later mail counts as new, and then only
+            // when something has arrived: mail that merely stays unread must
+            // not re-sync every tick.
             const { uidNext } = status;
-            if (
+            const first = !syncedUidNext.has(folder.id);
+            const arrived =
               status.unseen > 0 &&
-              activeFolderId !== folder.id &&
-              (uidNext == null || syncedUidNext.get(folder.id) !== uidNext)
-            ) {
-              if (uidNext != null) syncedUidNext.set(folder.id, uidNext);
+              (uidNext == null || syncedUidNext.get(folder.id) !== uidNext);
+            if (first || arrived) {
+              syncedUidNext.set(folder.id, uidNext ?? 0);
+              // The list is only redrawn if the user is looking at this inbox.
+              const viewing =
+                useAccountsStore.getState().activeFolderId === folder.id &&
+                !document.hidden &&
+                !useComposerStore.getState().open &&
+                !useUiStore.getState().settingsOpen;
               void useThreadsStore
                 .getState()
                 .fetchFolder(folder.accountId, folder.path, folder.id, {
                   silent: true,
-                  rulesOnly: true,
+                  rulesOnly: !viewing,
                 })
                 .then((ok) => {
                   if (!ok) syncedUidNext.delete(folder.id);
@@ -238,7 +234,7 @@ export default function App() {
     function visTick() {
       if (document.visibilityState === "visible") void tick();
     }
-    const id = window.setInterval(visTick, 30_000);
+    const id = window.setInterval(() => void tick(), 30_000);
     document.addEventListener("visibilitychange", visTick);
     window.addEventListener("online", visTick);
     void tick();

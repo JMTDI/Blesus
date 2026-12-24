@@ -3,6 +3,7 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
+import { ipc } from "@/lib/ipc";
 import { useUiStore } from "@/stores/ui";
 
 let permissionPromise: Promise<boolean> | null = null;
@@ -56,15 +57,20 @@ export async function sendTestNotification(): Promise<void> {
   });
 }
 
-export async function notifyCodeCopied(code: string, from: string): Promise<void> {
+/** Announces a sign-in code. False when notifications are off or unavailable. */
+export async function notifyCode(code: string, from: string): Promise<boolean> {
   const ui = useUiStore.getState();
-  if (!ui.notificationsEnabled || windowIsFocused()) return;
-  if (ui.quietHoursEnabled && isInQuietHours(ui.quietHoursStart, ui.quietHoursEnd)) return;
-  if (!(await ensurePermission())) return;
+  if (!ui.notificationsEnabled) return false;
+  if (ui.quietHoursEnabled && isInQuietHours(ui.quietHoursStart, ui.quietHoursEnd)) return false;
   try {
-    sendNotification({ title: `Code ${code} copied`, body: `From ${from}` });
+    if (await ipc.notifyCode(code, from)) return true;
+    if (!(await ensurePermission())) return false;
+    // This desktop can't put a button on a notification.
+    sendNotification({ title: `Code ${code}`, body: `From ${from}. Open Blesus to copy it.` });
+    return true;
   } catch (err) {
-    console.warn("sendNotification failed:", err);
+    console.warn("code notification failed:", err);
+    return false;
   }
 }
 

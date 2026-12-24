@@ -177,7 +177,7 @@ export const useUiStore = create<UiState>((set) => ({
     persist(KEY_DOWNLOAD_AHEAD, on ? "1" : "0");
     set({ downloadAhead: on });
   },
-  copyCodes: false,
+  copyCodes: true,
   setCopyCodes: (on) => {
     persist(KEY_COPY_CODES, on ? "1" : "0");
     set({ copyCodes: on });
@@ -565,7 +565,7 @@ export async function initializeUi(): Promise<void> {
     accent,
     downloadAhead: stored[KEY_DOWNLOAD_AHEAD] !== "0",
     shortcuts: parseShortcuts(stored[KEY_SHORTCUTS] ?? null),
-    copyCodes: stored[KEY_COPY_CODES] === "1",
+    copyCodes: stored[KEY_COPY_CODES] !== "0",
     checkUpdates: stored[KEY_CHECK_UPDATES] !== "0",
     readingPane,
     density,

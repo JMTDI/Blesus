@@ -11,6 +11,8 @@ import { useBodiesStore } from "@/stores/bodies";
 import { normalizeSubject } from "@/lib/db";
 import type { Thread } from "@/types";
 import { renderWithFlags } from "@/lib/flagEmoji";
+import { CodeButton } from "@/components/mail/CodeButton";
+import { useCodesStore } from "@/stores/codes";
 
 function MessageRowImpl({
   thread,
@@ -43,6 +45,7 @@ function MessageRowImpl({
   const isPlayingHere = playingThreadId === thread.id;
 
   const unread = thread.hasUnread;
+  const code = useCodesStore((s) => s.codes[`${thread.folderId}:${thread.id}`]);
   const compact = useUiStore((s) => s.density === "compact");
   // Once anything is selected, every row offers its checkbox.
   const selecting = useUiStore((s) => s.selectedIds.length > 0);
@@ -160,17 +163,22 @@ function MessageRowImpl({
         </div>
       </button>
 
-      <div className="flex items-center gap-1.5 shrink-0">
-        {thread.isPinned && (
-          <Star size={13} fill="currentColor" className="text-accent" aria-label="Starred" />
-        )}
-        <DateStack timestamp={thread.lastMessageAt} unread={unread} />
+      <div className="flex flex-col items-end justify-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5">
+          {thread.isPinned && (
+            <Star size={13} fill="currentColor" className="text-accent" aria-label="Starred" />
+          )}
+          <DateStack timestamp={thread.lastMessageAt} unread={unread} />
+        </div>
+        {code && <CodeButton code={code} />}
       </div>
 
       {/* Actions float over the date while the row is hovered */}
       <div
         className={cn(
-          "absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 p-0.5",
+          "absolute top-1/2 -translate-y-1/2 flex items-center gap-0.5 p-0.5",
+          // Left of the copy button, which must stay clickable.
+          code ? "right-[124px]" : "right-2",
           "rounded-lg bg-raised border border-strong shadow-soft",
           "opacity-0 pointer-events-none",
           "group-hover:opacity-100 group-hover:pointer-events-auto",

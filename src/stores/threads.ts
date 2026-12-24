@@ -56,7 +56,7 @@ import { notifyNewMail } from "@/lib/notifications";
 import { flog } from "@/lib/logger";
 import { indexNewArrivals } from "@/lib/indexAllMail";
 import { downloadAhead } from "@/lib/downloadAhead";
-import { copyNewVerificationCode } from "@/lib/copyCodes";
+import { findNewCodes } from "@/lib/loginCodes";
 
 /** Folder id → `total:uidNext` when deletions were last looked for. */
 const expungeCheckedAt = new Map<number, string>();
@@ -791,10 +791,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   setConvCounts: (counts) => set((state) => ({ convCounts: { ...state.convCounts, ...counts } })),
   applyPreviews: (folderId, previews) =>
     set((state) => {
+      const changes = (t: Thread) => t.folderId === folderId && previews.has(t.id);
+      // Leaving state alone spares the composer a re-render for background mail.
+      if (!state.threads.some(changes) && !state.rawThreads.some(changes)) return state;
       const apply = (list: Thread[]) =>
-        list.map((t) =>
-          t.folderId === folderId && previews.has(t.id) ? { ...t, snippet: previews.get(t.id)! } : t,
-        );
+        list.map((t) => (changes(t) ? { ...t, snippet: previews.get(t.id)! } : t));
       return { threads: apply(state.threads), rawThreads: apply(state.rawThreads) };
     }),
 
@@ -871,23 +872,32 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // full (50), there's likely more behind it.
       // For silent refreshes where all pages were already loaded (prevPageCount > 1),
       // preserve hasMore so oldest-first auto-paging isn't re-triggered on every IDLE tick.
-      if (!silent || prevPageCount <= 1) {
+      // A background inbox fetch must not change the visible list's paging.
+      if (!rulesOnly && (!silent || prevPageCount <= 1)) {
         set({ hasMore: summaries.length >= PAGE_SIZE });
       }
 
       const key = `${accountId}:${folderId}`;
       const prev = highestKnownUid.get(key);
       const maxUid = threads.reduce((m, t) => (t.id > m ? t.id : m), 0);
+      const announcedCode =
+        folderId > 0 && folderPath.toUpperCase() === "INBOX"
+          ? findNewCodes(config, folderPath, folderId, summaries)
+          : Promise.resolve(null);
       if (prev !== undefined) {
         const fresh = threads.filter((t) => t.id > prev && t.hasUnread);
         if (fresh.length > 0) {
           const newest = fresh[0];
           if (newest) {
-            void notifyNewMail(
-              newest.subject,
-              newest.participants[0] ?? "Unknown",
-              fresh.length,
-            );
+            void announcedCode.then((uid) => {
+              // A lone code mail already has its own notification.
+              if (fresh.length === 1 && newest.id === uid) return;
+              return notifyNewMail(
+                newest.subject,
+                newest.participants[0] ?? "Unknown",
+                fresh.length,
+              );
+            });
           }
         }
       }
@@ -921,9 +931,6 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
           void applyRulesToFresh(accountId, folderId, folderPath, fresh).catch(
             (err) => console.warn("rules engine failed", err),
           );
-        }
-        if (folderPath.toUpperCase() === "INBOX") {
-          void copyNewVerificationCode(config, folderPath, folderId, summaries);
         }
         // Download bodies ahead, then index attachments from them. Indexing
         // covers ANY summary whose search_index row is missing or unindexed:

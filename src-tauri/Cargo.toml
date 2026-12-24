@@ -65,6 +65,10 @@ tauri-plugin-clipboard-manager = "~2.3"
 # Matches the npm package, and 2.13 and later need a newer Tauri.
 tauri-plugin-updater = "~2.10"
 
+# Already used by the notification plugin; needed directly for buttons.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+notify-rust = "4.16"
+
 [profile.release]
 lto = true
 codegen-units = 1

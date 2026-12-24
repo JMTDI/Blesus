@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Reply,
   ReplyAll,
@@ -52,6 +52,9 @@ import { useAttachmentPreviewStore } from "@/stores/attachmentPreview";
 import { useImageGalleryStore } from "@/stores/imageGallery";
 import { renderWithFlags } from "@/lib/flagEmoji";
 import { loadAttachmentB64, prefetchAttachments } from "@/lib/attachmentCache";
+import { CodeButton } from "@/components/mail/CodeButton";
+import { htmlToText } from "@/lib/preview";
+import { findVerificationCode } from "@/lib/verificationCode";
 import type { Thread } from "@/types";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the base subject for DB lookup.
@@ -1144,8 +1147,22 @@ function MessageBodyContent({
     ? stripQuotedText(body.text)
     : { main: "", hasQuotes: false };
 
+  const showCodes = useUiStore((s) => s.copyCodes);
+  const subject = message.subject || thread.subject;
+  const code = useMemo(() => {
+    if (!showCodes || !body || body.unavailable) return null;
+    const text = body.text?.trim() ? body.text : htmlToText(body.html ?? "");
+    return findVerificationCode(subject, text);
+  }, [showCodes, body, subject]);
+
   return (
     <div>
+      {code && (
+        <div className="flex items-center gap-3 px-6 py-2 border-b border-soft text-[12.5px] text-muted">
+          Sign-in code
+          <CodeButton code={code} />
+        </div>
+      )}
       {body?.unsubscribe && (
         <UnsubscribeBanner
           info={body.unsubscribe}

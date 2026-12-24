@@ -275,6 +275,11 @@ pub async fn imap_move_uids(
 }
 
 #[tauri::command]
+pub fn notify_code(app: tauri::AppHandle, code: String, from: String) -> bool {
+    crate::code_notification::show(app, code, from)
+}
+
+#[tauri::command]
 pub async fn smtp_test_connection(config: SmtpConfig) -> Result<()> {
     lettre_transport::test_connection(&config).await
 }

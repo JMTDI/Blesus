@@ -737,8 +737,8 @@ function GeneralSection() {
       </Row>
 
       <Row
-        label="Copy verification codes"
-        hint="When a sign-in code arrives in an inbox, put it on the clipboard. This replaces whatever you had copied."
+        label="Verification codes"
+        hint="Adds a Copy button to sign-in emails and their notifications. Your clipboard only changes when you click it."
       >
         <SegmentedGroup<string>
           value={copyCodes ? "on" : "off"}
@@ -1635,7 +1635,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
       "Offline queue — archive, delete, star and mark read without a connection; the sidebar shows what is waiting.",
       "Text snippets — reusable replies, edited in Settings and inserted from the composer toolbar.",
       "Every single-key shortcut can be changed in Settings → Keyboard.",
-      "Copy verification codes from newly arrived inbox mail (off by default).",
+      "Copy button for sign-in codes — on the email and its notification.",
       "Update check at startup; nothing is installed without asking.",
     ],
   },

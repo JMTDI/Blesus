@@ -263,6 +263,9 @@ export const ipc = {
     uids: number[],
   ) => change(config, { kind: "move", folder, dest: destFolder, uids }),
 
+  /** A notification with a "Copy code" button; false where that isn't possible. */
+  notifyCode: (code: string, from: string) => invoke<boolean>("notify_code", { code, from }),
+
   smtpTestConnection: (config: SmtpConfig) =>
     invoke<void>("smtp_test_connection", { config }),
   smtpSend: (
