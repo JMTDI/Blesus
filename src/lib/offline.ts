@@ -11,7 +11,7 @@ import {
   removePendingAction,
   setFolderUidValidity,
 } from "@/lib/db";
-import { performMailAction, setMailHooks, type ImapConfig } from "@/lib/ipc";
+import { performMailAction, setMailHooks, type HeldChange, type ImapConfig } from "@/lib/ipc";
 import { applyPending, createQueue } from "@/lib/offlineQueue";
 import { toast } from "@/stores/toasts";
 
@@ -29,6 +29,7 @@ const queue = createQueue<ImapConfig>({
   remove: removePendingAction,
   perform: performMailAction,
   isOnline: () => navigator.onLine,
+  now: Date.now,
   rejected: (action, error) => {
     console.warn("offline queue: server refused", action, error);
     const what = action.kind === "flags" ? "update" : action.kind === "move" ? "move" : "delete";
@@ -62,10 +63,33 @@ export async function flushPending(): Promise<void> {
   }
 }
 
+/** How long a move can still be undone; a little longer than its toast. */
+export const UNDO_MS = 6000;
+const HOLD_MS = UNDO_MS + 1000;
+
+/** Drops held changes. False if it was too late for any of them. */
+export async function cancelHeld(held: HeldChange[]): Promise<boolean> {
+  let all = true;
+  for (const accountId of new Set(held.map((h) => h.accountId))) {
+    const ids = held.filter((h) => h.accountId === accountId).map((h) => h.id);
+    all = (await queue.cancel(accountId, ids)) && all;
+  }
+  return all;
+}
+
+/** Runs once the hold on the latest change has passed and it has been sent. */
+export function afterHold(then: () => void): void {
+  window.setTimeout(() => void flushPending().then(then), HOLD_MS + 100);
+}
+
 setMailHooks({
-  change: async (config, action) => {
+  change: async (config, action, held) => {
     const accountId = await findAccountIdByImap(config.host, config.username);
     if (accountId === null) return performMailAction(config, action);
+    if (held) {
+      held.push({ accountId, id: await queue.hold(accountId, action, HOLD_MS) });
+      return;
+    }
     return queue.submit(config, accountId, action);
   },
   listed: async (config, folder, messages) => {

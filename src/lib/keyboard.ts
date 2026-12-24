@@ -6,6 +6,7 @@ import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
 import { ipc } from "@/lib/ipc";
 import { actionFor, chordOf } from "@/lib/shortcuts";
+import { undoLatest } from "@/lib/undo";
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -240,6 +241,11 @@ export function useKeyboardShortcuts(): void {
         }
 
         // --- Row / bulk actions ------------------------------------------
+        case "undo": {
+          e.preventDefault();
+          undoLatest();
+          return;
+        }
         case "archive": {
           e.preventDefault();
           if (hasSelection) {

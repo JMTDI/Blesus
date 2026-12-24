@@ -13,23 +13,26 @@ export interface QueuedAction {
   action: MailAction;
   /** The folder's UIDVALIDITY when queued. */
   uidValidity: number | null;
+  /** Held back until this time (ms) so it can still be undone. */
+  notBefore?: number;
 }
 
 export interface QueueIO<Config> {
   list: (accountId: number) => Promise<QueuedAction[]>;
   /** Returns the new entry's id; later entries get higher ids. */
-  add: (accountId: number, action: MailAction) => Promise<number>;
+  add: (accountId: number, action: MailAction, notBefore?: number) => Promise<number>;
   remove: (id: number) => Promise<void>;
   perform: (config: Config, action: MailAction, uidValidity: number | null) => Promise<void>;
   isOnline: () => boolean;
+  now: () => number;
   /** A queued change the server refused; it has been dropped. */
   rejected: (action: MailAction, error: unknown) => void;
   changed: () => void;
 }
 
-/** The server answered and said no, so trying again is pointless. */
+/** Refused by the server, or malformed, so trying again is pointless. */
 export function isRejected(error: unknown): boolean {
-  return String(error).startsWith("rejected:");
+  return /^(rejected:|invalid args )/.test(String(error));
 }
 
 export function createQueue<Config>(io: QueueIO<Config>) {
@@ -48,7 +51,8 @@ export function createQueue<Config>(io: QueueIO<Config>) {
   function flush(config: Config, accountId: number): Promise<void> {
     return inOrder(accountId, async () => {
       for (const item of await io.list(accountId)) {
-        if (!io.isOnline()) break;
+        // Later changes wait behind a held one, so the order is kept.
+        if (!io.isOnline() || (item.notBefore ?? 0) > io.now()) break;
         try {
           await io.perform(config, item.action, item.uidValidity);
         } catch (error) {
@@ -91,7 +95,24 @@ export function createQueue<Config>(io: QueueIO<Config>) {
     }
   }
 
-  return { submit, flush };
+  /** Queues a change without sending it for `ms`, during which it can be cancelled. */
+  async function hold(accountId: number, action: MailAction, ms: number): Promise<number> {
+    const id = await io.add(accountId, action, io.now() + ms);
+    io.changed();
+    return id;
+  }
+
+  /** Drops held changes. False if any had already been released to be sent. */
+  async function cancel(accountId: number, ids: number[]): Promise<boolean> {
+    const held = (await io.list(accountId)).filter(
+      (q) => ids.includes(q.id) && (q.notBefore ?? 0) > io.now(),
+    );
+    for (const item of held) await io.remove(item.id);
+    io.changed();
+    return held.length === ids.length;
+  }
+
+  return { submit, flush, hold, cancel };
 }
 
 /**

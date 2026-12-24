@@ -2836,7 +2836,11 @@ export async function listPendingActions(accountId: number): Promise<QueuedActio
   return rows.map((row) => ({ id: row.id, ...JSON.parse(row.action) }));
 }
 
-export async function addPendingAction(accountId: number, action: MailAction): Promise<number> {
+export async function addPendingAction(
+  accountId: number,
+  action: MailAction,
+  notBefore?: number,
+): Promise<number> {
   const db = await getDb();
   const folder = await db.select<{ uid_validity: number | null }[]>(
     `SELECT uid_validity FROM folders WHERE account_id = $1 AND path = $2`,
@@ -2844,7 +2848,10 @@ export async function addPendingAction(accountId: number, action: MailAction): P
   );
   const result = await db.execute(
     `INSERT INTO pending_actions (account_id, action, created_at) VALUES ($1, $2, unixepoch())`,
-    [accountId, JSON.stringify({ action, uidValidity: folder[0]?.uid_validity ?? null })],
+    [
+      accountId,
+      JSON.stringify({ action, uidValidity: folder[0]?.uid_validity ?? null, notBefore }),
+    ],
   );
   return result.lastInsertId!;
 }
@@ -2854,11 +2861,85 @@ export async function removePendingAction(id: number): Promise<void> {
   await db.execute(`DELETE FROM pending_actions WHERE id = $1`, [id]);
 }
 
+/** Changes waiting on the server, leaving out ones still open to undo. */
 export async function countPendingActions(): Promise<Array<{ accountId: number; count: number }>> {
   const db = await getDb();
   return db.select(
-    `SELECT account_id AS accountId, COUNT(*) AS count FROM pending_actions GROUP BY account_id`,
+    `SELECT account_id AS accountId, COUNT(*) AS count FROM pending_actions
+      WHERE COALESCE(json_extract(action, '$.notBefore'), 0) <= $1
+      GROUP BY account_id`,
+    [Date.now()],
   );
+}
+
+// --- Undo ----------------------------------------------------------------
+
+export interface MailSnapshot {
+  messages: Record<string, unknown>[];
+  searchEntries: Record<string, unknown>[];
+}
+
+/** Copies the local rows of whole conversations, to put back if a change is undone. */
+export async function snapshotConversations(
+  conversations: Array<{ accountId: number; subject: string }>,
+): Promise<MailSnapshot> {
+  const db = await getDb();
+  const snapshot: MailSnapshot = { messages: [], searchEntries: [] };
+  for (const { accountId, subject } of conversations) {
+    const match = `m.account_id = $1 AND COALESCE(m.subject_normalized, LOWER(m.subject), '') = $2`;
+    const params = [accountId, normalizeSubject(subject)];
+    snapshot.messages.push(
+      ...(await db.select<Record<string, unknown>[]>(`SELECT m.* FROM messages m WHERE ${match}`, params)),
+    );
+    snapshot.searchEntries.push(
+      ...(await db.select<Record<string, unknown>[]>(
+        `SELECT si.* FROM search_index si
+           JOIN folders f ON f.account_id = si.account_id AND f.path = si.folder_path
+           JOIN messages m ON m.folder_id = f.id AND m.imap_uid = si.imap_uid
+          WHERE ${match}`,
+        params,
+      )),
+    );
+  }
+  return snapshot;
+}
+
+/** The subjects of particular messages, for snapshotting their conversations. */
+export async function listSubjects(
+  accountId: number,
+  messages: Array<{ folderPath: string; uid: number }>,
+): Promise<string[]> {
+  const db = await getDb();
+  const subjects = new Set<string>();
+  for (const { folderPath, uid } of messages) {
+    const rows = await db.select<{ subject: string | null }[]>(
+      `SELECT m.subject FROM messages m JOIN folders f ON f.id = m.folder_id
+        WHERE f.account_id = $1 AND f.path = $2 AND m.imap_uid = $3`,
+      [accountId, folderPath, uid],
+    );
+    for (const row of rows) subjects.add(row.subject ?? "");
+  }
+  return [...subjects];
+}
+
+/** Re-inserts whichever snapshot rows were deleted since. */
+export async function restoreSnapshot(snapshot: MailSnapshot): Promise<void> {
+  const db = await getDb();
+  const tables = [
+    ["messages", snapshot.messages],
+    ["search_index", snapshot.searchEntries],
+  ] as const;
+  for (const [table, rows] of tables) {
+    for (const row of rows) {
+      // Column names come from our own SELECT, so they're safe to interpolate.
+      const columns = Object.keys(row);
+      await db.execute(
+        `INSERT OR IGNORE INTO ${table} (${columns.join(", ")})
+         VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
+        Object.values(row),
+      );
+    }
+  }
 }
 
 export async function setFolderUidValidity(

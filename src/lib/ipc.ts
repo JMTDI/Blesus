@@ -115,10 +115,16 @@ export interface ResendTemplateSummary {
 
 export type FlagMode = "add" | "remove" | "replace";
 
+/** A change queued but not yet released, identified so it can be undone. */
+export interface HeldChange {
+  accountId: number;
+  id: number;
+}
+
 /** Installed by the offline queue (lib/offline.ts). */
 export interface MailHooks {
-  /** Applies a change now or queues it for later. */
-  change: (config: ImapConfig, action: MailAction) => Promise<void>;
+  /** Applies a change now or queues it for later. With `held`, holds it for undo. */
+  change: (config: ImapConfig, action: MailAction, held?: HeldChange[]) => Promise<void>;
   /** Brings a server listing up to date with changes it hasn't seen yet. */
   listed: (
     config: ImapConfig,
@@ -153,9 +159,12 @@ export function performMailAction(
   }
 }
 
-function change(config: ImapConfig, action: MailAction): Promise<void> {
-  if (action.uids.length === 0) return Promise.resolve();
-  return mailHooks ? mailHooks.change(config, action) : performMailAction(config, action);
+function change(config: ImapConfig, action: MailAction, held?: HeldChange[]): Promise<void> {
+  // Negative ids are local copies of sent mail; the server doesn't know them.
+  const uids = action.uids.filter((uid) => uid > 0);
+  if (uids.length === 0) return Promise.resolve();
+  const real = { ...action, uids };
+  return mailHooks ? mailHooks.change(config, real, held) : performMailAction(config, real);
 }
 
 function listing(
@@ -254,14 +263,16 @@ export const ipc = {
     folder: string,
     destFolder: string,
     uid: number,
-  ) => change(config, { kind: "move", folder, dest: destFolder, uids: [uid] }),
+    held?: HeldChange[],
+  ) => change(config, { kind: "move", folder, dest: destFolder, uids: [uid] }, held),
 
   imapMoveUids: (
     config: ImapConfig,
     folder: string,
     destFolder: string,
     uids: number[],
-  ) => change(config, { kind: "move", folder, dest: destFolder, uids }),
+    held?: HeldChange[],
+  ) => change(config, { kind: "move", folder, dest: destFolder, uids }, held),
 
   /** A notification with a "Copy code" button; false where that isn't possible. */
   notifyCode: (code: string, from: string) => invoke<boolean>("notify_code", { code, from }),

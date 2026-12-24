@@ -16,6 +16,7 @@ import {
   listAllStarredMessages,
   listConversationMessages,
   normalizeSubject,
+  listSubjects,
   listRules,
   parseNameEmail,
   getOcrTextByMessageId,
@@ -30,6 +31,7 @@ import {
   type StoredMessageSummary,
   type StoredRule,
 } from "@/lib/db";
+import { beginUndo } from "@/lib/undo";
 import { isSnoozedNow, snoozeKeyword } from "@/lib/snooze";
 import { ruleMatches, type RuleAction, type RuleSpec } from "@/lib/rules";
 
@@ -1632,6 +1634,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (!account) throw new Error(`account ${accountId} not found`);
     const secrets = await getAccountSecrets(accountId);
     const config = imapConfigFor(account, secrets.imapPassword);
+    // Snapshot before the local row goes, for Undo. Expunging can't be undone.
+    const undo = isInTrash
+      ? null
+      : await beginUndo(
+          (await listSubjects(accountId, [{ folderPath, uid }])).map((subject) => ({ accountId, subject })),
+        );
+    const affected = get().threads.filter((t) => t.messages?.some((m) => m.uid === uid));
     if (folderId > 0) {
       await deleteMessage(folderId, uid).catch(() => {});
     }
@@ -1653,7 +1662,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (newThreadId !== undefined && useUiStore.getState().selectedThreadId === uid) {
       useUiStore.getState().selectThread(newThreadId);
     }
-    if (isInTrash) {
+    if (!undo) {
       console.log(`[trashMessage] expunging uid=${uid} from "${folderPath}"`);
       await ipc.imapExpungeUids(config, folderPath, [uid]);
       console.log(`[trashMessage] expunge OK`);
@@ -1661,9 +1670,16 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     } else {
       const trashPath = findFolderPath(accountId, "trash") ?? "Trash";
       console.log(`[trashMessage] moving uid=${uid} from "${folderPath}" to "${trashPath}"`);
-      await ipc.imapMoveUid(config, folderPath, trashPath, uid);
+      await ipc.imapMoveUids(config, folderPath, trashPath, [uid], undo.held);
       console.log(`[trashMessage] move OK`);
-      toast.success("Moved to Trash");
+      undo.offer("Moved to Trash", {
+        restore: () => {
+          putBack(affected, []);
+          if (newThreadId !== undefined && useUiStore.getState().selectedThreadId === newThreadId) {
+            useUiStore.getState().selectThread(uid);
+          }
+        },
+      });
     }
   },
 
@@ -1675,6 +1691,25 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (!account) return;
     const secrets = await getAccountSecrets(accountId);
     const config = imapConfigFor(account, secrets.imapPassword);
+    const trashPath = findFolderPath(accountId, "trash") ?? "Trash";
+    const inTrash = (folderPath: string) => {
+      const folder = folders.find((f) => f.accountId === accountId && f.path === folderPath);
+      const folderLeaf = folderPath.split(/[\/. \\]/).filter(Boolean).pop() ?? "";
+      return (
+        folder?.specialUse === "trash" ||
+        folder?.specialUse === "spam" ||
+        /^(trash|deleted(\s*items?)?)$/i.test(folderLeaf) ||
+        /^(trash|deleted(\s*items?)?)$/i.test(folder?.name ?? "")
+      );
+    };
+
+    // Snapshot before the rows go, for Undo. Expunged messages can't come back.
+    const movable = msgs.filter((m) => !inTrash(m.folderPath));
+    const undo = movable.length === 0
+      ? null
+      : await beginUndo(
+          (await listSubjects(accountId, movable)).map((subject) => ({ accountId, subject })),
+        );
 
     // DB cleanup for every message up-front (before IMAP to avoid race re-adds).
     await Promise.all(
@@ -1690,6 +1725,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
     // Optimistically remove all affected UIDs from the thread store.
     const uidSet = new Set(msgs.map((m) => m.uid));
+    const affected = get().threads.filter(
+      (t) => uidSet.has(t.id) || t.messages?.some((m) => uidSet.has(m.uid)),
+    );
     set((state) => ({
       threads: state.threads.filter((t) => !uidSet.has(t.id)).map((t) => {
         if (!t.messages?.some((m) => uidSet.has(m.uid))) return t;
@@ -1708,16 +1746,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
     let anyInTrash = false;
     let anyMoved = false;
-    const trashPath = findFolderPath(accountId, "trash") ?? "Trash";
     for (const [folderPath, uids] of byFolder) {
-      const folder = folders.find((f) => f.accountId === accountId && f.path === folderPath);
-      const folderLeaf = folderPath.split(/[\/. \\]/).filter(Boolean).pop() ?? "";
-      const isInTrash =
-        folder?.specialUse === "trash" ||
-        folder?.specialUse === "spam" ||
-        /^(trash|deleted(\s*items?)?)$/i.test(folderLeaf) ||
-        /^(trash|deleted(\s*items?)?)$/i.test(folder?.name ?? "");
-      if (isInTrash) {
+      if (inTrash(folderPath)) {
         anyInTrash = true;
         console.log(`[trashMessages] expunging uids=${JSON.stringify(uids)} from "${folderPath}"`);
         await ipc.imapExpungeUids(config, folderPath, uids).catch((e) => console.error(`[trashMessages] expunge failed:`, e));
@@ -1725,13 +1755,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       } else {
         anyMoved = true;
         console.log(`[trashMessages] moving uids=${JSON.stringify(uids)} from "${folderPath}" to "${trashPath}"`);
-        await ipc.imapMoveUids(config, folderPath, trashPath, uids).catch((e) => console.error(`[trashMessages] move failed:`, e));
+        await ipc.imapMoveUids(config, folderPath, trashPath, uids, undo?.held).catch((e) => console.error(`[trashMessages] move failed:`, e));
         console.log(`[trashMessages] move OK for "${folderPath}"`);
       }
     }
 
     if (anyInTrash && !anyMoved) toast.success("Deleted permanently");
-    else toast.success("Moved to Trash");
+    else undo?.offer("Moved to Trash", { restore: () => putBack(affected, []) });
     console.log(`[trashMessages] done. anyInTrash=${anyInTrash} anyMoved=${anyMoved}`);
   },
 
@@ -2110,24 +2140,29 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -unreadDelta);
     }
     try {
+      const undo = await beginUndo(related);
       const { config, folderPath } = await sessionFor(thread);
-      await ipc.imapMoveUids(config, folderPath, destPath, uidsToMove);
+      await ipc.imapMoveUids(config, folderPath, destPath, uidsToMove, undo.held);
       if (thread.folderId > 0) {
         for (const uid of uidsToMove) {
           void deleteMessage(thread.folderId, uid).catch(() => {});
           void deleteSearchIndexEntry(thread.accountId, folderPath, uid).catch(() => {});
         }
       }
-      toast.success(`Moved to ${displayPathName(destPath)}`);
       // Silently fetch the destination folder so the new UID is upserted into
       // the DB immediately — this ensures indexNewArrivals can OCR the moved
       // attachment without waiting for the user to open that folder.
       const destFolder = useAccountsStore.getState().folders.find(
         (f) => f.accountId === thread.accountId && f.path === destPath,
       );
-      if (destFolder) {
-        void get().fetchFolder(thread.accountId, destPath, destFolder.id, { rulesOnly: true }).catch(() => {});
-      }
+      undo.offer(`Moved to ${displayPathName(destPath)}`, {
+        restore: () => putBack(related),
+        sent: () => {
+          if (destFolder) {
+            void get().fetchFolder(thread.accountId, destPath, destFolder.id, { rulesOnly: true }).catch(() => {});
+          }
+        },
+      });
     } catch (err) {
       restoreThreads(null, null, related);
       if (unreadDelta > 0) {
@@ -2171,22 +2206,27 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -unreadDelta);
     }
     try {
+      const undo = await beginUndo(related);
       const { config, folderPath } = await sessionFor(thread);
-      await ipc.imapMoveUids(config, folderPath, dest, uidsToMove);
+      await ipc.imapMoveUids(config, folderPath, dest, uidsToMove, undo.held);
       if (thread.folderId > 0) {
         for (const uid of uidsToMove) {
           void deleteMessage(thread.folderId, uid).catch(() => {});
           void deleteSearchIndexEntry(thread.accountId, folderPath, uid).catch(() => {});
         }
       }
-      toast.success("Archived");
       // Silently fetch destination so moved attachments get indexed immediately.
       const archiveFolder = useAccountsStore.getState().folders.find(
         (f) => f.accountId === thread.accountId && f.path === dest,
       );
-      if (archiveFolder) {
-        void get().fetchFolder(thread.accountId, dest, archiveFolder.id, { rulesOnly: true }).catch(() => {});
-      }
+      undo.offer("Archived", {
+        restore: () => putBack(related),
+        sent: () => {
+          if (archiveFolder) {
+            void get().fetchFolder(thread.accountId, dest, archiveFolder.id, { rulesOnly: true }).catch(() => {});
+          }
+        },
+      });
     } catch (err) {
       restoreThreads(null, null, related);
       if (unreadDelta > 0) {
@@ -2287,6 +2327,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const otherFolderUids = new Map(
       [...otherFolders.values()].map(({ folderId, uids }) => [folderId, new Set(uids)]),
     );
+    const before = get().threads;
     set((state) => ({
       threads: state.threads.filter((t) => {
         if (t.id === id) return false;
@@ -2295,10 +2336,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         return !otherFolderUids.get(t.folderId)?.has(t.id);
       }),
     }));
+    const removed = before.filter((t) => !get().threads.includes(t));
     if (thread.hasUnread) {
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
     }
     try {
+      // Before anything is deleted locally.
+      const undo = await beginUndo([thread]);
       // Move all message UIDs in the primary thread folder to Trash at once,
       // including any same-folder related messages (e.g. duplicate receipts).
       const primaryUids = [
@@ -2317,10 +2361,10 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         ])));
       }
       console.log(`[trashThread] moving primary+samefolder uids=${JSON.stringify(primaryUids)} from "${folderPath}" to "${dest}"`);
-      await ipc.imapMoveUids(config, folderPath, dest, primaryUids);
+      await ipc.imapMoveUids(config, folderPath, dest, primaryUids, undo.held);
       console.log(`[trashThread] primary move OK`);
       // Best-effort: move all related messages from other folders to Trash.
-      void Promise.all(
+      await Promise.all(
         [...otherFolders.values()].map(({ path: fp, folderId: fId, uids }) => {
           // Also pre-clean DB for related folders before IMAP move.
           void Promise.all(uids.map((uid) => Promise.all([
@@ -2328,19 +2372,23 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
             deleteSearchIndexEntry(thread.accountId, fp, uid).catch(() => {}),
           ])));
           console.log(`[trashThread] moving related uids=${JSON.stringify(uids)} from "${fp}" to "${dest}"`);
-          return ipc.imapMoveUids(config, fp, dest, uids)
+          return ipc.imapMoveUids(config, fp, dest, uids, undo.held)
             .then(() => { console.log(`[trashThread] related from "${fp}" moved OK`); })
             .catch((err) => { console.error(`[trashThread] related from "${fp}" FAILED:`, err); });
         }),
       );
-      toast.success("Moved to Trash");
       // Silently fetch destination so moved attachments get indexed immediately.
       const trashFolder = useAccountsStore.getState().folders.find(
         (f) => f.accountId === thread.accountId && f.path === dest,
       );
-      if (trashFolder) {
-        void get().fetchFolder(thread.accountId, dest, trashFolder.id, { rulesOnly: true }).catch(() => {});
-      }
+      undo.offer("Moved to Trash", {
+        restore: () => putBack(removed, [thread]),
+        sent: () => {
+          if (trashFolder) {
+            void get().fetchFolder(thread.accountId, dest, trashFolder.id, { rulesOnly: true }).catch(() => {});
+          }
+        },
+      });
     } catch (err) {
       restoreThread(set, get, thread);
       if (thread.hasUnread) {
@@ -2596,95 +2644,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     }
   },
 
-  archiveMany: async (ids) => {
-    const idSet = new Set(ids);
-    const targets = get().threads.filter((t) => idSet.has(t.id));
-    if (targets.length === 0) return;
-    set((state) => ({ threads: state.threads.filter((t) => !idSet.has(t.id)) }));
-    const perFolder = new Map<number, number>();
-    for (const t of targets) {
-      if (t.hasUnread)
-        perFolder.set(t.folderId, (perFolder.get(t.folderId) ?? 0) + 1);
-    }
-    const accounts = useAccountsStore.getState();
-    for (const [f, n] of perFolder) accounts.adjustFolderUnread(f, -n);
+  archiveMany: (ids) => moveMany(ids, "archive"),
 
-    const failed: Thread[] = [];
-    await runBulk(targets, async (thread) => {
-      try {
-        const dest = findFolderPath(thread.accountId, "archive") ?? "Archive";
-        const { config, folderPath } = await sessionFor(thread);
-        await ipc.imapMoveUid(config, folderPath, dest, thread.id);
-        if (thread.folderId > 0) {
-          void deleteMessage(thread.folderId, thread.id).catch(() => {});
-          void deleteSearchIndexEntry(thread.accountId, folderPath, thread.id).catch(() => {});
-        }
-      } catch (err) {
-        failed.push(thread);
-        console.error("archiveMany: thread failed:", err);
-      }
-    });
-    if (failed.length > 0) {
-      restoreThreads(set, get, failed);
-      const failedPer = new Map<number, number>();
-      for (const t of failed) {
-        if (t.hasUnread)
-          failedPer.set(t.folderId, (failedPer.get(t.folderId) ?? 0) + 1);
-      }
-      for (const [f, n] of failedPer) accounts.adjustFolderUnread(f, +n);
-      toast.error(`Archive failed for ${failed.length} of ${targets.length}`);
-    } else {
-      toast.success(
-        targets.length === 1 ? "Archived" : `Archived ${targets.length} conversations`,
-      );
-    }
-  },
-
-  trashMany: async (ids) => {
-    const idSet = new Set(ids);
-    const targets = get().threads.filter((t) => idSet.has(t.id));
-    if (targets.length === 0) return;
-    set((state) => ({ threads: state.threads.filter((t) => !idSet.has(t.id)) }));
-    const perFolder = new Map<number, number>();
-    for (const t of targets) {
-      if (t.hasUnread)
-        perFolder.set(t.folderId, (perFolder.get(t.folderId) ?? 0) + 1);
-    }
-    const accounts = useAccountsStore.getState();
-    for (const [f, n] of perFolder) accounts.adjustFolderUnread(f, -n);
-
-    const failed: Thread[] = [];
-    await runBulk(targets, async (thread) => {
-      try {
-        const dest = findFolderPath(thread.accountId, "trash") ?? "Trash";
-        const { config, folderPath } = await sessionFor(thread);
-        await ipc.imapMoveUid(config, folderPath, dest, thread.id);
-        if (thread.folderId > 0) {
-          void deleteMessage(thread.folderId, thread.id).catch(() => {});
-          void deleteSearchIndexEntry(thread.accountId, folderPath, thread.id).catch(() => {});
-        }
-      } catch (err) {
-        failed.push(thread);
-        console.error("trashMany: thread failed:", err);
-      }
-    });
-    if (failed.length > 0) {
-      restoreThreads(set, get, failed);
-      const failedPer = new Map<number, number>();
-      for (const t of failed) {
-        if (t.hasUnread)
-          failedPer.set(t.folderId, (failedPer.get(t.folderId) ?? 0) + 1);
-      }
-      for (const [f, n] of failedPer) accounts.adjustFolderUnread(f, +n);
-      toast.error(`Trash failed for ${failed.length} of ${targets.length}`);
-    } else {
-      toast.success(
-        targets.length === 1
-          ? "Moved to Trash"
-          : `Moved ${targets.length} conversations to Trash`,
-      );
-    }
-  },
+  trashMany: (ids) => moveMany(ids, "trash"),
 
   markManyRead: async (ids) => {
     const idSet = new Set(ids);
@@ -2842,6 +2804,74 @@ function restoreThreads(_set: unknown, _get: unknown, threads: Thread[]): void {
         (a, b) => b.lastMessageAt - a.lastMessageAt,
       ),
     };
+  });
+}
+
+/** Puts undone conversations back in the list, replacing what's left of them. */
+function putBack(originals: Thread[], unread: Thread[] = originals): void {
+  const { activeFolderId } = useAccountsStore.getState();
+  const starred = useUiStore.getState().starredView;
+  const visible = originals.filter((t) => starred || t.folderId === activeFolderId);
+  const remnantOf = (t: Thread, o: Thread) =>
+    t.folderId === o.folderId &&
+    (t.id === o.id || o.messages.some((m) => t.messages.some((n) => n.uid === m.uid)));
+  useThreadsStore.setState((state) => ({
+    threads: [...state.threads.filter((t) => !visible.some((o) => remnantOf(t, o))), ...visible].sort(
+      (a, b) => b.lastMessageAt - a.lastMessageAt,
+    ),
+  }));
+  for (const t of unread) {
+    if (t.hasUnread) useAccountsStore.getState().adjustFolderUnread(t.folderId, 1);
+  }
+}
+
+/** Every message of a conversation as listed, so none is left behind. */
+function threadUids(thread: Thread): number[] {
+  const uids = thread.messages.map((m) => m.uid).filter((uid) => uid > 0);
+  return uids.length > 0 ? uids : [thread.id];
+}
+
+/** Moves several conversations at once, with one Undo for all of them. */
+async function moveMany(ids: number[], kind: "archive" | "trash"): Promise<void> {
+  const idSet = new Set(ids);
+  const targets = useThreadsStore.getState().threads.filter((t) => idSet.has(t.id));
+  if (targets.length === 0) return;
+  useThreadsStore.setState((state) => ({ threads: state.threads.filter((t) => !idSet.has(t.id)) }));
+  for (const t of targets) {
+    if (t.hasUnread) useAccountsStore.getState().adjustFolderUnread(t.folderId, -1);
+  }
+
+  const undo = await beginUndo(targets);
+  const failed: Thread[] = [];
+  await runBulk(targets, async (thread) => {
+    try {
+      const dest = findFolderPath(thread.accountId, kind) ?? (kind === "archive" ? "Archive" : "Trash");
+      const { config, folderPath } = await sessionFor(thread);
+      const uids = threadUids(thread);
+      await ipc.imapMoveUids(config, folderPath, dest, uids, undo.held);
+      if (thread.folderId > 0) {
+        for (const uid of uids) {
+          void deleteMessage(thread.folderId, uid).catch(() => {});
+          void deleteSearchIndexEntry(thread.accountId, folderPath, uid).catch(() => {});
+        }
+      }
+    } catch (err) {
+      failed.push(thread);
+      console.error(`${kind}: thread failed:`, err);
+    }
+  });
+
+  const moved = targets.filter((t) => !failed.includes(t));
+  if (failed.length > 0) {
+    putBack(failed);
+    toast.error(
+      `${kind === "archive" ? "Archive" : "Trash"} failed for ${failed.length} of ${targets.length}`,
+    );
+  }
+  if (moved.length === 0) return;
+  const count = moved.length === 1 ? "" : ` ${moved.length} conversations`;
+  undo.offer(kind === "archive" ? `Archived${count}` : `Moved${count} to Trash`, {
+    restore: () => putBack(moved),
   });
 }
 

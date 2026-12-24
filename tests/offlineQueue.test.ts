@@ -9,14 +9,15 @@ function harness() {
   const atSend: number[] = [];
   const sent: MailAction[] = [];
   const rejected: MailAction[] = [];
-  const state = { online: true, failure: null as string | null, nextId: 1 };
+  const state = { online: true, failure: null as string | null, nextId: 1, now: 0 };
   const queue = createQueue<null>({
     list: async (accountId) => stored.filter((s) => s.accountId === accountId),
-    add: async (accountId, action) => {
+    add: async (accountId, action, notBefore) => {
       const id = state.nextId++;
-      stored.push({ id, accountId, action, uidValidity: 7 });
+      stored.push({ id, accountId, action, uidValidity: 7, notBefore });
       return id;
     },
+    now: () => state.now,
     remove: async (id) => {
       stored.splice(stored.findIndex((s) => s.id === id), 1);
     },
@@ -104,6 +105,30 @@ test("a flush stops at the first failure and keeps everything", async () => {
   state.failure = "imap: timed out";
   await queue.flush(null, 1);
   assert.equal(stored.length, 2);
+});
+
+test("a held change waits, and later ones wait behind it", async () => {
+  const { queue, sent, state } = harness();
+  await queue.hold(1, move(1), 7000);
+  await queue.submit(null, 1, move(2));
+  assert.equal(sent.length, 0);
+
+  state.now = 7000;
+  await queue.flush(null, 1);
+  assert.deepEqual(sent, [move(1), move(2)]);
+});
+
+test("a held change can be cancelled until it is released", async () => {
+  const { queue, stored, sent, state } = harness();
+  const id = await queue.hold(1, move(1), 7000);
+  assert.equal(await queue.cancel(1, [id]), true);
+  assert.equal(stored.length, 0);
+
+  const late = await queue.hold(1, move(2), 7000);
+  state.now = 7000;
+  assert.equal(await queue.cancel(1, [late]), false);
+  await queue.flush(null, 1);
+  assert.deepEqual(sent, [move(2)]);
 });
 
 test("a sync doesn't undo changes still waiting", () => {

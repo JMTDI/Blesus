@@ -45,6 +45,7 @@ import { addressName, formatDateStack } from "@/lib/time";
 import { deleteSearchIndexEntry, getAccount, getAccountSecrets, listConversationMessages, normalizeSubject, type ConversationMessage } from "@/lib/db";
 import { ipc, type Attachment, type OutgoingAttachment, type UnsubscribeInfo } from "@/lib/ipc";
 import { toast } from "@/stores/toasts";
+import { useUndoStore } from "@/lib/undo";
 import { SNOOZE_PRESETS } from "@/lib/snooze";
 import { syncFolderToDb } from "@/stores/threads";
 import { useMediaPlayerStore } from "@/stores/mediaPlayer";
@@ -182,6 +183,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
   const archiveThread = useThreadsStore((s) => s.archiveThread);
   const trashMessage = useThreadsStore((s) => s.trashMessage);
   const trashMessages = useThreadsStore((s) => s.trashMessages);
+  const restored = useUndoStore((s) => s.restored);
   const markAsSpam = useThreadsStore((s) => s.markAsSpam);
   const markAsNotSpam = useThreadsStore((s) => s.markAsNotSpam);
   const moveSubjectBetweenGroups = useThreadsStore((s) => s.moveSubjectBetweenGroups);
@@ -395,7 +397,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
     }
 
     return () => { cancelled = true; };
-  }, [thread?.id, thread?.messageCount, thread?.accountId, activeAccountId]);
+  }, [thread?.id, thread?.messageCount, thread?.accountId, activeAccountId, restored]);
 
   if (!thread) {
     return <EmptyReadingPane />;

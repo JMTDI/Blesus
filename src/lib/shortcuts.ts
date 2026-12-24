@@ -19,6 +19,7 @@ export const SHORTCUTS = [
   { id: "forward", group: "Compose", label: "Forward", keys: ["f"] },
   { id: "archive", group: "Actions", label: "Archive", keys: ["e"] },
   { id: "trash", group: "Actions", label: "Move to trash", keys: ["#", "Delete"] },
+  { id: "undo", group: "Actions", label: "Undo archive or delete", keys: ["z", "Ctrl+z"] },
   { id: "star", group: "Actions", label: "Star or unstar", keys: ["s", "*"] },
   { id: "spam", group: "Actions", label: "Mark as spam", keys: ["!"] },
   { id: "move", group: "Actions", label: "Move to folder", keys: ["m"] },

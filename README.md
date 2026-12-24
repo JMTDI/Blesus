@@ -19,6 +19,7 @@ no cloud, no tracking.**
 - **IMAP IDLE** for real-time push updates without polling
 - **Download mail ahead** — recent messages are fetched in the background, so they open at once, can be read offline and show a preview line (can be turned off)
 - **Offline queue** — archive, delete, star and mark read without a connection; changes are sent in order once the server is reachable
+- **Undo** — take back an archive, move to Trash or move to folder for a few seconds (the Undo button, or `z`)
 - **Verification codes** — a Copy button on sign-in emails and on their notifications
 - **Threading** — automatic conversation grouping by Message-ID / In-Reply-To / References (RFC 5322); subject normalization strips Re:/Fwd:/Aw:/Sv: prefixes across 8+ languages
 - **Thread merge & split** — manually combine mis-threaded conversations or break messages out as standalone
@@ -111,6 +112,7 @@ These are the defaults; change any of them in Settings → Keyboard.
 | `r` / `a` / `f` | Reply / reply all / forward |
 | `e` | Archive |
 | `#` / `Del` | Move to trash (permanent in Trash) |
+| `z` / `Ctrl+Z` | Undo archive or delete |
 | `s` / `*` | Toggle star |
 | `!` | Mark as spam |
 | `m` | Move to folder |

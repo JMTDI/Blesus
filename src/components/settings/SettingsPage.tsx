@@ -1633,6 +1633,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
     items: [
       "Download mail ahead — recent messages open at once, work offline and show a preview line.",
       "Offline queue — archive, delete, star and mark read without a connection; the sidebar shows what is waiting.",
+      "Undo — archive, move to Trash and move to folder can be undone for a few seconds (button on the message, or z). Permanent deletes can't.",
       "Text snippets — reusable replies, edited in Settings and inserted from the composer toolbar.",
       "Every single-key shortcut can be changed in Settings → Keyboard.",
       "Copy button for sign-in codes — on the email and its notification.",
