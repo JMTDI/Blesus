@@ -1629,6 +1629,17 @@ function KeyboardSection() {
 
 const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
   {
+    title: "Offline, Shortcuts & Updates",
+    items: [
+      "Download mail ahead — recent messages open at once, work offline and show a preview line.",
+      "Offline queue — archive, delete, star and mark read without a connection; the sidebar shows what is waiting.",
+      "Text snippets — reusable replies, edited in Settings and inserted from the composer toolbar.",
+      "Every single-key shortcut can be changed in Settings → Keyboard.",
+      "Copy verification codes from newly arrived inbox mail (off by default).",
+      "Update check at startup; nothing is installed without asking.",
+    ],
+  },
+  {
     title: "Search & Indexing",
     items: [
       "Search with the \"/\" shortcut; Ctrl+K opens the command palette.",
@@ -1850,7 +1861,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
   {
     title: "Window & System",
     items: [
-      "X (close) button minimizes the window instead of quitting (\"close to tray\" behaviour).",
+      "Closing to the tray (optional, in Settings) makes the X (close) button hide the window instead of quitting.",
       "Ctrl+Q quits the app, bypassing close-to-tray.",
       "Hidden console window — no command-line shell appears when launching the app.",
       "Autostart on login (toggleable in Settings).",

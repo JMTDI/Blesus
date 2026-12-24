@@ -8,15 +8,18 @@ no cloud, no tracking.**
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-24C8DB.svg)](https://tauri.app)
 ![GitHub Downloads (latest release)](https://img.shields.io/github/downloads/JMTDI/Blesus/latest/total)
 
-> **Status:** v0.1 — feature-complete for daily use; pre-release polish in progress.
+> **Status:** 0.2 — usable day to day; pre-1.0.
 
 ---
 
 ## Features
 
 ### Email & IMAP
-- **Multi-account IMAP** with SSL/TLS, STARTTLS, and plaintext connections
+- **Multi-account IMAP** over SSL/TLS or STARTTLS (unencrypted connections are refused)
 - **IMAP IDLE** for real-time push updates without polling
+- **Download mail ahead** — recent messages are fetched in the background, so they open at once, can be read offline and show a preview line (can be turned off)
+- **Offline queue** — archive, delete, star and mark read without a connection; changes are sent in order once the server is reachable
+- **Copy verification codes** — optional; puts the sign-in code from newly arrived inbox mail on the clipboard
 - **Threading** — automatic conversation grouping by Message-ID / In-Reply-To / References (RFC 5322); subject normalization strips Re:/Fwd:/Aw:/Sv: prefixes across 8+ languages
 - **Thread merge & split** — manually combine mis-threaded conversations or break messages out as standalone
 - **UID-based flag sync** — star, read, archive, trash propagated to the server via `UID STORE` / `UID MOVE`
@@ -37,6 +40,7 @@ no cloud, no tracking.**
 ### Composer
 - **Rich text editor** (TipTap): bold, italic, underline, strikethrough, text/background color, font family, font size, headings, bullet & numbered lists, blockquotes, code blocks, horizontal rule, links, inline images
 - **Emoji picker**
+- **Text snippets** — save replies you type often and insert them from the toolbar
 - **Attachments** — multiple files, drag & drop, remove before send
 - **Auto-save drafts** to local database every 3 seconds; resume on reopen
 - **Reply / Reply All / Forward** with HTML-escaped quoting
@@ -90,21 +94,26 @@ no cloud, no tracking.**
 
 ### Keyboard Shortcuts
 
+These are the defaults; change any of them in Settings → Keyboard.
+
 | Key | Action |
 |-----|--------|
 | `Ctrl+K` / `Cmd+K` | Command palette |
 | `/` | Search |
-| `j` / `↓` | Next thread |
-| `k` / `↑` | Previous thread |
-| `Shift+j/k` | Extend multi-selection |
-| `r` | Mark read |
-| `u` | Mark unread |
-| `a` | Archive |
-| `e` | Trash |
-| `#` | Permanently delete |
+| `j` / `↓`, `k` / `↑` | Next / previous conversation |
+| `←` / `→` | Previous / next category tab |
+| `Home` / `End` | First / last conversation |
+| `Enter` / `o` | Open the first conversation |
+| `u` / `Esc` | Back to the list / clear selection |
+| `x` | Select or unselect |
+| `Shift+J` / `Shift+K` | Extend selection |
+| `c` | New message |
+| `r` / `a` / `f` | Reply / reply all / forward |
+| `e` | Archive |
+| `#` / `Del` | Move to trash (permanent in Trash) |
 | `s` / `*` | Toggle star |
 | `!` | Mark as spam |
-| `x` | Toggle select |
+| `m` | Move to folder |
 | `Ctrl+Q` / `Cmd+Q` | Quit |
 
 ### UI & Layout
@@ -125,9 +134,10 @@ no cloud, no tracking.**
 - **System tray** — show / hide / quit; unread badge overlay on Windows
 - **Single-instance** enforcement
 - **Launch at login** (Windows / macOS / Linux)
-- **Close to tray** — X button hides instead of quitting
-- **Portable** — all data lives in `blesus-files/` next to the executable; zero registry pollution
-- Rotating log files (`blesus-files/logs/`, max 2 MB × 5 files); open logs folder from Settings
+- **Close to tray** — optionally, the X button hides instead of quitting
+- **Auto-update** — checks GitHub Releases at startup (can be turned off) and installs only when you say so; downloads are signature-checked
+- **Data folder** — `blesus-files/` next to the executable on Windows, `~/.local/share/blesus/` on Linux and macOS
+- Rotating log files (`logs/` in the data folder, max 2 MB × 5 files); open the logs folder from Settings
 
 ---
 
@@ -140,9 +150,10 @@ no task extraction, no tracking pixels. Stripped on purpose.
 
 ## Download
 
-Pre-built binaries will be published on
-[GitHub Releases](https://github.com/JMTDI/blesus/releases)
-once v0.1 ships.
+Pre-built binaries are published on
+[GitHub Releases](https://github.com/JMTDI/blesus/releases). Once installed,
+Blesus offers newer releases itself (on Linux the `.deb` install asks for your
+password).
 
 > **macOS note:** Blesus is not signed with an Apple Developer ID, so Gatekeeper
 > will show a warning the first time you open it. To allow the app after
@@ -221,6 +232,19 @@ npm run relaunch:no-launch    # same, but stops before launching (useful
 
 The wrapper script lives at `scripts/rebuild-and-launch.ps1` and is also
 safe to invoke directly with `powershell -ExecutionPolicy Bypass -File ...`.
+
+## Releasing
+
+Run the **Build** workflow from the Actions tab with the new version number.
+
+Auto-update needs two things in place:
+
+- The repository secret `TAURI_SIGNING_PRIVATE_KEY`, holding the private key
+  that matches `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`
+  (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has one). Without it the
+  release still builds, but installed copies won't see it.
+- A safe backup of that key. If it is lost, existing installs can't be updated
+  and users have to download a new build by hand.
 
 ## Stack
 
