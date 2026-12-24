@@ -24,7 +24,11 @@ export async function requestPermission(): Promise<string> {
 }
 
 export function sendNotification({ title, body }: { title: string; body?: string }): void {
-  new Notification(title, { body, icon });
+  try {
+    new Notification(title, { body, icon });
+  } catch {
+    // Not available on phones.
+  }
 }
 
 // @tauri-apps/plugin-clipboard-manager

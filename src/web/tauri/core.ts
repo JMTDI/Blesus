@@ -19,7 +19,12 @@ interface Mail {
 
 function notify({ title, body, code, open }: Mail): boolean {
   if (!("Notification" in window) || Notification.permission !== "granted") return false;
-  const note = new Notification(title, { body: code ? `${body} · click to copy` : body, icon });
+  let note: Notification;
+  try {
+    note = new Notification(title, { body: code ? `${body} · click to copy` : body, icon });
+  } catch {
+    return false; // Android's browsers only allow these from a service worker.
+  }
   note.onclick = () => {
     window.focus();
     if (code) void navigator.clipboard.writeText(code).catch(() => {});

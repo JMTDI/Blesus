@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import QRCode from "qrcode";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Field";
+import { isPhone } from "@/lib/phone";
 import { request, type User } from "../api";
 import { Card, megabytes, Page, when } from "./Page";
 
@@ -87,14 +88,15 @@ export function Account() {
         <p className="text-[13px] text-secondary">
           Using {megabytes(used)} of {megabytes(user.quota_mb * 1024 ** 2)}.
         </p>
-        {notifications !== "granted" && (
+        {/* Phone browsers can't show notifications from a page. */}
+        {!isPhone() && "Notification" in window && notifications !== "granted" && (
           <div>
             <Button onClick={() => void Notification.requestPermission().then(setNotifications)}>
               Turn on notifications
             </Button>
           </div>
         )}
-        {notifications === "denied" && (
+        {!isPhone() && notifications === "denied" && (
           <p className="text-[12px] text-muted">This browser is blocking notifications for this site.</p>
         )}
       </Card>

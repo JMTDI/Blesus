@@ -60,7 +60,7 @@ screen like an app.
 ## Limits
 
 - Mail is checked, and scheduled messages are sent, only while a tab is open.
-- Notifications appear only while a tab is open.
+- Notifications appear only while a tab is open, and not at all on phones.
 - Outlook and Hotmail accounts can't sign in (Blesus has no OAuth).
 - Whoever runs the server can read its users' mail and passwords.
 
