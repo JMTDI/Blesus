@@ -614,6 +614,8 @@ function GeneralSection() {
   const setAutoOcr = useUiStore((s) => s.setAutoOcr);
   const downloadAhead = useUiStore((s) => s.downloadAhead);
   const setDownloadAhead = useUiStore((s) => s.setDownloadAhead);
+  const copyCodes = useUiStore((s) => s.copyCodes);
+  const setCopyCodes = useUiStore((s) => s.setCopyCodes);
   const folderAutoLockMinutes = useUiStore((s) => s.folderAutoLockMinutes);
   const setFolderAutoLockMinutes = useUiStore((s) => s.setFolderAutoLockMinutes);
 
@@ -724,6 +726,20 @@ function GeneralSection() {
         <SegmentedGroup<string>
           value={downloadAhead ? "on" : "off"}
           onChange={(v) => setDownloadAhead(v === "on")}
+          options={[
+            { value: "on", label: "On" },
+            { value: "off", label: "Off" },
+          ]}
+        />
+      </Row>
+
+      <Row
+        label="Copy verification codes"
+        hint="When a sign-in code arrives in an inbox, put it on the clipboard. This replaces whatever you had copied."
+      >
+        <SegmentedGroup<string>
+          value={copyCodes ? "on" : "off"}
+          onChange={(v) => setCopyCodes(v === "on")}
           options={[
             { value: "on", label: "On" },
             { value: "off", label: "Off" },

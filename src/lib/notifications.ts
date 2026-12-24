@@ -56,6 +56,18 @@ export async function sendTestNotification(): Promise<void> {
   });
 }
 
+export async function notifyCodeCopied(code: string, from: string): Promise<void> {
+  const ui = useUiStore.getState();
+  if (!ui.notificationsEnabled || windowIsFocused()) return;
+  if (ui.quietHoursEnabled && isInQuietHours(ui.quietHoursStart, ui.quietHoursEnd)) return;
+  if (!(await ensurePermission())) return;
+  try {
+    sendNotification({ title: `Code ${code} copied`, body: `From ${from}` });
+  } catch (err) {
+    console.warn("sendNotification failed:", err);
+  }
+}
+
 export async function notifyNewMail(
   subject: string,
   from: string,

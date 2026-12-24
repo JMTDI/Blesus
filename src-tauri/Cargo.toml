@@ -60,6 +60,8 @@ socket2 = "0.5"
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
 sha2 = "0.10"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+# 2.4 and later need a newer Tauri than the one locked here.
+tauri-plugin-clipboard-manager = "~2.3"
 
 [profile.release]
 lto = true

@@ -56,6 +56,7 @@ import { notifyNewMail } from "@/lib/notifications";
 import { flog } from "@/lib/logger";
 import { indexNewArrivals } from "@/lib/indexAllMail";
 import { downloadAhead } from "@/lib/downloadAhead";
+import { copyNewVerificationCode } from "@/lib/copyCodes";
 
 export interface FetchFolderOptions {
   /**
@@ -917,6 +918,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
           void applyRulesToFresh(accountId, folderId, folderPath, fresh).catch(
             (err) => console.warn("rules engine failed", err),
           );
+        }
+        if (folderPath.toUpperCase() === "INBOX") {
+          void copyNewVerificationCode(config, folderPath, folderId, summaries);
         }
         // Download bodies ahead, then index attachments from them. Indexing
         // covers ANY summary whose search_index row is missing or unindexed:

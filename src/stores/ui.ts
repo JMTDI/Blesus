@@ -9,6 +9,7 @@ const KEY_DENSITY = "density";
 const KEY_ACCENT = "accent_color";
 const KEY_DOWNLOAD_AHEAD = "download_mail_ahead";
 const KEY_SHORTCUTS = "keyboard_shortcuts";
+const KEY_COPY_CODES = "copy_verification_codes";
 const KEY_SIDEBAR = "sidebar_collapsed";
 const KEY_LIST_WIDTH = "message_list_width";
 const KEY_SYNC_INTERVAL = "sync_interval_ms";
@@ -49,6 +50,8 @@ interface UiState {
   accent: AccentColor;
   downloadAhead: boolean;
   setDownloadAhead: (on: boolean) => void;
+  copyCodes: boolean;
+  setCopyCodes: (on: boolean) => void;
   shortcuts: ShortcutOverrides;
   setShortcuts: (shortcuts: ShortcutOverrides) => void;
   paletteOpen: boolean;
@@ -170,6 +173,11 @@ export const useUiStore = create<UiState>((set) => ({
   setDownloadAhead: (on) => {
     persist(KEY_DOWNLOAD_AHEAD, on ? "1" : "0");
     set({ downloadAhead: on });
+  },
+  copyCodes: false,
+  setCopyCodes: (on) => {
+    persist(KEY_COPY_CODES, on ? "1" : "0");
+    set({ copyCodes: on });
   },
   shortcuts: {},
   setShortcuts: (shortcuts) => {
@@ -456,6 +464,7 @@ export async function initializeUi(): Promise<void> {
       KEY_ACCENT,
       KEY_DOWNLOAD_AHEAD,
       KEY_SHORTCUTS,
+      KEY_COPY_CODES,
       KEY_SIDEBAR,
       KEY_LIST_WIDTH,
       KEY_SYNC_INTERVAL,
@@ -547,6 +556,7 @@ export async function initializeUi(): Promise<void> {
     accent,
     downloadAhead: stored[KEY_DOWNLOAD_AHEAD] !== "0",
     shortcuts: parseShortcuts(stored[KEY_SHORTCUTS] ?? null),
+    copyCodes: stored[KEY_COPY_CODES] === "1",
     readingPane,
     density,
     sidebarCollapsed,
