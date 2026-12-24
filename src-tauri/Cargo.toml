@@ -55,6 +55,9 @@ aes-gcm = "0.10"
 argon2 = "0.5"
 utf7-imap = "0.3"
 socket2 = "0.5"
+# Same versions tauri-plugin-sql uses; needed to repair old migration records.
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
+sha2 = "0.10"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 
 [profile.release]

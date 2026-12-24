@@ -19,6 +19,7 @@ pub use error::{Error, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use sha2::Digest;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -148,6 +149,15 @@ pub fn run() {
         "sqlite:{}",
         db_path.to_string_lossy().replace('\\', "/")
     );
+
+    // Must run before the SQL plugin validates migration checksums.
+    let initial_checksum = sha2::Sha384::digest(db::migrations::all()[0].sql.as_bytes());
+    if let Err(err) = tauri::async_runtime::block_on(db::repair::repair_original_initial(
+        &db_url,
+        &initial_checksum,
+    )) {
+        eprintln!("database repair failed: {err}");
+    }
 
     let logs_dir = data_dir.join("logs");
     let _ = std::fs::create_dir_all(&logs_dir);
