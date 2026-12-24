@@ -320,13 +320,19 @@ export default function App() {
 
   // ── Update check ────────────────────────────────────────────────────────
   useEffect(() => {
-    // Settings load asynchronously; this also keeps startup quiet.
-    const id = window.setTimeout(() => {
+    const check = () => {
       if (import.meta.env.PROD && useUiStore.getState().checkUpdates) {
         void checkForUpdate({ manual: false });
       }
-    }, 5_000);
-    return () => window.clearTimeout(id);
+    };
+    // Settings load asynchronously; this also keeps startup quiet.
+    const first = window.setTimeout(check, 5_000);
+    // The app can sit in the tray for days.
+    const later = window.setInterval(check, 6 * 60 * 60_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(later);
+    };
   }, []);
 
   // ── Offline queue ───────────────────────────────────────────────────────

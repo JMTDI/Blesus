@@ -54,7 +54,7 @@
   --bg-raised:   var(--color-surface-0);
   --bg-sunken:   var(--color-surface-100);
   --bg-hover:    var(--color-surface-100);
-  --bg-selected: var(--color-accent-300);
+  --bg-selected: var(--color-accent-100);
   --bg-sidebar:  #f6f7fa;
 
   --fg-primary:   var(--color-surface-900);

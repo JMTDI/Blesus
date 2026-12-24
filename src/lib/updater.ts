@@ -5,6 +5,9 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useToastsStore, toast } from "@/stores/toasts";
 
+/** The version already on offer, so later checks don't repeat it. */
+let offered: string | null = null;
+
 export async function checkForUpdate({ manual }: { manual: boolean }): Promise<void> {
   try {
     const update = await check();
@@ -12,6 +15,8 @@ export async function checkForUpdate({ manual }: { manual: boolean }): Promise<v
       if (manual) toast.success("Blesus is up to date");
       return;
     }
+    if (!manual && update.version === offered) return;
+    offered = update.version;
     useToastsStore.getState().push({
       kind: "info",
       message: `Blesus ${update.version} is available`,

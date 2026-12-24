@@ -1876,8 +1876,7 @@ function Toolbar({
         value={currentFont}
         onChange={(e) => handleFont(e.target.value)}
         onMouseDown={(e) => e.stopPropagation()}
-        className="h-7 rounded-md px-1.5 text-[12px] bg-transparent border border-soft text-secondary hover:border-strong focus:outline-none cursor-pointer mr-1"
-        style={{ minWidth: 100 }}
+        className="h-7 w-[108px] rounded-md px-1.5 text-[12px] bg-transparent border border-soft text-secondary hover:border-strong focus:outline-none cursor-pointer mr-1"
         title="Font family"
       >
         {FONTS.map((f) => (
@@ -2578,7 +2577,7 @@ function ToolButton({
       title={title}
       aria-label={title}
       className={cn(
-        "flex h-7 w-7 items-center justify-center rounded-md transition-colors",
+        "flex h-7 w-6 items-center justify-center rounded-md transition-colors",
         active
           ? "text-white"
           : "text-muted hover:bg-hover hover:text-primary",
@@ -2591,7 +2590,7 @@ function ToolButton({
 }
 
 function Divider() {
-  return <div className="h-4 w-px mx-1 bg-[color:var(--border-strong)]" />;
+  return <div className="h-4 w-px mx-0.5 bg-[color:var(--border-strong)]" />;
 }
 
 /** Ensures a pre-filled address string ends with ", " so all tokens render as chips. */

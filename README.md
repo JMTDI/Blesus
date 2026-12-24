@@ -94,6 +94,7 @@ no cloud, no tracking.**
 - Per-account color (20 choices), display name, signature
 - **Encrypted account backup / restore** — AES-GCM + Argon2 key derivation; import re-enters secrets into the OS keyring
 - **OS keychain** for all secrets (Windows Credential Manager / macOS Keychain / libsecret on Linux) — never stored as plaintext
+- **Saved passwords stay out of the window** — the interface only holds a reference; the password is added by the native side at login and only sent to the server it was saved for. Exporting passwords into a backup asks in a system dialog first
 
 ### Keyboard Shortcuts
 
@@ -139,7 +140,7 @@ These are the defaults; change any of them in Settings → Keyboard.
 - **Single-instance** enforcement
 - **Launch at login** (Windows / macOS / Linux)
 - **Close to tray** — optionally, the X button hides instead of quitting
-- **Auto-update** — checks GitHub Releases at startup (can be turned off) and installs only when you say so; downloads are signature-checked
+- **Auto-update** — checks GitHub Releases at startup and every few hours (can be turned off) and installs only when you say so; downloads are signature-checked
 - **Data folder** — `blesus-files/` next to the executable on Windows, `~/.local/share/blesus/` on Linux and macOS
 - Rotating log files (`logs/` in the data folder, max 2 MB × 5 files); open the logs folder from Settings
 

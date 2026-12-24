@@ -1637,7 +1637,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
       "Text snippets — reusable replies, edited in Settings and inserted from the composer toolbar.",
       "Every single-key shortcut can be changed in Settings → Keyboard.",
       "Copy button for sign-in codes — on the email and its notification.",
-      "Update check at startup; nothing is installed without asking.",
+      "Update check at startup and every few hours; nothing is installed without asking.",
     ],
   },
   {

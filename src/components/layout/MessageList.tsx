@@ -528,7 +528,9 @@ export function MessageList() {
             {starredView ? "Starred" : activeFolder?.name ?? "Inbox"}
           </h1>
           <p className="text-[11.5px] text-muted tabular-nums truncate">
-            {loading
+            {listQuery.trim()
+              ? "Searching all mail"
+              : loading
               ? "Loading…"
               : counts.all
                 ? `${counts.all} unread of ${scopedThreads.length}`
