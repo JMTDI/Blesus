@@ -61,6 +61,7 @@ import { ExportAccountsModal } from "@/components/settings/ExportAccountsModal";
 import { ImportAccountsModal } from "@/components/settings/ImportAccountsModal";
 import { SnippetsSettings } from "@/components/settings/SnippetsSettings";
 import { KeyboardSettings } from "@/components/settings/KeyboardSettings";
+import { checkForUpdate } from "@/lib/updater";
 import type { Theme, ReadingPane, Density } from "@/types";
 
 /** The 500 shade of each palette in globals.css. */
@@ -616,6 +617,8 @@ function GeneralSection() {
   const setDownloadAhead = useUiStore((s) => s.setDownloadAhead);
   const copyCodes = useUiStore((s) => s.copyCodes);
   const setCopyCodes = useUiStore((s) => s.setCopyCodes);
+  const checkUpdates = useUiStore((s) => s.checkUpdates);
+  const setCheckUpdates = useUiStore((s) => s.setCheckUpdates);
   const folderAutoLockMinutes = useUiStore((s) => s.folderAutoLockMinutes);
   const setFolderAutoLockMinutes = useUiStore((s) => s.setFolderAutoLockMinutes);
 
@@ -745,6 +748,25 @@ function GeneralSection() {
             { value: "off", label: "Off" },
           ]}
         />
+      </Row>
+
+      <Row
+        label="Updates"
+        hint="Looks for a newer release on GitHub when Blesus starts. Nothing is installed without asking."
+      >
+        <div className="flex items-center gap-3">
+          <SegmentedGroup<string>
+            value={checkUpdates ? "on" : "off"}
+            onChange={(v) => setCheckUpdates(v === "on")}
+            options={[
+              { value: "on", label: "On" },
+              { value: "off", label: "Off" },
+            ]}
+          />
+          <Button size="sm" onClick={() => void checkForUpdate({ manual: true })}>
+            Check now
+          </Button>
+        </div>
       </Row>
 
       <Row

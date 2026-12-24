@@ -17,6 +17,7 @@ import {
 import { getSnoozeUntil, isSnoozeFlag } from "@/lib/snooze";
 import { runScheduledSends } from "@/lib/scheduledSends";
 import { flushPending } from "@/lib/offline";
+import { checkForUpdate } from "@/lib/updater";
 
 export default function App() {
   useKeyboardShortcuts();
@@ -311,6 +312,17 @@ export default function App() {
       cancelled = true;
       window.clearInterval(id);
     };
+  }, []);
+
+  // ── Update check ────────────────────────────────────────────────────────
+  useEffect(() => {
+    // Settings load asynchronously; this also keeps startup quiet.
+    const id = window.setTimeout(() => {
+      if (import.meta.env.PROD && useUiStore.getState().checkUpdates) {
+        void checkForUpdate({ manual: false });
+      }
+    }, 5_000);
+    return () => window.clearTimeout(id);
   }, []);
 
   // ── Offline queue ───────────────────────────────────────────────────────

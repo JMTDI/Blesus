@@ -2,7 +2,9 @@
 //! run script in the webview could read or overwrite any file through them.
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
+use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_fs::FsExt;
@@ -44,7 +46,11 @@ const SEEDED_KEY: &str = "attachment_scope_seeded";
 /// allowing the attachments they already point to.
 pub async fn allow_saved_attachments<R: Runtime>(app: &AppHandle<R>, db_url: &str) -> Result<()> {
     let to_error = |e: sqlx::Error| Error::Config(format!("attachment scope: {e}"));
-    let mut conn = sqlx::SqliteConnection::connect(db_url).await.map_err(to_error)?;
+    let options = SqliteConnectOptions::from_str(db_url).map_err(to_error)?;
+    if !options.get_filename().exists() {
+        return Ok(());
+    }
+    let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(to_error)?;
     let done: Option<i64> = sqlx::query_scalar("SELECT 1 FROM settings WHERE key = ?1")
         .bind(SEEDED_KEY)
         .fetch_optional(&mut conn)
