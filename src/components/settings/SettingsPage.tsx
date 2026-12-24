@@ -26,7 +26,13 @@ import { Button } from "@/components/ui/Button";
 import { Field, Input, Select } from "@/components/ui/Field";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { cn } from "@/lib/cn";
-import { useUiStore, type RemoteImagesPolicy, FOLDER_AUTO_LOCK_OPTIONS_MIN } from "@/stores/ui";
+import {
+  useUiStore,
+  type AccentColor,
+  type RemoteImagesPolicy,
+  ACCENT_OPTIONS,
+  FOLDER_AUTO_LOCK_OPTIONS_MIN,
+} from "@/stores/ui";
 import { useFullSyncStore } from "@/stores/fullSync";
 import { indexAllMail } from "@/lib/indexAllMail";
 import { useAccountsStore } from "@/stores/accounts";
@@ -52,7 +58,17 @@ import { AccountForm } from "@/components/settings/AccountForm";
 import { AddressBook } from "@/components/settings/AddressBook";
 import { ExportAccountsModal } from "@/components/settings/ExportAccountsModal";
 import { ImportAccountsModal } from "@/components/settings/ImportAccountsModal";
-import type { Theme, ReadingPane } from "@/types";
+import type { Theme, ReadingPane, Density } from "@/types";
+
+/** The 500 shade of each palette in globals.css. */
+const ACCENT_SWATCHES: Record<AccentColor, string> = {
+  blue: "#5b8def",
+  violet: "#8b66ee",
+  green: "#21a06f",
+  orange: "#e8701f",
+  pink: "#e04887",
+  graphite: "#6b7280",
+};
 
 type SectionId = "accounts" | "appearance" | "general" | "rules" | "keyboard" | "contacts" | "features";
 type AccountsMode = "list" | "form";
@@ -472,6 +488,10 @@ function AppearanceSection() {
   const setTheme = useUiStore((s) => s.setTheme);
   const readingPane = useUiStore((s) => s.readingPane);
   const setReadingPane = useUiStore((s) => s.setReadingPane);
+  const density = useUiStore((s) => s.density);
+  const setDensity = useUiStore((s) => s.setDensity);
+  const accent = useUiStore((s) => s.accent);
+  const setAccent = useUiStore((s) => s.setAccent);
 
   return (
     <>
@@ -492,6 +512,45 @@ function AppearanceSection() {
             { value: "light", label: "Light" },
             { value: "dark", label: "Dark" },
             { value: "black", label: "Black" },
+          ]}
+        />
+      </Row>
+
+      <Row
+        label="Accent color"
+        hint="Used for highlights, buttons and the category bar."
+      >
+        <div className="flex items-center gap-2" role="radiogroup" aria-label="Accent color">
+          {ACCENT_OPTIONS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              role="radio"
+              aria-checked={accent === option}
+              aria-label={option}
+              title={option[0]!.toUpperCase() + option.slice(1)}
+              onClick={() => setAccent(option)}
+              className="h-6 w-6 rounded-full"
+              style={{
+                background: ACCENT_SWATCHES[option],
+                outline: accent === option ? "2px solid var(--fg-primary)" : "none",
+                outlineOffset: 2,
+              }}
+            />
+          ))}
+        </div>
+      </Row>
+
+      <Row
+        label="Density"
+        hint="How much room each message takes in the list."
+      >
+        <SegmentedGroup<Density>
+          value={density === "compact" ? "compact" : "comfortable"}
+          onChange={setDensity}
+          options={[
+            { value: "comfortable", label: "Comfortable" },
+            { value: "compact", label: "Compact" },
           ]}
         />
       </Row>
@@ -1539,8 +1598,8 @@ function KeyboardSection() {
     {
       title: "App",
       items: [
-        { keys: ["/"], description: "Open search overlay" },
-        { keys: ["Ctrl", "K"], description: "Open search overlay" },
+        { keys: ["/"], description: "Search mail" },
+        { keys: ["Ctrl", "K"], description: "Command palette" },
         { keys: ["Ctrl", "Q"], description: "Quit Blesus (bypasses 'Close to tray')" },
       ],
     },
@@ -1604,7 +1663,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
   {
     title: "Search & Indexing",
     items: [
-      "Global search overlay with Ctrl+K and \"/\" shortcut.",
+      "Search with the \"/\" shortcut; Ctrl+K opens the command palette.",
       "Search-from-the-list mode: a search executed from the toolbar above the message list replaces the list with results and persists until cleared.",
       "Searches every account and every folder by default (not just the active mailbox).",
       "Results sorted newest-to-oldest, with optional BM25 \"Relevant\" group (top 15) above a \"Newest to oldest\" group when ranking is enabled.",
@@ -1802,7 +1861,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
   {
     title: "Stars / Pinning",
     items: [
-      "Star toggle on message rows and inside search results (both Ctrl+K overlay and inline search list).",
+      "Star toggle on message rows (on hover) and inside search results.",
       "Starred messages pin to the top of their folder.",
       "Starred messages survive refresh (pinned state preserved across server resync).",
       "Starred folder aggregates every starred message across all accounts and folders.",
@@ -1953,7 +2012,8 @@ function SegmentedGroup<T extends string>({
               !active && "hover:text-[color:var(--fg-primary)]",
             )}
           >
-            {opt.label}
+            {/* globals.css zeroes button padding, so pad the label. */}
+            <span className="px-3">{opt.label}</span>
           </button>
         );
       })}

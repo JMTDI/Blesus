@@ -26,15 +26,13 @@ export function useKeyboardShortcuts(): void {
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        // The mailbox search lives in the titlebar above the message list.
-        // Ctrl+K just focuses it — no overlay.
-        const el = document.getElementById("blesus-titlebar-search") as HTMLInputElement | null;
-        if (el) {
-          el.focus();
-          el.select();
-        }
+        // The composer is modal: palette commands would act behind it.
+        if (useComposerStore.getState().open) return;
+        const ui = useUiStore.getState();
+        ui.setPaletteOpen(!ui.paletteOpen);
         return;
       }
+      if (useUiStore.getState().paletteOpen) return;
 
       // Below this point: skip if typing in an input / contenteditable.
       if (isEditableTarget(e.target)) return;

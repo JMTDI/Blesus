@@ -82,7 +82,7 @@ html.dark {
   --bg-raised:   var(--color-surface-800);
   --bg-sunken:   var(--color-surface-950);
   --bg-hover:    rgba(255, 255, 255, 0.04);
-  --bg-selected: rgba(91, 141, 239, 0.35);
+  --bg-selected: color-mix(in srgb, var(--color-accent-500) 35%, transparent);
   --bg-sidebar:  #12151c;
 
   --fg-primary:   #f0f2f5;
@@ -98,7 +98,7 @@ html.dark {
 
   --accent: var(--color-accent-400);
   --accent-hover: var(--color-accent-300);
-  --accent-soft: rgba(106, 151, 251, 0.18);
+  --accent-soft: color-mix(in srgb, var(--color-accent-400) 18%, transparent);
 }
 
 html.black {
@@ -111,7 +111,7 @@ html.black {
   --bg-raised:   #15171c;
   --bg-sunken:   #0a0b0e;
   --bg-hover:    rgba(255, 255, 255, 0.06);
-  --bg-selected: rgba(91, 141, 239, 0.38);
+  --bg-selected: color-mix(in srgb, var(--color-accent-500) 38%, transparent);
   --bg-sidebar:  #07080a;
 
   --fg-primary:   #f2f3f5;
@@ -127,7 +127,69 @@ html.black {
 
   --accent: var(--color-accent-400);
   --accent-hover: var(--color-accent-300);
-  --accent-soft: rgba(106, 151, 251, 0.22);
+  --accent-soft: color-mix(in srgb, var(--color-accent-400) 22%, transparent);
+}
+
+/* Accent palettes. Blue is the default declared in @theme above. */
+html[data-accent="violet"] {
+  --color-accent-50:  #f5f1ff;
+  --color-accent-100: #ebe3ff;
+  --color-accent-200: #d6c8ff;
+  --color-accent-300: #bca3ff;
+  --color-accent-400: #a282fb;
+  --color-accent-500: #8b66ee;
+  --color-accent-600: #7350d1;
+  --color-accent-700: #5b3ea8;
+  --color-accent-800: #3c2a74;
+  --color-accent-900: #261b47;
+}
+html[data-accent="green"] {
+  --color-accent-50:  #ecfaf3;
+  --color-accent-100: #d5f2e4;
+  --color-accent-200: #abe4c9;
+  --color-accent-300: #74d1a8;
+  --color-accent-400: #3fba87;
+  --color-accent-500: #21a06f;
+  --color-accent-600: #17835a;
+  --color-accent-700: #136747;
+  --color-accent-800: #0e4531;
+  --color-accent-900: #092b1f;
+}
+html[data-accent="orange"] {
+  --color-accent-50:  #fff4ec;
+  --color-accent-100: #ffe6d5;
+  --color-accent-200: #ffcca9;
+  --color-accent-300: #ffab74;
+  --color-accent-400: #f88c46;
+  --color-accent-500: #e8701f;
+  --color-accent-600: #c35a13;
+  --color-accent-700: #994610;
+  --color-accent-800: #682f0c;
+  --color-accent-900: #401d08;
+}
+html[data-accent="pink"] {
+  --color-accent-50:  #fff0f6;
+  --color-accent-100: #ffdfec;
+  --color-accent-200: #ffc0d9;
+  --color-accent-300: #fb97bf;
+  --color-accent-400: #f26ea3;
+  --color-accent-500: #e04887;
+  --color-accent-600: #c0336e;
+  --color-accent-700: #982857;
+  --color-accent-800: #661c3b;
+  --color-accent-900: #401225;
+}
+html[data-accent="graphite"] {
+  --color-accent-50:  #f4f5f7;
+  --color-accent-100: #e6e8ec;
+  --color-accent-200: #cdd1d8;
+  --color-accent-300: #adb3be;
+  --color-accent-400: #8b93a1;
+  --color-accent-500: #6b7280;
+  --color-accent-600: #555c68;
+  --color-accent-700: #434953;
+  --color-accent-800: #2d3139;
+  --color-accent-900: #1c1f24;
 }
 
 html,

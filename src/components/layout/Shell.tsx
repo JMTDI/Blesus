@@ -7,6 +7,7 @@ import { TitleBar } from "@/components/layout/TitleBar";
 import { ResizeHandle } from "@/components/layout/ResizeHandle";
 import { SettingsPage } from "@/components/settings/SettingsPage";
 import { Composer } from "@/components/composer/Composer";
+import { CommandPalette } from "@/components/CommandPalette";
 import { MoveToFolderPicker } from "@/components/mail/MoveToFolderPicker";
 import { Toaster } from "@/components/ui/Toaster";
 import { useUiStore } from "@/stores/ui";
@@ -234,6 +235,7 @@ export function Shell() {
         )}
       </div>
       <Composer />
+      <CommandPalette />
       <MoveToFolderPicker />
       <PersistentMediaPlayer />
       <Suspense fallback={null}>

@@ -5,6 +5,7 @@ import { getSettings, setSetting } from "@/lib/settings";
 const KEY_THEME = "theme";
 const KEY_READING_PANE = "reading_pane";
 const KEY_DENSITY = "density";
+const KEY_ACCENT = "accent_color";
 const KEY_SIDEBAR = "sidebar_collapsed";
 const KEY_LIST_WIDTH = "message_list_width";
 const KEY_SYNC_INTERVAL = "sync_interval_ms";
@@ -34,11 +35,18 @@ export const FOLDER_AUTO_LOCK_OPTIONS_MIN = [0, 5, 15, 30, 60, 240] as const;
 
 export type ListFilter = "all" | "unread" | "attachments";
 export type ListSort = "newest" | "oldest";
+/** Each one needs a matching `html[data-accent]` palette in globals.css. */
+export const ACCENT_OPTIONS = ["blue", "violet", "green", "orange", "pink", "graphite"] as const;
+export type AccentColor = (typeof ACCENT_OPTIONS)[number];
 
 interface UiState {
   theme: Theme;
   readingPane: ReadingPane;
   density: Density;
+  accent: AccentColor;
+  paletteOpen: boolean;
+  setPaletteOpen: (open: boolean) => void;
+  setAccent: (accent: AccentColor) => void;
   sidebarCollapsed: boolean;
   selectedThreadId: number | null;
   activeCategory: MailCategory | "all" | "unread";
@@ -150,6 +158,14 @@ export const useUiStore = create<UiState>((set) => ({
   theme: "dark",
   readingPane: "right",
   density: "comfortable",
+  accent: "blue",
+  paletteOpen: false,
+  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setAccent: (accent) => {
+    document.documentElement.dataset.accent = accent;
+    persist(KEY_ACCENT, accent);
+    set({ accent });
+  },
   sidebarCollapsed: false,
   selectedThreadId: null,
   activeCategory: "all",
@@ -406,6 +422,7 @@ export async function initializeUi(): Promise<void> {
       KEY_THEME,
       KEY_READING_PANE,
       KEY_DENSITY,
+      KEY_ACCENT,
       KEY_SIDEBAR,
       KEY_LIST_WIDTH,
       KEY_SYNC_INTERVAL,
@@ -433,6 +450,9 @@ export async function initializeUi(): Promise<void> {
   const density =
     parseDensity(stored[KEY_DENSITY] ?? null) ?? useUiStore.getState().density;
   const sidebarCollapsed = stored[KEY_SIDEBAR] === "1";
+  const accent =
+    ACCENT_OPTIONS.find((a) => a === stored[KEY_ACCENT]) ?? useUiStore.getState().accent;
+  document.documentElement.dataset.accent = accent;
   const messageListWidth =
     parseWidth(stored[KEY_LIST_WIDTH] ?? null) ?? useUiStore.getState().messageListWidth;
   const syncIntervalMs =
@@ -491,6 +511,7 @@ export async function initializeUi(): Promise<void> {
 
   useUiStore.setState({
     theme,
+    accent,
     readingPane,
     density,
     sidebarCollapsed,

@@ -35,7 +35,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useFullSyncStore } from "@/stores/fullSync";
 import { useComposerStore } from "@/stores/composer";
 import { toast } from "@/stores/toasts";
-import { addressName, formatDateStack } from "@/lib/time";
+import { addressName, dateGroupLabel, formatDateStack } from "@/lib/time";
 import type { Thread } from "@/types";
 
 export function MessageList() {
@@ -1227,7 +1227,7 @@ type NormalRow =
   | { kind: "oldest-banner" }
   | { kind: "pinned-header" }
   | { kind: "pinned"; thread: Thread }
-  | { kind: "inbox-header" }
+  | { kind: "date-header"; label: string }
   | { kind: "message"; thread: Thread };
 
 interface NormalThreadListProps {
@@ -1290,9 +1290,14 @@ function NormalThreadList(props: NormalThreadListProps) {
       out.push({ kind: "pinned-header" });
       for (const t of pinned) out.push({ kind: "pinned", thread: t });
     }
-    if (visible.length > 0) {
-      if (pinned.length > 0) out.push({ kind: "inbox-header" });
-      for (const t of visible) out.push({ kind: "message", thread: t });
+    let group = "";
+    for (const t of visible) {
+      const label = dateGroupLabel(t.lastMessageAt);
+      if (label !== group) {
+        out.push({ kind: "date-header", label });
+        group = label;
+      }
+      out.push({ kind: "message", thread: t });
     }
     return out;
   }, [error, isDraftsFolder, localDrafts, listSort, hasMore, loadingMore, pinned, visible, autoPageHalted]);
@@ -1305,7 +1310,7 @@ function NormalThreadList(props: NormalThreadListProps) {
       case "oldest-banner": return "oldest-banner";
       case "pinned-header": return "pinned-header";
       case "pinned": return `pinned-${row.thread.id}`;
-      case "inbox-header": return "inbox-header";
+      case "date-header": return `date-${row.label}`;
       case "message": return `m-${row.thread.id}`;
       default: return `i-${index}`;
     }
@@ -1341,8 +1346,8 @@ function NormalThreadList(props: NormalThreadListProps) {
         );
       case "pinned-header":
         return <ListSectionHeader>Pinned</ListSectionHeader>;
-      case "inbox-header":
-        return <ListSectionHeader>Inbox</ListSectionHeader>;
+      case "date-header":
+        return <ListSectionHeader>{row.label}</ListSectionHeader>;
       case "pinned":
       case "message": {
         const thread = row.thread;

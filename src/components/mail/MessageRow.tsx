@@ -5,6 +5,7 @@ import { addressName, formatDateStack } from "@/lib/time";
 import { Avatar } from "@/components/mail/Avatar";
 import { useThreadsStore } from "@/stores/threads";
 import { useMediaPlayerStore } from "@/stores/mediaPlayer";
+import { useUiStore } from "@/stores/ui";
 import { normalizeSubject } from "@/lib/db";
 import type { Thread } from "@/types";
 import { renderWithFlags } from "@/lib/flagEmoji";
@@ -40,17 +41,18 @@ function MessageRowImpl({
   const isPlayingHere = playingThreadId === thread.id;
 
   const unread = thread.hasUnread;
+  const compact = useUiStore((s) => s.density === "compact");
+  // Once anything is selected, every row offers its checkbox.
+  const selecting = useUiStore((s) => s.selectedIds.length > 0);
+  const avatarSize = compact ? 28 : 36;
 
   return (
     <div
       onContextMenu={onContextMenu}
       className={cn(
-        "group relative flex items-center gap-3 w-full h-[72px] border-b border-strong transition-colors",
-        selected
-          ? "bg-selected"
-          : unread
-            ? "bg-accent-soft hover:bg-hover"
-            : "hover:bg-hover",
+        "group relative flex items-center gap-3 w-full pl-4 pr-3 border-b border-strong transition-colors",
+        compact ? "h-[52px]" : "h-[72px]",
+        selected ? "bg-selected" : "hover:bg-hover",
       )}
     >
       {unread && (
@@ -61,21 +63,28 @@ function MessageRowImpl({
         />
       )}
 
-      {/* Left cluster: checkbox + star */}
-      <div className="flex items-center gap-0.5 pl-4 shrink-0">
-        <CheckBox checked={checked} onClick={onToggleCheck} />
-        <IconToggle
-          label={thread.isPinned ? "Unstar" : "Star"}
-          active={thread.isPinned}
-          accent={thread.isPinned}
-          onClick={() => void toggleStar(thread.id)}
+      {/* Avatar; the selection checkbox takes its place on hover */}
+      <div
+        className="relative shrink-0"
+        style={{ width: avatarSize, height: avatarSize }}
+      >
+        <Avatar
+          name={senderName}
+          size={avatarSize}
+          className={cn(
+            "group-hover:invisible",
+            (checked || selecting) && "invisible",
+          )}
+        />
+        <div
+          className={cn(
+            "absolute inset-0 flex items-center justify-center",
+            !checked && !selecting &&
+              "opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100",
+          )}
         >
-          <Star
-            size={15}
-            fill={thread.isPinned ? "currentColor" : "none"}
-            strokeWidth={thread.isPinned ? 1.5 : 2}
-          />
-        </IconToggle>
+          <CheckBox checked={checked} onClick={onToggleCheck} />
+        </div>
       </div>
 
       {/* Main clickable area */}
@@ -84,10 +93,8 @@ function MessageRowImpl({
         onClick={onClick}
         className="flex items-center gap-3 flex-1 min-w-0 h-full text-left"
       >
-        <Avatar name={senderName} size={36} />
-
         <div className="flex-1 min-w-0 flex flex-col justify-center">
-          <div className="flex items-center gap-2 mb-0.5">
+          <div className={cn("flex items-center gap-2", !compact && "mb-0.5")}>
             <span
               className={cn(
                 "truncate text-[13px] flex-1 min-w-0",
@@ -130,37 +137,46 @@ function MessageRowImpl({
             )}
           </div>
         </div>
-
       </button>
 
-      {/* Right column: timestamp on top, action icons below on hover */}
-      <div className="flex flex-col items-end justify-center gap-0.5 shrink-0 pr-3">
+      <div className="flex items-center gap-1.5 shrink-0">
+        {thread.isPinned && (
+          <Star size={13} fill="currentColor" className="text-accent" aria-label="Starred" />
+        )}
         <DateStack timestamp={thread.lastMessageAt} unread={unread} />
-        {(onArchive || onTrash) && (
-          <div className="flex items-center gap-0.5 invisible group-hover:visible">
-            {onArchive && (
-              <button
-                type="button"
-                title="Archive"
-                aria-label="Archive"
-                onClick={(e) => { e.stopPropagation(); onArchive(); }}
-                className="flex h-5 w-5 items-center justify-center rounded text-muted hover:text-primary hover:bg-hover transition-colors"
-              >
-                <Archive size={12} />
-              </button>
-            )}
-            {onTrash && (
-              <button
-                type="button"
-                title="Move to Trash"
-                aria-label="Move to Trash"
-                onClick={(e) => { e.stopPropagation(); onTrash(); }}
-                className="flex h-5 w-5 items-center justify-center rounded text-muted hover:text-primary hover:bg-hover transition-colors"
-              >
-                <Trash2 size={12} />
-              </button>
-            )}
-          </div>
+      </div>
+
+      {/* Actions float over the date while the row is hovered */}
+      <div
+        className={cn(
+          "absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 p-0.5",
+          "rounded-lg bg-raised border border-strong shadow-soft",
+          "opacity-0 pointer-events-none",
+          "group-hover:opacity-100 group-hover:pointer-events-auto",
+          "has-[:focus-visible]:opacity-100 has-[:focus-visible]:pointer-events-auto",
+        )}
+      >
+        <IconToggle
+          label={thread.isPinned ? "Unstar" : "Star"}
+          active={thread.isPinned}
+          accent={thread.isPinned}
+          onClick={() => void toggleStar(thread.id)}
+        >
+          <Star
+            size={16}
+            fill={thread.isPinned ? "currentColor" : "none"}
+            strokeWidth={thread.isPinned ? 1.5 : 2}
+          />
+        </IconToggle>
+        {onArchive && (
+          <IconToggle label="Archive" onClick={onArchive}>
+            <Archive size={16} />
+          </IconToggle>
+        )}
+        {onTrash && (
+          <IconToggle label="Move to Trash" onClick={onTrash}>
+            <Trash2 size={16} />
+          </IconToggle>
         )}
       </div>
     </div>
@@ -256,7 +272,7 @@ function IconToggle({
         onClick();
       }}
       className={cn(
-        "flex h-7 w-7 items-center justify-center rounded-md transition-colors",
+        "flex h-8 w-8 items-center justify-center rounded-md transition-colors",
         accent ? "text-accent" : "text-muted hover:text-primary",
         "hover:bg-hover",
       )}

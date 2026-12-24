@@ -48,7 +48,8 @@ no cloud, no tracking.**
 - Indexes subject, from, to, snippet, and full body text
 - **Full-mailbox indexer** — two-phase (headers first, then bodies), cancellable at any time, shows live progress
 - **Attachment text extraction** for search: PDF text layer + OCR fallback, DOCX (Mammoth), XLSX/XLS, plain text
-- **Search overlay** (`Ctrl+K` / `Cmd+K`) with 150 ms debounce, keyboard navigation, result count
+- **Search** (`/`) with 150 ms debounce and result count
+- **Command palette** (`Ctrl+K` / `Cmd+K`) — jump to folders, run actions, or search
 
 ### Attachment & Media Viewers
 - **Images** — inline preview, crop tool with aspect ratio presets, copy to clipboard, save to disk
@@ -91,7 +92,8 @@ no cloud, no tracking.**
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+K` / `Cmd+K` | Open search |
+| `Ctrl+K` / `Cmd+K` | Command palette |
+| `/` | Search |
 | `j` / `↓` | Next thread |
 | `k` / `↑` | Previous thread |
 | `Shift+j/k` | Extend multi-selection |
@@ -108,7 +110,8 @@ no cloud, no tracking.**
 ### UI & Layout
 - **Three-pane layout** — folder sidebar · thread list · reading pane with resizable panels
 - **Reading pane positions**: right sidebar, bottom drawer, or hidden
-- **Density modes**: compact, normal, relaxed; light / dark / auto themes
+- **Density modes**: comfortable or compact; light / dark / black / system themes; six accent colors
+- **Date headings** in the message list (Today, Yesterday, This week, …)
 - **Category tabs**: All / People / Newsletters / Notifications (rule-based auto-categorization)
 - **List filters**: all, unread only, has attachments; sort newest / oldest first
 - **Starred view** — virtual cross-account inbox of all pinned threads

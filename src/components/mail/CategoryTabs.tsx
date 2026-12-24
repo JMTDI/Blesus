@@ -26,7 +26,7 @@ export function CategoryTabs({ counts }: { counts: Record<string, number> }) {
     <div
       className="flex items-center justify-center gap-2 px-3 py-2"
       style={{
-        background: "linear-gradient(135deg, #6a97fb 0%, #4670d1 100%)",
+        background: "linear-gradient(135deg, var(--color-accent-400) 0%, var(--color-accent-600) 100%)",
       }}
     >
       {TABS.map((tab, idx) => {
@@ -50,7 +50,7 @@ export function CategoryTabs({ counts }: { counts: Record<string, number> }) {
                 ...(isActive
                   ? {
                       background: "#ffffff",
-                      color: "#4670d1",
+                      color: "var(--color-accent-600)",
                       boxShadow:
                         "0 1px 3px rgba(15,17,21,0.15), 0 1px 1px rgba(15,17,21,0.08)",
                     }
@@ -69,7 +69,10 @@ export function CategoryTabs({ counts }: { counts: Record<string, number> }) {
                 <span
                   style={
                     isActive
-                      ? { background: "rgba(70,112,209,0.12)", color: "#4670d1" }
+                      ? {
+                          background: "color-mix(in srgb, var(--color-accent-600) 12%, transparent)",
+                          color: "var(--color-accent-600)",
+                        }
                       : { background: "rgba(255,255,255,0.22)", color: "#ffffff" }
                   }
                   className="ml-1 rounded px-1.5 py-px text-[10.5px] tabular-nums font-semibold"
