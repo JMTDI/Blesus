@@ -484,27 +484,18 @@ dependencies = [
 name = "blesus"
 version = "0.2.9"
 dependencies = [
- "aes-gcm",
- "anyhow",
- "argon2",
- "async-imap",
  "base64 0.22.1",
+ "blesus-core",
  "block2",
- "futures",
  "keyring",
- "lettre",
  "log",
- "mail-parser",
- "native-tls",
  "notify-rust",
  "objc2",
  "objc2-foundation",
  "objc2-user-notifications",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2",
- "socket2 0.5.10",
  "sqlx",
  "tauri",
  "tauri-build",
@@ -523,11 +514,32 @@ dependencies = [
  "tauri-plugin-sql",
  "tauri-plugin-updater",
  "tauri-winrt-notification",
+ "tokio",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "blesus-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "async-imap",
+ "base64 0.22.1",
+ "futures",
+ "lettre",
+ "log",
+ "mail-parser",
+ "native-tls",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "socket2 0.5.10",
+ "sqlx",
  "thiserror 1.0.69",
  "tokio",
  "tokio-native-tls",
  "utf7-imap",
- "windows 0.58.0",
 ]
 
 [[package]]

@@ -1,23 +1,17 @@
-mod backup;
 mod badge;
 mod badge_data;
-mod carddav;
 mod commands;
-mod db;
-mod error;
 mod file_access;
-mod imap;
+mod keystore;
 mod mail_notification;
 mod ocr;
-mod parser;
-mod secrets;
-mod smtp;
 #[cfg(windows)]
 mod webview2_check;
 #[cfg(windows)]
 mod win_notify_setup;
 
-pub use error::{Error, Result};
+use blesus_core::{backup, carddav, db, error, imap, secrets, smtp};
+pub use blesus_core::{Error, Result};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -163,6 +157,7 @@ pub fn run() {
     }
 
     // Read before the window exists, so it can't have been tampered with.
+    secrets::set_backend(keystore::Keychain);
     match tauri::async_runtime::block_on(db::known_hosts::known_hosts(&db_url)) {
         Ok(hosts) => secrets::set_known_hosts(hosts),
         Err(err) => eprintln!("reading account hosts failed: {err}"),
@@ -209,7 +204,7 @@ pub fn run() {
         )
         .plugin(
             tauri_plugin_sql::Builder::new()
-                .add_migrations(&db_url, db::migrations::all())
+                .add_migrations(&db_url, plugin_migrations())
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
@@ -379,6 +374,18 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Blesus");
+}
+
+fn plugin_migrations() -> Vec<tauri_plugin_sql::Migration> {
+    db::migrations::all()
+        .into_iter()
+        .map(|m| tauri_plugin_sql::Migration {
+            version: m.version,
+            description: m.description,
+            sql: m.sql,
+            kind: tauri_plugin_sql::MigrationKind::Up,
+        })
+        .collect()
 }
 
 fn reveal_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {

@@ -392,35 +392,10 @@ pub async fn resend_list_templates(api_key: String) -> Result<Vec<ResendTemplate
     resend::list_templates(&api_key).await
 }
 
-/// RFC 8058 one-click unsubscribe. POSTs `List-Unsubscribe=One-Click` to the
-/// provided https URL with the required Content-Type. Returns Ok on any 2xx;
-/// error with the status + body on non-2xx so the UI can surface it.
+/// RFC 8058 one-click unsubscribe.
 #[tauri::command]
 pub async fn unsubscribe_one_click(url: String) -> Result<()> {
-    // RFC 8058 allows only https, and the endpoint must not redirect.
-    if !url.to_ascii_lowercase().starts_with("https://") {
-        return Err(crate::error::Error::Config(
-            "one-click unsubscribe needs an https link".into(),
-        ));
-    }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let response = client
-        .post(&url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body("List-Unsubscribe=One-Click")
-        .send()
-        .await
-        .map_err(|e| crate::error::Error::Http(e))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        return Err(crate::error::Error::Config(format!(
-            "unsubscribe one-click: {status}: {text}"
-        )));
-    }
-    Ok(())
+    blesus_core::unsubscribe::one_click(&url).await
 }
 
 /// Start an IMAP IDLE session for `(account_id, folder)`. The Rust side
@@ -435,7 +410,11 @@ pub async fn imap_idle_start(
     config: ImapConfig,
     folder: String,
 ) -> Result<()> {
-    manager.inner().clone().start(app, account_id, config, folder).await;
+    use tauri::Emitter;
+    let changed = move |event| {
+        let _ = app.emit("imap-update", &event);
+    };
+    manager.inner().clone().start(changed, account_id, config, folder).await;
     Ok(())
 }
 
@@ -471,85 +450,42 @@ pub fn get_logs_dir(state: tauri::State<'_, crate::LogsDir>) -> String {
     state.0.to_string_lossy().into_owned()
 }
 
+fn attachment_cache_of(state: &crate::LogsDir) -> std::path::PathBuf {
+    state.0.parent().unwrap_or(&state.0).join("attachment-cache")
+}
+
 /// Returns the absolute path to the attachment cache directory.
 #[tauri::command]
 pub fn get_attachment_cache_dir(state: tauri::State<'_, crate::LogsDir>) -> String {
-    let logs_dir = &state.0;
-    let cache_dir = logs_dir
-        .parent()
-        .unwrap_or(logs_dir)
-        .join("attachment-cache");
+    let cache_dir = attachment_cache_of(&state);
     let _ = std::fs::create_dir_all(&cache_dir);
     cache_dir.to_string_lossy().into_owned()
 }
 
 /// Reads a cached attachment file and returns it as base64.
-/// Uses spawn_blocking so the synchronous file I/O does not block the async runtime.
 #[tauri::command]
 pub async fn attachment_cache_read(
     state: tauri::State<'_, crate::LogsDir>,
     file_name: String,
 ) -> Result<String> {
-    use base64::Engine;
-    let logs_dir = &state.0;
-    let cache_dir = logs_dir.parent().unwrap_or(logs_dir).join("attachment-cache");
-    let path = cache_path(&cache_dir, &file_name)?;
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&path))
-        .await
-        .map_err(|e| crate::Error::Imap(format!("spawn_blocking: {e}")))?
-        .map_err(|e| crate::Error::Imap(format!("cache read {file_name}: {e}")))?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    blesus_core::cache::read(&attachment_cache_of(&state), &file_name).await
 }
 
 /// Writes base64 attachment data to a cache file on disk.
-/// Uses spawn_blocking so the synchronous file I/O does not block the async runtime.
 #[tauri::command]
 pub async fn attachment_cache_write(
     state: tauri::State<'_, crate::LogsDir>,
     file_name: String,
     b64: String,
 ) -> Result<()> {
-    use base64::Engine;
-    let logs_dir = &state.0;
-    let cache_dir = logs_dir.parent().unwrap_or(logs_dir).join("attachment-cache");
-    let _ = std::fs::create_dir_all(&cache_dir);
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&b64)
-        .map_err(|e| crate::Error::Imap(format!("base64 decode: {e}")))?;
-    let path = cache_path(&cache_dir, &file_name)?;
-    tokio::task::spawn_blocking(move || std::fs::write(&path, &bytes))
-        .await
-        .map_err(|e| crate::Error::Imap(format!("spawn_blocking: {e}")))?
-        .map_err(|e| crate::Error::Imap(format!("cache write {file_name}: {e}")))?;
-    Ok(())
+    blesus_core::cache::write(&attachment_cache_of(&state), &file_name, &b64).await
 }
 
 /// Deletes a cached attachment file from disk.
-/// Uses spawn_blocking so the synchronous file I/O does not block the async runtime.
 #[tauri::command]
 pub async fn attachment_cache_delete(
     state: tauri::State<'_, crate::LogsDir>,
     file_name: String,
 ) -> Result<()> {
-    let logs_dir = &state.0;
-    let cache_dir = logs_dir.parent().unwrap_or(logs_dir).join("attachment-cache");
-    let path = cache_path(&cache_dir, &file_name)?;
-    tokio::task::spawn_blocking(move || {
-        if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| crate::Error::Imap(format!("cache delete {file_name}: {e}")))?;
-        }
-        Ok::<(), crate::Error>(())
-    })
-    .await
-    .map_err(|e| crate::Error::Imap(format!("spawn_blocking: {e}")))?
-}
-
-/// Rejects file names that could escape the attachment cache directory.
-fn cache_path(cache_dir: &std::path::Path, file_name: &str) -> Result<std::path::PathBuf> {
-    let mut comps = std::path::Path::new(file_name).components();
-    match (comps.next(), comps.next()) {
-        (Some(std::path::Component::Normal(_)), None) => Ok(cache_dir.join(file_name)),
-        _ => Err(crate::Error::Config(format!("invalid cache file name: {file_name}"))),
-    }
+    blesus_core::cache::delete(&attachment_cache_of(&state), &file_name).await
 }

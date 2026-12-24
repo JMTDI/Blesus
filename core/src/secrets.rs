@@ -9,6 +9,27 @@ use crate::error::{Error, Result};
 
 pub const REFERENCE: &str = "\u{1}saved:";
 
+/// Where secrets are kept: the keychain on a desktop, an encrypted file on a
+/// server.
+pub trait Backend: Send + Sync {
+    fn load(&self, key: &str) -> Result<Option<String>>;
+    fn put(&self, key: &str, value: &str) -> Result<()>;
+    fn remove(&self, key: &str) -> Result<()>;
+}
+
+static BACKEND: OnceLock<Box<dyn Backend>> = OnceLock::new();
+
+pub fn set_backend(backend: impl Backend + 'static) {
+    let _ = BACKEND.set(Box::new(backend));
+}
+
+fn backend() -> Result<&'static dyn Backend> {
+    BACKEND
+        .get()
+        .map(Box::as_ref)
+        .ok_or_else(|| Error::Config("no place to keep secrets".into()))
+}
+
 /// The host each account's password belongs to, read at startup before the
 /// window could change the database. Used for passwords saved before hosts
 /// were recorded next to them.
@@ -59,13 +80,13 @@ pub fn check_key(key: &str) -> Result<()> {
     }
 }
 
-struct Store<'a> {
+struct Access<'a> {
     load: &'a dyn Fn(&str) -> Result<Option<String>>,
     save: &'a dyn Fn(&str, &str) -> Result<()>,
     known_hosts: Option<&'a HashMap<String, String>>,
 }
 
-fn reveal_from(store: &Store, value: &str, to: &Use) -> Result<String> {
+fn reveal_from(store: &Access, value: &str, to: &Use) -> Result<String> {
     // Anything else is a password the user has just typed.
     let Some(key) = value.strip_prefix(REFERENCE) else {
         return Ok(value.to_string());
@@ -103,7 +124,7 @@ pub async fn reveal(value: &str, to: Use) -> Result<String> {
     }
     let value = value.to_string();
     tokio::task::spawn_blocking(move || {
-        let store = Store { load: &load, save: &put, known_hosts: KNOWN_HOSTS.get() };
+        let store = Access { load: &load, save: &put, known_hosts: KNOWN_HOSTS.get() };
         reveal_from(&store, &value, &to)
     })
     .await
@@ -144,7 +165,7 @@ mod tests {
 
     fn reveal_in(saved: &RefCell<HashMap<String, String>>, value: &str, to: Use) -> Result<String> {
         let known = HashMap::from([("imap.2".to_string(), "mail.example.com".to_string())]);
-        let store = Store {
+        let store = Access {
             load: &|key| Ok(saved.borrow().get(key).cloned()),
             save: &|key, value| {
                 saved.borrow_mut().insert(key.into(), value.into());
@@ -203,15 +224,6 @@ mod tests {
     }
 }
 
-const SERVICE: &str = "blesus";
-/// Pre-rename service name. We still read from it on `load` and migrate
-/// the value over to the new service the first time it's needed, so users
-/// upgrading from a "cursus"-era build don't lose their stored secrets.
-const LEGACY_SERVICE: &str = "cursus";
-/// Pre-rename service name from the "flow-mail"-era build, one rename
-/// further back. Same migrate-on-read treatment.
-const LEGACY_SERVICE_2: &str = "flow-mail";
-
 /// Saves a secret together with the host it may be sent to.
 pub fn save(key: &str, value: &str, host: Option<&str>) -> Result<()> {
     check_key(key)?;
@@ -227,69 +239,16 @@ pub fn save(key: &str, value: &str, host: Option<&str>) -> Result<()> {
 }
 
 fn put(key: &str, value: &str) -> Result<()> {
-    let entry = keyring::Entry::new(SERVICE, key)
-        .map_err(|e| Error::Config(format!("keyring new: {e}")))?;
-    entry
-        .set_password(value)
-        .map_err(|e| Error::Config(format!("keyring set: {e}")))?;
-    // Best-effort cleanup of any value left in the legacy services so the
-    // password isn't stored multiple times.
-    for legacy_service in [LEGACY_SERVICE, LEGACY_SERVICE_2] {
-        if let Ok(legacy) = keyring::Entry::new(legacy_service, key) {
-            let _ = legacy.delete_credential();
-        }
-    }
-    Ok(())
+    backend()?.put(key, value)
 }
 
 pub fn load(key: &str) -> Result<Option<String>> {
-    let entry = keyring::Entry::new(SERVICE, key)
-        .map_err(|e| Error::Config(format!("keyring new: {e}")))?;
-    match entry.get_password() {
-        Ok(v) => Ok(Some(v)),
-        Err(keyring::Error::NoEntry) => load_legacy_and_migrate(key),
-        Err(e) => Err(Error::Config(format!("keyring get: {e}"))),
-    }
-}
-
-fn load_legacy_and_migrate(key: &str) -> Result<Option<String>> {
-    for legacy_service in [LEGACY_SERVICE, LEGACY_SERVICE_2] {
-        let legacy = keyring::Entry::new(legacy_service, key)
-            .map_err(|e| Error::Config(format!("keyring new (legacy): {e}")))?;
-        let value = match legacy.get_password() {
-            Ok(v) => v,
-            Err(keyring::Error::NoEntry) => continue,
-            Err(e) => return Err(Error::Config(format!("keyring get (legacy): {e}"))),
-        };
-        // Promote into the new service. If either side fails, return the value
-        // anyway — losing the secret would be worse than a dangling legacy entry.
-        if let Ok(new_entry) = keyring::Entry::new(SERVICE, key) {
-            let _ = new_entry.set_password(&value);
-        }
-        let _ = legacy.delete_credential();
-        return Ok(Some(value));
-    }
-    Ok(None)
+    backend()?.load(key)
 }
 
 pub fn delete(key: &str) -> Result<()> {
     check_key(key)?;
-    remove(key)?;
-    remove(&host_key(key))
-}
-
-fn remove(key: &str) -> Result<()> {
-    if let Ok(entry) = keyring::Entry::new(SERVICE, key) {
-        match entry.delete_credential() {
-            Ok(_) | Err(keyring::Error::NoEntry) => {}
-            Err(e) => return Err(Error::Config(format!("keyring delete: {e}"))),
-        }
-    }
-    // Also clean the legacy services so old credentials don't linger.
-    for legacy_service in [LEGACY_SERVICE, LEGACY_SERVICE_2] {
-        if let Ok(legacy) = keyring::Entry::new(legacy_service, key) {
-            let _ = legacy.delete_credential();
-        }
-    }
-    Ok(())
+    let backend = backend()?;
+    backend.remove(key)?;
+    backend.remove(&host_key(key))
 }

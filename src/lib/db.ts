@@ -2410,6 +2410,25 @@ export async function deleteScheduledSend(id: number): Promise<void> {
   await db.execute(`DELETE FROM scheduled_sends WHERE id = $1`, [id]);
 }
 
+/** A claim older than this was abandoned, e.g. by closing the window mid-send. */
+const CLAIM_SECONDS = 10 * 60;
+
+export async function claimScheduledSend(id: number): Promise<boolean> {
+  const db = await getDb();
+  const now = Math.floor(Date.now() / 1000);
+  const result = await db.execute(
+    `UPDATE scheduled_sends SET claimed_at = $1
+      WHERE id = $2 AND (claimed_at IS NULL OR claimed_at < $3)`,
+    [now, id, now - CLAIM_SECONDS],
+  );
+  return result.rowsAffected === 1;
+}
+
+export async function releaseScheduledSend(id: number): Promise<void> {
+  const db = await getDb();
+  await db.execute(`UPDATE scheduled_sends SET claimed_at = NULL WHERE id = $1`, [id]);
+}
+
 export async function getAccountSecrets(id: number): Promise<{
   imapPassword: string;
   smtpPassword: string | null;

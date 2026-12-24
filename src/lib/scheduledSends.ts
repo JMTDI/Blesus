@@ -1,6 +1,8 @@
 import {
+  claimScheduledSend,
   deleteScheduledSend,
   listDueScheduledSends,
+  releaseScheduledSend,
   type DraftMode,
   type StoredScheduledSend,
 } from "@/lib/db";
@@ -11,6 +13,8 @@ import { toast } from "@/stores/toasts";
 /** One shared instance, so remounting the app can't start a second worker. */
 export const runScheduledSends = createScheduledSendRunner<StoredScheduledSend>({
   listDue: () => listDueScheduledSends(Math.floor(Date.now() / 1000)),
+  claim: claimScheduledSend,
+  release: releaseScheduledSend,
   send: async (entry) => {
     let payload: SendPayload;
     try {

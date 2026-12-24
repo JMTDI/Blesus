@@ -3,24 +3,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 use std::borrow::Cow;
 use std::str::FromStr;
 
-use super::migrations;
+use super::migrations::for_sqlx as as_sqlx;
 use super::repair::repair_original_initial;
-
-/// The same conversion tauri-plugin-sql performs, so checksums match.
-fn as_sqlx() -> Vec<SqlxMigration> {
-    migrations::all()
-        .into_iter()
-        .map(|m| {
-            SqlxMigration::new(
-                m.version,
-                m.description.into(),
-                MigrationType::ReversibleUp,
-                m.sql.into(),
-                false,
-            )
-        })
-        .collect()
-}
 
 async fn migrate(pool: &SqlitePool, list: Vec<SqlxMigration>) {
     let mut migrator = Migrator::DEFAULT;

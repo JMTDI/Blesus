@@ -8,8 +8,12 @@ function setup({ failSend = false, failRemove = false } = {}) {
   let release = () => {};
   const gate = new Promise<void>((resolve) => (release = resolve));
   const flags = { failSend, failRemove };
-  const run = createScheduledSendRunner({
+  // Stands for the database both windows share.
+  const claimed = new Set<number>();
+  const createRun = () => createScheduledSendRunner({
     listDue: async () => [...rows],
+    claim: async (id) => !claimed.has(id) && !!claimed.add(id),
+    release: async (id) => void claimed.delete(id),
     send: async ({ id }) => {
       await gate;
       if (flags.failSend) throw new Error("offline");
@@ -22,8 +26,16 @@ function setup({ failSend = false, failRemove = false } = {}) {
     onSent: () => {},
     onError: () => log.push("error"),
   });
-  return { run, rows, log, release, flags };
+  return { run: createRun(), createRun, rows, log, release, flags };
 }
+
+test("two windows don't both send a message", async () => {
+  const { run, createRun, log, release } = setup();
+  const both = Promise.all([run(), createRun()()]);
+  release();
+  await both;
+  assert.deepEqual(log.sort(), ["send 1", "send 2"]);
+});
 
 test("a send still in progress is not started again", async () => {
   const { run, log, release } = setup();

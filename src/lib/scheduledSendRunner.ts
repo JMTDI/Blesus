@@ -7,6 +7,10 @@ export interface DueSend {
 
 export interface ScheduledSendDeps<T extends DueSend> {
   listDue: () => Promise<T[]>;
+  /** False if someone else (another window or device) is already sending it. */
+  claim: (id: number) => Promise<boolean>;
+  /** Lets it be picked up again after a failed send. */
+  release: (id: number) => Promise<void>;
   send: (entry: T) => Promise<void>;
   remove: (id: number) => Promise<void>;
   onSent: () => void;
@@ -31,10 +35,12 @@ export function createScheduledSendRunner<T extends DueSend>(deps: ScheduledSend
 
   async function dispatch(entry: T): Promise<void> {
     if (sent.has(entry.id)) return remove(entry.id);
+    if (!(await deps.claim(entry.id))) return;
     try {
       await deps.send(entry);
     } catch (err) {
       deps.onError(err);
+      await deps.release(entry.id);
       return;
     }
     sent.add(entry.id);

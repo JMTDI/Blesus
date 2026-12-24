@@ -1,8 +1,12 @@
 # Build artifacts
 /dist
 /dist-ssr
+/dist-web
 *.local
 /src-tauri/target
+/core/target
+/core/Cargo.lock
+/server/target
 /src-tauri/gen
 /src-tauri/WixTools
 

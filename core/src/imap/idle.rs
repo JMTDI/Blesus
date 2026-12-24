@@ -2,9 +2,9 @@
 //!
 //! For the user-visible folder we keep a single TCP+TLS connection alive
 //! in IDLE state. The server pushes EXISTS / EXPUNGE notifications as soon
-//! as anything changes, and we re-emit them as a Tauri event the frontend
-//! listens for. The frontend reacts by calling `fetchFolder` (silent), so
-//! new mail appears in seconds rather than at the next poll tick.
+//! as anything changes, and we pass them on to the frontend. It reacts by
+//! calling `fetchFolder` (silent), so new mail appears in seconds rather than
+//! at the next poll tick.
 //!
 //! Cancellation:
 //!  - Each IDLE session is owned by a tokio task addressed by a string key
@@ -25,7 +25,6 @@ use std::time::Duration;
 use async_imap::extensions::idle::IdleResponse;
 use futures::StreamExt;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, Notify};
 
 use super::client::connect;
@@ -54,9 +53,10 @@ impl IdleManager {
 
     /// Start (or restart) an IDLE session for `(account_id, folder)`.
     /// If one is already running for the same key, it is stopped first.
+    /// `changed` is called each time the server says the folder changed.
     pub async fn start(
         self: Arc<Self>,
-        app: AppHandle,
+        changed: impl Fn(IdleEvent) + Send + 'static,
         account_id: i64,
         config: ImapConfig,
         folder: String,
@@ -67,7 +67,6 @@ impl IdleManager {
         let cancel = Arc::new(Notify::new());
         self.handles.lock().await.insert(key.clone(), cancel.clone());
 
-        let app_clone = app.clone();
         let folder_clone = folder.clone();
         let manager = self.clone();
 
@@ -79,13 +78,10 @@ impl IdleManager {
 
                 match outcome {
                     Ok(IdleOutcome::Update) => {
-                        let _ = app_clone.emit(
-                            "imap-update",
-                            &IdleEvent {
-                                account_id,
-                                folder: folder_clone.clone(),
-                            },
-                        );
+                        changed(IdleEvent {
+                            account_id,
+                            folder: folder_clone.clone(),
+                        });
                         // Loop straight back into IDLE to catch the next push.
                     }
                     Ok(IdleOutcome::KeepaliveExpired) => {

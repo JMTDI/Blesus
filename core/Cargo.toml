@@ -1,0 +1,32 @@
+[package]
+name = "blesus-core"
+version = "0.1.0"
+description = "Mail, storage and secret handling shared by the Blesus desktop app and server"
+license = "Apache-2.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+log = "0.4"
+
+tokio = { version = "1", features = ["net", "io-util", "sync", "macros", "rt", "rt-multi-thread", "time"] }
+futures = "0.3"
+
+async-imap = { version = "0.10", default-features = false, features = ["runtime-tokio"] }
+tokio-native-tls = "0.3"
+native-tls = "0.2"
+mail-parser = "0.9"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-native-tls", "builder"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
+
+base64 = "0.22"
+aes-gcm = "0.10"
+argon2 = "0.5"
+utf7-imap = "0.3"
+socket2 = "0.5"
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
+
+[dev-dependencies]
+sha2 = "0.10"

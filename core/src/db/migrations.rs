@@ -1,4 +1,31 @@
-use tauri_plugin_sql::{Migration, MigrationKind};
+/// One schema change. The desktop app and the server both apply these in order.
+pub struct Migration {
+    pub version: i64,
+    pub description: &'static str,
+    pub sql: &'static str,
+    pub kind: MigrationKind,
+}
+
+pub enum MigrationKind {
+    Up,
+}
+
+/// The same conversion tauri-plugin-sql performs, so both apps record the same
+/// checksums and can open each other's databases.
+pub fn for_sqlx() -> Vec<sqlx::migrate::Migration> {
+    all()
+        .into_iter()
+        .map(|m| {
+            sqlx::migrate::Migration::new(
+                m.version,
+                m.description.into(),
+                sqlx::migrate::MigrationType::ReversibleUp,
+                m.sql.into(),
+                false,
+            )
+        })
+        .collect()
+}
 
 pub fn all() -> Vec<Migration> {
     vec![
@@ -192,6 +219,12 @@ pub fn all() -> Vec<Migration> {
             version: 32,
             description: "reusable text snippets",
             sql: include_str!("../../migrations/32_snippets.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 33,
+            description: "claims so only one window sends a scheduled message",
+            sql: include_str!("../../migrations/33_scheduled_send_claims.sql"),
             kind: MigrationKind::Up,
         },
     ]
