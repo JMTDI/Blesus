@@ -54,6 +54,7 @@ no cloud, no tracking.**
 - **Full-mailbox indexer** — two-phase (headers first, then bodies), cancellable at any time, shows live progress
 - **Attachment text extraction** for search: PDF text layer + OCR fallback, DOCX (Mammoth), XLSX/XLS, plain text
 - **Search** (`/`) with 150 ms debounce and result count
+- **Filters** — `from:`, `to:`, `subject:` (quote several words), `has:attachment` (downloaded mail only), `is:unread`, `is:starred`, `before:` and `after:` (`2024`, `2024-03` or `2024-03-15`), e.g. `from:anna has:attachment after:2024 invoice`
 - **Command palette** (`Ctrl+K` / `Cmd+K`) — jump to folders, run actions, or search
 
 ### Attachment & Media Viewers

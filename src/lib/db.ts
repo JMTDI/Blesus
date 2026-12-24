@@ -2,6 +2,7 @@ import Database from "@tauri-apps/plugin-sql";
 import { ipc, type MessageBody } from "@/lib/ipc";
 import type { MailAction, QueuedAction } from "@/lib/offlineQueue";
 import { makePreview } from "@/lib/preview";
+import { filterConditions, hasFilters, parseSearchQuery } from "@/lib/searchQuery";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the canonical subject for threading.
  *  Must stay in sync with the same regex in MessageView.tsx. */
@@ -1367,35 +1368,49 @@ export async function searchMessages(
   limit = 50,
   offset = 0,
 ): Promise<SearchHit[]> {
-  const q = query.trim();
-  if (!q) return [];
-  const escaped = `"${q.replace(/"/g, '""')}"`;
+  const q = parseSearchQuery(query);
+  const useFts = q.text.length >= 3 || (q.text !== "" && !hasFilters(q));
+  if (!useFts && !hasFilters(q)) return [];
   const db = await getDb();
-  try {
-    // Step 1: always fetch BM25 top rows (cheap — LIMIT 15) so we know which
-    // IDs to exclude from the date-sorted section and can keep pagination
-    // offsets consistent across "load more" calls.
-    const bm25Rows = await db.select<(SearchHit & { _id: number })[]>(
-      `SELECT
-         si.id AS _id,
-         si.account_id AS accountId,
+
+  // The WHERE clause and its parameters are rebuilt per statement, so the
+  // placeholders are numbered in order.
+  function clause() {
+    const params: unknown[] = [];
+    const bind = (value: unknown) => `$${params.push(value)}`;
+    const match = useFts ? [`search_fts MATCH ${bind(`"${q.text.replace(/"/g, '""')}"`)}`] : [];
+    const where = [...match, ...filterConditions(useFts ? { ...q, text: "" } : q, bind)];
+    return { bind, params, where: where.join(" AND ") };
+  }
+  const from = `${useFts ? "search_fts JOIN search_index si ON si.id = search_fts.rowid" : "search_index si"}
+       LEFT JOIN folders f ON f.account_id = si.account_id AND f.path = si.folder_path
+       LEFT JOIN messages m ON m.account_id = si.account_id AND m.folder_id = f.id AND m.imap_uid = si.imap_uid`;
+  const columns = `si.account_id AS accountId,
          si.folder_path AS folderPath,
          si.imap_uid AS imapUid,
          COALESCE(si.subject, m.subject) AS subject,
          COALESCE(si.from_address, m.from_address) AS fromAddress,
          COALESCE(si.snippet, m.snippet) AS snippet,
          COALESCE(si.received_at, m.received_at) AS receivedAt,
-         bm25(search_fts) AS rank,
-         COALESCE(m.is_starred, 0) AS isStarred
-       FROM search_fts
-       JOIN search_index si ON si.id = search_fts.rowid
-       LEFT JOIN folders f ON f.account_id = si.account_id AND f.path = si.folder_path
-       LEFT JOIN messages m ON m.account_id = si.account_id AND m.folder_id = f.id AND m.imap_uid = si.imap_uid
-       WHERE search_fts MATCH $1
-       ORDER BY bm25(search_fts) ASC
-       LIMIT $2`,
-      [escaped, BM25_TOP],
-    );
+         COALESCE(m.is_starred, 0) AS isStarred`;
+
+  try {
+    // Step 1: always fetch BM25 top rows (cheap — LIMIT 15) so we know which
+    // IDs to exclude from the date-sorted section and can keep pagination
+    // offsets consistent across "load more" calls. Filters alone have no
+    // relevance to rank by.
+    let bm25Rows: (SearchHit & { _id: number })[] = [];
+    if (useFts) {
+      const top = clause();
+      bm25Rows = await db.select<(SearchHit & { _id: number })[]>(
+        `SELECT si.id AS _id, ${columns}, bm25(search_fts) AS rank
+           FROM ${from}
+          WHERE ${top.where}
+          ORDER BY bm25(search_fts) ASC
+          LIMIT ${top.bind(BM25_TOP)}`,
+        top.params,
+      );
+    }
     const bm25Count = bm25Rows.length;
 
     // Step 2: date-sorted query, excluding the BM25 top IDs.
@@ -1404,29 +1419,17 @@ export async function searchMessages(
     const dateOffset = offset === 0 ? 0 : Math.max(0, offset - bm25Count);
     const dateLimit  = offset === 0 ? limit - bm25Count : limit;
 
+    const rest = clause();
     const notIn = bm25Rows.map((r) => r._id).join(",");
-    const exclusion = notIn ? `AND search_fts.rowid NOT IN (${notIn})` : "";
-
+    const exclusion = notIn ? `AND si.id NOT IN (${notIn})` : "";
     const dateRows = await db.select<SearchHit[]>(
-      `SELECT
-         si.account_id AS accountId,
-         si.folder_path AS folderPath,
-         si.imap_uid AS imapUid,
-         COALESCE(si.subject, m.subject) AS subject,
-         COALESCE(si.from_address, m.from_address) AS fromAddress,
-         COALESCE(si.snippet, m.snippet) AS snippet,
-         COALESCE(si.received_at, m.received_at) AS receivedAt,
-         0.0 AS rank,
-         COALESCE(m.is_starred, 0) AS isStarred
-       FROM search_fts
-       JOIN search_index si ON si.id = search_fts.rowid
-       LEFT JOIN folders f ON f.account_id = si.account_id AND f.path = si.folder_path
-       LEFT JOIN messages m ON m.account_id = si.account_id AND m.folder_id = f.id AND m.imap_uid = si.imap_uid
-       WHERE search_fts MATCH $1
-         ${exclusion}
-       ORDER BY COALESCE(si.received_at, m.received_at) DESC
-       LIMIT $2 OFFSET $3`,
-      [escaped, dateLimit, dateOffset],
+      `SELECT ${columns}, 0.0 AS rank
+         FROM ${from}
+        WHERE ${rest.where}
+          ${exclusion}
+        ORDER BY COALESCE(si.received_at, m.received_at) DESC
+        LIMIT ${rest.bind(dateLimit)} OFFSET ${rest.bind(dateOffset)}`,
+      rest.params,
     );
 
     // On the first page, prepend the BM25 block. On subsequent pages the

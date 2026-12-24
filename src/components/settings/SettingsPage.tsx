@@ -1644,6 +1644,7 @@ const FEATURE_DOC_SECTIONS: Array<{ title: string; items: string[] }> = [
     title: "Search & Indexing",
     items: [
       "Search with the \"/\" shortcut; Ctrl+K opens the command palette.",
+      "Search filters: from:, to:, subject: (use quotes for several words), has:attachment (downloaded mail only), is:unread, is:starred, before: and after: (2024, 2024-03 or 2024-03-15). Example: from:anna has:attachment after:2024 invoice",
       "Search-from-the-list mode: a search executed from the toolbar above the message list replaces the list with results and persists until cleared.",
       "Searches every account and every folder by default (not just the active mailbox).",
       "Results sorted newest-to-oldest, with optional BM25 \"Relevant\" group (top 15) above a \"Newest to oldest\" group when ranking is enabled.",
