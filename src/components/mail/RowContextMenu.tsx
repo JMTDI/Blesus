@@ -12,7 +12,7 @@ import {
 import { cn } from "@/lib/cn";
 import { useThreadsStore } from "@/stores/threads";
 import { useComposerStore } from "@/stores/composer";
-import { useBodiesStore } from "@/stores/bodies";
+import { bodyForThread } from "@/stores/bodies";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import type { Thread } from "@/types";
@@ -98,8 +98,7 @@ export function RowContextMenu({
         icon={<CornerUpLeft size={14} />}
         label="Reply"
         onClick={() => {
-          const folder = useAccountsStore.getState().folders.find((f) => f.id === thread.folderId);
-          const body = useBodiesStore.getState().bodies[`${folder?.path ?? ""}:${thread.id}`];
+          const body = bodyForThread(thread);
           const activeAccountEmail = useAccountsStore.getState().accounts.find((a) => a.id === useAccountsStore.getState().activeAccountId)?.email ?? null;
           run(() => openReply(thread, body?.html ?? null, body?.text ?? null, null, null, activeAccountEmail));
         }}
@@ -108,8 +107,7 @@ export function RowContextMenu({
         icon={<Forward size={14} />}
         label="Forward"
         onClick={() => {
-          const folder = useAccountsStore.getState().folders.find((f) => f.id === thread.folderId);
-          const body = useBodiesStore.getState().bodies[`${folder?.path ?? ""}:${thread.id}`];
+          const body = bodyForThread(thread);
           run(() => openForward(thread, body?.html ?? null, body?.text ?? null, null));
         }}
       />

@@ -1,5 +1,6 @@
 import Database from "@tauri-apps/plugin-sql";
-import { ipc } from "@/lib/ipc";
+import { ipc, type MessageBody } from "@/lib/ipc";
+import { makePreview } from "@/lib/preview";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the canonical subject for threading.
  *  Must stay in sync with the same regex in MessageView.tsx. */
@@ -822,7 +823,7 @@ async function insertSearchRows(db: Database, entries: SearchIndexEntry[]): Prom
        subject = excluded.subject,
        from_address = excluded.from_address,
        to_addresses = excluded.to_addresses,
-       snippet = excluded.snippet,
+       snippet = COALESCE(excluded.snippet, search_index.snippet),
        received_at = excluded.received_at`,
     params,
   );
@@ -1677,7 +1678,7 @@ async function insertMessageRows(db: Database, inputs: UpsertMessageInput[]): Pr
        bcc_addresses = excluded.bcc_addresses,
        subject = excluded.subject,
        subject_normalized = excluded.subject_normalized,
-       snippet = excluded.snippet,
+       snippet = COALESCE(excluded.snippet, messages.snippet),
        received_at = COALESCE(excluded.received_at, messages.received_at),
        flags = excluded.flags,
        -- The incoming is_unread is derived from the freshly-fetched server
@@ -2174,6 +2175,7 @@ export interface StoredMessageBody {
   html: string | null;
   text: string | null;
   attachments: string | null; // JSON
+  unsubscribe: string | null; // JSON
 }
 
 export async function getMessageBody(
@@ -2182,7 +2184,8 @@ export async function getMessageBody(
 ): Promise<StoredMessageBody | null> {
   const db = await getDb();
   const rows = await db.select<StoredMessageBody[]>(
-    `SELECT html_body AS html, text_body AS text, attachments_json AS attachments
+    `SELECT html_body AS html, text_body AS text, attachments_json AS attachments,
+            unsubscribe_json AS unsubscribe
        FROM messages
       WHERE folder_id = $1 AND imap_uid = $2 AND body_fetched_at IS NOT NULL`,
     [folderId, imapUid],
@@ -2190,22 +2193,54 @@ export async function getMessageBody(
   return rows[0] ?? null;
 }
 
+/** Stores a downloaded body and returns the preview line taken from it. */
 export async function setMessageBody(
   folderId: number,
   imapUid: number,
-  html: string | null,
-  text: string | null,
-  attachmentsJson: string | null,
-): Promise<void> {
+  body: Pick<MessageBody, "html" | "text" | "attachments" | "unsubscribe">,
+): Promise<string> {
   const db = await getDb();
+  const attachments = body.attachments?.length ? JSON.stringify(body.attachments) : null;
+  const preview = makePreview(body.text, body.html);
   await db.execute(
     `UPDATE messages SET
        html_body = $1, text_body = $2, attachments_json = $3,
        has_attachments = CASE WHEN $3 IS NOT NULL THEN 1 ELSE has_attachments END,
+       unsubscribe_json = $6,
+       snippet = $7,
        body_fetched_at = unixepoch()
       WHERE folder_id = $4 AND imap_uid = $5`,
-    [html, text, attachmentsJson, folderId, imapUid],
+    [
+      body.html,
+      body.text,
+      attachments,
+      folderId,
+      imapUid,
+      body.unsubscribe ? JSON.stringify(body.unsubscribe) : null,
+      preview,
+    ],
   );
+  return preview;
+}
+
+/**
+ * Among the newest `window` messages of a folder, those never downloaded.
+ * Newest first.
+ */
+export async function listUidsToDownload(folderId: number, window: number): Promise<number[]> {
+  const db = await getDb();
+  const rows = await db.select<{ imap_uid: number }[]>(
+    `SELECT imap_uid FROM (
+       SELECT imap_uid, received_at, body_fetched_at FROM messages
+        WHERE folder_id = $1
+        ORDER BY received_at DESC, imap_uid DESC
+        LIMIT $2
+     )
+     WHERE body_fetched_at IS NULL
+     ORDER BY received_at DESC, imap_uid DESC`,
+    [folderId, window],
+  );
+  return rows.map((r) => r.imap_uid);
 }
 
 // --- Rules ----------------------------------------------------------------

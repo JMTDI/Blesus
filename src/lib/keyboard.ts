@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useAccountsStore } from "@/stores/accounts";
-import { useBodiesStore } from "@/stores/bodies";
+import { bodyForThread } from "@/stores/bodies";
 import { useComposerStore } from "@/stores/composer";
 import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
@@ -73,7 +73,6 @@ export function useKeyboardShortcuts(): void {
         (a) => a.id === accounts.activeAccountId,
       );
 
-      const bodyFor = (id: number) => useBodiesStore.getState().bodies[id];
       const hasSelection = ui.selectedIds.length > 0;
 
       const key = e.key;
@@ -222,7 +221,7 @@ export function useKeyboardShortcuts(): void {
         case "r": {
           if (!selected) return;
           e.preventDefault();
-          const body = bodyFor(selected.id);
+          const body = bodyForThread(selected);
           useComposerStore
             .getState()
             .openReply(
@@ -238,7 +237,7 @@ export function useKeyboardShortcuts(): void {
         case "a": {
           if (!selected || !activeAccount) return;
           e.preventDefault();
-          const body = bodyFor(selected.id);
+          const body = bodyForThread(selected);
           useComposerStore
             .getState()
             .openReplyAll(
@@ -253,7 +252,7 @@ export function useKeyboardShortcuts(): void {
         case "f": {
           if (!selected) return;
           e.preventDefault();
-          const body = bodyFor(selected.id);
+          const body = bodyForThread(selected);
           useComposerStore
             .getState()
             .openForward(

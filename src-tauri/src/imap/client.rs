@@ -558,6 +558,56 @@ pub async fn fetch_message_bodies_batch(
         )))?
 }
 
+/// Bodies for messages the reader hasn't opened yet. Messages over `max_bytes`
+/// are left for when they're opened, so background work stays light.
+pub async fn fetch_bodies_ahead(
+    config: &ImapConfig,
+    folder: &str,
+    uids: &[u32],
+    max_bytes: u32,
+) -> Result<Vec<MessageBody>> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let small = timeout(STATUS_TIMEOUT, uids_under(config, folder, uids, max_bytes))
+        .await
+        .map_err(|_| Error::Imap("size check timed out".into()))??;
+    fetch_message_bodies_batch(config, folder, &small).await
+}
+
+async fn uids_under(
+    config: &ImapConfig,
+    folder: &str,
+    uids: &[u32],
+    max_bytes: u32,
+) -> Result<Vec<u32>> {
+    let mut session = pool::mailbox(config, "fetch_sizes").await?;
+    session
+        .select(folder)
+        .await
+        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
+    let mut stream = session
+        .uid_fetch(uid_set(uids), "(UID RFC822.SIZE)")
+        .await
+        .map_err(|e| Error::Imap(format!("uid_fetch sizes: {e}")))?;
+    let mut small = Vec::new();
+    while let Some(item) = stream.next().await {
+        let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
+        if let (Some(uid), Some(size)) = (fetch.uid, fetch.size) {
+            if size <= max_bytes {
+                small.push(uid);
+            }
+        }
+    }
+    drop(stream);
+    session.release().await;
+    Ok(small)
+}
+
+fn uid_set(uids: &[u32]) -> String {
+    uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",")
+}
+
 async fn fetch_message_bodies_batch_inner(
     config: &ImapConfig,
     folder: &str,

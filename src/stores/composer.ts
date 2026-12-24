@@ -4,7 +4,7 @@ import type { OutgoingAttachment } from "@/lib/ipc";
 import type { StoredDraft } from "@/lib/db";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
-import { useBodiesStore } from "@/stores/bodies";
+import { bodyKey, useBodiesStore } from "@/stores/bodies";
 import { useUiStore } from "@/stores/ui";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
@@ -309,8 +309,8 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
       return;
     }
 
-    const bodyKey = `${track.folderPath}:${track.uid}`;
-    const body = useBodiesStore.getState().bodies[bodyKey] ?? null;
+    const key = bodyKey(track.accountId, track.folderPath, track.uid);
+    const body = useBodiesStore.getState().bodies[key] ?? null;
     const accounts = useAccountsStore.getState().accounts;
     const myEmail = accounts.find((a) => a.id === thread.accountId)?.email ?? null;
     const selfEmails = buildSelfEmailSet(myEmail);

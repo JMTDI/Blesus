@@ -176,5 +176,11 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../../migrations/29_attachment_text_cache.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 30,
+            description: "store unsubscribe links with downloaded bodies",
+            sql: include_str!("../../migrations/30_message_unsubscribe.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }

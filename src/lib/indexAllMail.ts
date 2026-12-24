@@ -14,7 +14,8 @@
  * user can abort at any time without leaving the DB in an inconsistent state.
  */
 
-import { ipc, type ImapConfig } from "@/lib/ipc";
+import { ipc, type ImapConfig, type MessageBody } from "@/lib/ipc";
+import { htmlToText } from "@/lib/preview";
 import type { Attachment } from "@/lib/ipc";
 import {
   getAccount,
@@ -63,23 +64,6 @@ function isBulk(flags: string[]) {
       (kw) => f.toLowerCase() === kw.toLowerCase(),
     ),
   );
-}
-
-/** Strip HTML tags, remove style/script blocks, and decode common entities. */
-function htmlToText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(parseInt(n, 10)))
-    .replace(/&[a-z]{2,8};/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function buildImapConfig(account: Awaited<ReturnType<typeof getAccount>>, password: string): ImapConfig {
@@ -351,13 +335,7 @@ export async function indexAllMail(options?: { forceReOcr?: boolean }): Promise<
           bodies.map(async (body) => {
             try {
               const attachments = body.attachments ?? [];
-              await setMessageBody(
-                folderGroup.folderId,
-                body.uid,
-                body.html,
-                body.text,
-                attachments.length > 0 ? JSON.stringify(attachments) : null,
-              ).catch(() => {});
+              await setMessageBody(folderGroup.folderId, body.uid, body).catch(() => {});
 
               const textForIndex =
                 body.text && body.text.length > 0
@@ -730,15 +708,21 @@ export async function indexNewArrivals(
         const existing = await getSearchIndexBody(accountId, folderPath, uid).catch(() => null);
         if (existing?.attachments_indexed_at != null) continue;
 
-        const body = await ipc.imapFetchMessageBody(cfg, folderPath, uid);
+        // Usually already downloaded ahead; only fetch what isn't stored.
+        const stored = await getMessageBody(folderId, uid).catch(() => null);
+        let body: Pick<MessageBody, "html" | "text" | "attachments" | "unsubscribe">;
+        if (stored) {
+          body = {
+            html: stored.html,
+            text: stored.text,
+            attachments: stored.attachments ? (JSON.parse(stored.attachments) as Attachment[]) : [],
+            unsubscribe: null,
+          };
+        } else {
+          body = await ipc.imapFetchMessageBody(cfg, folderPath, uid);
+          await setMessageBody(folderId, uid, body).catch(() => {});
+        }
         const attachments = body.attachments ?? [];
-        await setMessageBody(
-          folderId,
-          uid,
-          body.html,
-          body.text,
-          attachments.length > 0 ? JSON.stringify(attachments) : null,
-        ).catch(() => {});
 
         const textForIndex =
           body.text && body.text.length > 0

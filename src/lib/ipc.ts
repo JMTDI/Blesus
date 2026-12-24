@@ -147,6 +147,8 @@ export const ipc = {
     invoke<MessageBody>("imap_fetch_message_body", { config, folder, uid }),
   imapFetchMessageBodiesBatch: (config: ImapConfig, folder: string, uids: number[]) =>
     invoke<MessageBody[]>("imap_fetch_message_bodies_batch", { config, folder, uids }),
+  imapFetchBodiesAhead: (config: ImapConfig, folder: string, uids: number[], maxBytes: number) =>
+    invoke<MessageBody[]>("imap_fetch_bodies_ahead", { config, folder, uids, maxBytes }),
   imapExpungeUid: (config: ImapConfig, folder: string, uid: number) =>
     invoke<void>("imap_expunge_uid", { config, folder, uid }),
   imapExpungeUids: (config: ImapConfig, folder: string, uids: number[]) =>

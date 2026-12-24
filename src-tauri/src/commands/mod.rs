@@ -145,6 +145,16 @@ pub async fn imap_fetch_message_body(
 }
 
 #[tauri::command]
+pub async fn imap_fetch_bodies_ahead(
+    config: ImapConfig,
+    folder: String,
+    uids: Vec<u32>,
+    max_bytes: u32,
+) -> Result<Vec<MessageBody>> {
+    imap::client::fetch_bodies_ahead(&config, &folder, &uids, max_bytes).await
+}
+
+#[tauri::command]
 pub async fn imap_fetch_message_bodies_batch(
     config: ImapConfig,
     folder: String,

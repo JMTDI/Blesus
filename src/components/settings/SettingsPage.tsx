@@ -599,6 +599,8 @@ function GeneralSection() {
   const setConfirmBeforeSend = useUiStore((s) => s.setConfirmBeforeSend);
   const autoOcr = useUiStore((s) => s.autoOcr);
   const setAutoOcr = useUiStore((s) => s.setAutoOcr);
+  const downloadAhead = useUiStore((s) => s.downloadAhead);
+  const setDownloadAhead = useUiStore((s) => s.setDownloadAhead);
   const folderAutoLockMinutes = useUiStore((s) => s.folderAutoLockMinutes);
   const setFolderAutoLockMinutes = useUiStore((s) => s.setFolderAutoLockMinutes);
 
@@ -695,6 +697,20 @@ function GeneralSection() {
         <SegmentedGroup<string>
           value={taskbarBadgeEnabled ? "on" : "off"}
           onChange={(v) => setTaskbarBadgeEnabled(v === "on")}
+          options={[
+            { value: "on", label: "On" },
+            { value: "off", label: "Off" },
+          ]}
+        />
+      </Row>
+
+      <Row
+        label="Download mail ahead"
+        hint="Fetch recent messages in the background so they open at once, work offline and show a preview line. Messages over 2 MB wait until opened."
+      >
+        <SegmentedGroup<string>
+          value={downloadAhead ? "on" : "off"}
+          onChange={(v) => setDownloadAhead(v === "on")}
           options={[
             { value: "on", label: "On" },
             { value: "off", label: "Off" },

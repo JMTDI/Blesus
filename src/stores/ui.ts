@@ -6,6 +6,7 @@ const KEY_THEME = "theme";
 const KEY_READING_PANE = "reading_pane";
 const KEY_DENSITY = "density";
 const KEY_ACCENT = "accent_color";
+const KEY_DOWNLOAD_AHEAD = "download_mail_ahead";
 const KEY_SIDEBAR = "sidebar_collapsed";
 const KEY_LIST_WIDTH = "message_list_width";
 const KEY_SYNC_INTERVAL = "sync_interval_ms";
@@ -44,6 +45,8 @@ interface UiState {
   readingPane: ReadingPane;
   density: Density;
   accent: AccentColor;
+  downloadAhead: boolean;
+  setDownloadAhead: (on: boolean) => void;
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
   setAccent: (accent: AccentColor) => void;
@@ -159,6 +162,11 @@ export const useUiStore = create<UiState>((set) => ({
   readingPane: "right",
   density: "comfortable",
   accent: "blue",
+  downloadAhead: true,
+  setDownloadAhead: (on) => {
+    persist(KEY_DOWNLOAD_AHEAD, on ? "1" : "0");
+    set({ downloadAhead: on });
+  },
   paletteOpen: false,
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   setAccent: (accent) => {
@@ -423,6 +431,7 @@ export async function initializeUi(): Promise<void> {
       KEY_READING_PANE,
       KEY_DENSITY,
       KEY_ACCENT,
+      KEY_DOWNLOAD_AHEAD,
       KEY_SIDEBAR,
       KEY_LIST_WIDTH,
       KEY_SYNC_INTERVAL,
@@ -512,6 +521,7 @@ export async function initializeUi(): Promise<void> {
   useUiStore.setState({
     theme,
     accent,
+    downloadAhead: stored[KEY_DOWNLOAD_AHEAD] !== "0",
     readingPane,
     density,
     sidebarCollapsed,

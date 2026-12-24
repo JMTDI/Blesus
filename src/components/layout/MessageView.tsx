@@ -37,7 +37,7 @@ import { cn } from "@/lib/cn";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
-import { useBodiesStore } from "@/stores/bodies";
+import { bodyKey, useBodiesStore } from "@/stores/bodies";
 import { useComposerStore } from "@/stores/composer";
 import { Avatar } from "@/components/mail/Avatar";
 import { HtmlViewer } from "@/components/mail/HtmlViewer";
@@ -354,7 +354,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
       const { seedBody } = useBodiesStore.getState();
       for (const msg of msgs) {
         if (msg.uid < 0) {
-          seedBody(msg.folderPath, msg.uid, msg.htmlBody ?? null, msg.textBody ?? null);
+          seedBody(effectAccountId, msg.folderPath, msg.uid, msg.htmlBody ?? null, msg.textBody ?? null);
         }
       }
       setConvMessages(msgs);
@@ -1127,14 +1127,15 @@ function MessageBodyContent({
   useEffect(() => {
     // Sent_log entries (uid < 0) have their body pre-seeded — no IMAP fetch needed.
     if (message.uid < 0) return;
-    if (activeAccountId && folderPath) {
-      fetchBody(activeAccountId, folderPath, message.uid);
+    if (folderPath) {
+      fetchBody(thread.accountId, folderPath, message.uid);
     }
-  }, [activeAccountId, folderPath, message.uid, fetchBody]);
+  }, [thread.accountId, folderPath, message.uid, fetchBody]);
 
-  const body = bodies[`${folderPath}:${message.uid}`];
-  const isLoading = loading[`${folderPath}:${message.uid}`];
-  const err = errors[`${folderPath}:${message.uid}`];
+  const key = bodyKey(thread.accountId, folderPath, message.uid);
+  const body = bodies[key];
+  const isLoading = loading[key];
+  const err = errors[key];
 
   const [showFullText, setShowFullText] = useState(false);
   useEffect(() => { setShowFullText(false); }, [message.uid]);
@@ -1276,8 +1277,8 @@ function MessageReplyBar({
   const openComposeWith = useComposerStore((s) => s.openComposeWith);
   const accounts = useAccountsStore((s) => s.accounts);
 
-  const body = bodies[`${message.folderPath}:${message.uid}`];
-  const isLoading = loading[`${message.folderPath}:${message.uid}`];
+  const body = bodies[bodyKey(thread.accountId, message.folderPath, message.uid)];
+  const isLoading = loading[bodyKey(thread.accountId, message.folderPath, message.uid)];
   const canReply = Boolean(_activeAccount && !isLoading);
 
   // Build participants from THIS specific message's from/to/cc so that
@@ -1321,7 +1322,7 @@ function MessageReplyBar({
   const [sendingNew, setSendingNew] = useState(false);
 
   function triggerPrint(includeHeader: boolean) {
-    const body = bodies[`${message.folderPath}:${message.uid}`];
+    const body = bodies[bodyKey(thread.accountId, message.folderPath, message.uid)];
     const subject = message.subject || "(no subject)";
 
     let headerHtml = "";

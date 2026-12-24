@@ -3,7 +3,7 @@ import { Search } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { filterCommands, type Command } from "@/lib/commandFilter";
 import { useAccountsStore } from "@/stores/accounts";
-import { useBodiesStore } from "@/stores/bodies";
+import { bodyForThread } from "@/stores/bodies";
 import { useComposerStore } from "@/stores/composer";
 import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
@@ -41,7 +41,7 @@ function buildCommands(): Command[] {
       ? undefined
       : threads.threads.find((t) => t.id === ui.selectedThreadId);
   if (selected) {
-    const body = useBodiesStore.getState().bodies[selected.id];
+    const body = bodyForThread(selected);
     const html = body?.html ?? null;
     const text = body?.text ?? null;
     const leave = (action: (id: number) => unknown) => () => {

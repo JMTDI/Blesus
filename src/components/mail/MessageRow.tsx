@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 import { Paperclip, Star, Check, Music2, Archive, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { addressName, formatDateStack } from "@/lib/time";
@@ -6,6 +6,8 @@ import { Avatar } from "@/components/mail/Avatar";
 import { useThreadsStore } from "@/stores/threads";
 import { useMediaPlayerStore } from "@/stores/mediaPlayer";
 import { useUiStore } from "@/stores/ui";
+import { useAccountsStore } from "@/stores/accounts";
+import { useBodiesStore } from "@/stores/bodies";
 import { normalizeSubject } from "@/lib/db";
 import type { Thread } from "@/types";
 import { renderWithFlags } from "@/lib/flagEmoji";
@@ -46,12 +48,27 @@ function MessageRowImpl({
   const selecting = useUiStore((s) => s.selectedIds.length > 0);
   const avatarSize = compact ? 28 : 36;
 
+  // Load the message while the pointer rests on it, so the click feels instant.
+  const hoverTimer = useRef<number | undefined>(undefined);
+  const prefetch = () => {
+    const folder = useAccountsStore.getState().folders.find((f) => f.id === thread.folderId);
+    if (!folder) return;
+    hoverTimer.current = window.setTimeout(
+      () => void useBodiesStore.getState().fetchBody(thread.accountId, folder.path, thread.id),
+      150,
+    );
+  };
+  const cancelPrefetch = () => window.clearTimeout(hoverTimer.current);
+  useEffect(() => cancelPrefetch, []);
+
   return (
     <div
       onContextMenu={onContextMenu}
+      onMouseEnter={prefetch}
+      onMouseLeave={cancelPrefetch}
       className={cn(
         "group relative flex items-center gap-3 w-full pl-4 pr-3 border-b border-strong transition-colors",
-        compact ? "h-[52px]" : "h-[72px]",
+        compact ? "h-[52px]" : "h-[76px]",
         selected ? "bg-selected" : "hover:bg-hover",
       )}
     >
@@ -94,7 +111,7 @@ function MessageRowImpl({
         className="flex items-center gap-3 flex-1 min-w-0 h-full text-left"
       >
         <div className="flex-1 min-w-0 flex flex-col justify-center">
-          <div className={cn("flex items-center gap-2", !compact && "mb-0.5")}>
+          <div className="flex items-center gap-2">
             <span
               className={cn(
                 "truncate text-[13px] flex-1 min-w-0",
@@ -121,7 +138,7 @@ function MessageRowImpl({
               )}
             >
               <span className={unread ? "font-medium" : ""}>{renderWithFlags(thread.subject)}</span>
-              {thread.snippet && (
+              {compact && thread.snippet && (
                 <span className="text-muted font-normal"> — {thread.snippet}</span>
               )}
             </span>
@@ -136,6 +153,10 @@ function MessageRowImpl({
               />
             )}
           </div>
+
+          {!compact && thread.snippet && (
+            <div className="truncate text-[12px] text-muted">{thread.snippet}</div>
+          )}
         </div>
       </button>
 

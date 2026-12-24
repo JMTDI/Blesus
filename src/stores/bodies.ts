@@ -8,6 +8,7 @@ import {
   setMessageBody,
   upsertSearchBody,
 } from "@/lib/db";
+import { htmlToText } from "@/lib/preview";
 import { useAccountsStore } from "@/stores/accounts";
 
 export interface BodyState {
@@ -25,8 +26,29 @@ interface BodiesStore {
   errors: Record<string, string | null>;
   fetchBody: (accountId: number, folderPath: string, uid: number) => Promise<void>;
   /** Inject a body directly (used for locally-stored sent_log entries). */
-  seedBody: (folderPath: string, uid: number, html: string | null, text: string | null) => void;
+  seedBody: (
+    accountId: number,
+    folderPath: string,
+    uid: number,
+    html: string | null,
+    text: string | null,
+  ) => void;
   clear: () => void;
+}
+
+/** IMAP UIDs are only unique within one account's folder. */
+export function bodyKey(accountId: number, folderPath: string, uid: number): string {
+  return `${accountId}:${folderPath}:${uid}`;
+}
+
+/** The loaded body of a list row's newest message, if it has been fetched. */
+export function bodyForThread(thread: {
+  id: number;
+  accountId: number;
+  folderId: number;
+}): BodyState | undefined {
+  const folder = useAccountsStore.getState().folders.find((f) => f.id === thread.folderId);
+  return useBodiesStore.getState().bodies[bodyKey(thread.accountId, folder?.path ?? "", thread.id)];
 }
 
 function folderIdFor(accountId: number, folderPath: string): number | null {
@@ -41,15 +63,12 @@ export const useBodiesStore = create<BodiesStore>((set, get) => ({
   loading: {},
   errors: {},
   fetchBody: async (accountId, folderPath, uid) => {
-    // IMAP UIDs are per-folder — use a compound key so two messages that
-    // happen to share the same uid (e.g. uid=5 in INBOX and uid=5 in Sent)
-    // never collide in the cache.
-    const key = `${folderPath}:${uid}`;
+    const key = bodyKey(accountId, folderPath, uid);
     const cached = get().bodies[key];
-    // Skip fetch if we already have a good body for this exact folder+uid.
-    // If the cached result was marked unavailable (stale index fallback),
-    // retry in case the message is now accessible after a re-index.
-    if (cached && !cached.unavailable) return;
+    // Skip fetch if we already have a good body, or one is on its way (hover
+    // prefetch). A stale index fallback is retried in case the message is now
+    // accessible after a re-index.
+    if ((cached && !cached.unavailable) || get().loading[key]) return;
 
     // Phase 1: hit the DB. If we already have the body persisted, skip the
     // round-trip entirely. Cold-start instant for any message previously
@@ -79,7 +98,9 @@ export const useBodiesStore = create<BodiesStore>((set, get) => ({
                   html: cached.html,
                   text: cached.text,
                   attachments,
-                  unsubscribe: null,
+                  unsubscribe: cached.unsubscribe
+                    ? (JSON.parse(cached.unsubscribe) as UnsubscribeInfo)
+                    : null,
                 },
               },
             }));
@@ -128,13 +149,9 @@ export const useBodiesStore = create<BodiesStore>((set, get) => ({
       // folder row (synthetic folders carry negative ids — those would
       // violate the FK).
       if (folderId != null) {
-        void setMessageBody(
-          folderId,
-          uid,
-          body.html,
-          body.text,
-          attachments.length > 0 ? JSON.stringify(attachments) : null,
-        ).catch((err) => console.warn("setMessageBody failed", err));
+        void setMessageBody(folderId, uid, body).catch((err) =>
+          console.warn("setMessageBody failed", err),
+        );
       }
 
       // Fill the search index with the body so full-text search now covers
@@ -144,19 +161,7 @@ export const useBodiesStore = create<BodiesStore>((set, get) => ({
         body.text && body.text.length > 0
           ? body.text
           : body.html
-            ? body.html
-              .replace(/<style[\s\S]*?<\/style>/gi, " ")
-              .replace(/<script[\s\S]*?<\/script>/gi, " ")
-              .replace(/<[^>]+>/g, " ")
-              .replace(/&nbsp;/gi, " ")
-              .replace(/&amp;/gi, "&")
-              .replace(/&lt;/gi, "<")
-              .replace(/&gt;/gi, ">")
-              .replace(/&quot;/gi, '"')
-              .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(parseInt(n, 10)))
-              .replace(/&[a-z]{2,8};/gi, " ")
-              .replace(/\s+/g, " ")
-              .trim()
+            ? htmlToText(body.html)
             : "";
       if (textForIndex) {
         void upsertSearchBody(accountId, folderPath, uid, textForIndex).catch(
@@ -189,8 +194,8 @@ export const useBodiesStore = create<BodiesStore>((set, get) => ({
       }));
     }
   },
-  seedBody: (folderPath, uid, html, text) => {
-    const key = `${folderPath}:${uid}`;
+  seedBody: (accountId, folderPath, uid, html, text) => {
+    const key = bodyKey(accountId, folderPath, uid);
     set((s) => ({
       bodies: {
         ...s.bodies,

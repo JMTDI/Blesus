@@ -55,6 +55,7 @@ import { toast } from "@/stores/toasts";
 import { notifyNewMail } from "@/lib/notifications";
 import { flog } from "@/lib/logger";
 import { indexNewArrivals } from "@/lib/indexAllMail";
+import { downloadAhead } from "@/lib/downloadAhead";
 
 export interface FetchFolderOptions {
   /**
@@ -148,6 +149,8 @@ interface ThreadsState {
    *  Never wiped by folder fetches — survives set({ threads }) calls. */
   convCounts: Record<string, number>;
   setConvCounts: (counts: Record<string, number>) => void;
+  /** Fill in preview lines (keyed by UID) as bodies are downloaded. */
+  applyPreviews: (folderId: number, previews: Map<number, string>) => void;
 }
 
 const PAGE_SIZE = 50;
@@ -783,6 +786,14 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   standaloneUids: loadStandaloneUids(),
   convCounts: {},
   setConvCounts: (counts) => set((state) => ({ convCounts: { ...state.convCounts, ...counts } })),
+  applyPreviews: (folderId, previews) =>
+    set((state) => {
+      const apply = (list: Thread[]) =>
+        list.map((t) =>
+          t.folderId === folderId && previews.has(t.id) ? { ...t, snippet: previews.get(t.id)! } : t,
+        );
+      return { threads: apply(state.threads), rawThreads: apply(state.rawThreads) };
+    }),
 
   fetchFolder: async (accountId, folderPath, folderId, options) => {
     const silent = options?.silent === true;
@@ -908,17 +919,22 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
             (err) => console.warn("rules engine failed", err),
           );
         }
-        // Background-index the body+attachments of ANY summary whose
-        // search_index row is missing or unindexed. This catches:
+        // Download bodies ahead, then index attachments from them. Indexing
+        // covers ANY summary whose search_index row is missing or unindexed:
         //   • new arrivals above the high-water mark (normal path)
         //   • messages moved INTO this folder (new UID from IMAP MOVE)
         //   • messages re-appearing after a UID reuse / pruning edge case
         //   • first-fetch READ messages that haven't been indexed yet
-        // We pre-filter to UIDs that have attachments OR aren't yet indexed
-        // so we don't refetch bodies the indexer already processed.
-        if (folderId > 0 && summaries.length > 0) {
+        if (summaries.length > 0) {
           void (async () => {
             try {
+              await saved;
+              await downloadAhead(accountId, folderPath, folderId, (downloaded) =>
+                get().applyPreviews(
+                  folderId,
+                  new Map(downloaded.map((d) => [d.body.uid, d.preview])),
+                ),
+              );
               const allUids = summaries.map((s) => s.uid);
               // indexNewArrivals itself deduplicates per-UID via _indexingInProgress,
               // so passing all UIDs is safe — already-in-flight ones are filtered out
@@ -973,7 +989,14 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       if (!rulesOnly) {
         if (!isStale()) {
           if (!options?.silent || folderId <= 0) {
-            set({ threads, loading: false });
+            // Headers carry no preview text; keep what rows already show.
+            const known = new Map(
+              get().threads.filter((t) => t.folderId === folderId).map((t) => [t.id, t.snippet]),
+            );
+            set({
+              threads: threads.map((t) => ({ ...t, snippet: t.snippet || (known.get(t.id) ?? "") })),
+              loading: false,
+            });
           } else {
             set({ loading: false });
           }
