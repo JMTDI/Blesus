@@ -7,6 +7,7 @@ import { request, type User } from "./api";
 import { Account } from "./pages/Account";
 import { Admin } from "./pages/Admin";
 import { Auth, type Status } from "./pages/Auth";
+import { composeRememberedMailto, rememberMailto } from "./mailto";
 
 function show(element: React.ReactNode) {
   ReactDOM.createRoot(document.getElementById("root")!).render(element);
@@ -23,6 +24,7 @@ function separateStorage(userId: number) {
 async function start() {
   // Links such as #invite=… or #admin start over, so no page carries state.
   window.addEventListener("hashchange", () => location.reload());
+  rememberMailto();
   const me = await request<{ user: User }>("GET", "/me").catch(() => null);
   if (!me) {
     show(<Auth status={await request<Status>("GET", "/status")} />);
@@ -40,6 +42,7 @@ async function start() {
   if (location.hash === "#admin" && me.user.is_admin) return show(<Admin />);
   separateStorage(me.user.id);
   await import("@/main");
+  composeRememberedMailto();
 }
 
 void start().catch((error) => {

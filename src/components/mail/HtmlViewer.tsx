@@ -7,6 +7,7 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { Copy, Download, ExternalLink, ImageOff } from "lucide-react";
 import { useUiStore } from "@/stores/ui";
 import { isPhone } from "@/lib/phone";
+import { parseMailto } from "@/lib/mailto";
 import { useComposerStore } from "@/stores/composer";
 import { flog } from "@/lib/logger";
 import { BLOCK_REMOTE_META, isRemoteReference, stripRemoteStyleUrls } from "@/lib/remoteContent";
@@ -505,17 +506,10 @@ export function HtmlViewer({ html, uid }: Props) {
       const href = anchor.getAttribute("href") ?? "";
       if (!href) return;
       const lower = href.toLowerCase();
-      if (lower.startsWith("mailto:")) {
+      const mailto = parseMailto(href);
+      if (mailto) {
         event.preventDefault();
-        // Parse the mailto: URI — extract address and optional subject/body params
-        const withoutScheme = href.slice("mailto:".length);
-        const [addressPart, queryPart] = withoutScheme.split("?");
-        const to = decodeURIComponent(addressPart ?? "").trim();
-        const params = new URLSearchParams(queryPart ?? "");
-        const subject = params.get("subject") ?? undefined;
-        const body = params.get("body");
-        const bodyHtml = body ? `<p>${body.replace(/</g, "&lt;").replace(/\n/g, "<br>")}</p>` : undefined;
-        openComposeWith({ to, ...(subject ? { subject } : {}), ...(bodyHtml ? { bodyHtml } : {}) });
+        openComposeWith(mailto);
         return;
       }
       if (

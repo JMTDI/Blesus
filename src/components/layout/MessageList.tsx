@@ -11,8 +11,6 @@ import {
   X as XIcon,
   Check,
   CheckCheck,
-  Square,
-  SquareCheck,
   Search as SearchIcon,
   Merge,
   Pencil,
@@ -55,6 +53,7 @@ export function MessageList() {
   const loadingMore = useThreadsStore((s) => s.loadingMore);
   const hasMore = useThreadsStore((s) => s.hasMore);
   const markManyRead = useThreadsStore((s) => s.markManyRead);
+  const markFolderRead = useThreadsStore((s) => s.markFolderRead);
   const archiveThread = useThreadsStore((s) => s.archiveThread);
   const trashThread = useThreadsStore((s) => s.trashThread);
   const permanentDeleteThread = useThreadsStore((s) => s.permanentDeleteThread);
@@ -532,9 +531,21 @@ export function MessageList() {
       .map((t) => t.id);
   }, [scopedThreads, activeCategory]);
 
+  // With nothing narrowing the list, "all" means the whole folder, including
+  // mail that hasn't been loaded.
+  const wholeFolder =
+    !starredView &&
+    !listQuery &&
+    listFilter !== "attachments" &&
+    (activeCategory === "all" || activeCategory === "unread") &&
+    activeFolder != null &&
+    activeFolder.id > 0;
+  const canMarkRead =
+    visibleUnreadIds.length > 0 || (wholeFolder && (activeFolder?.unreadCount ?? 0) > 0);
+
   function markAllVisibleAsRead() {
-    if (visibleUnreadIds.length === 0) return;
-    void markManyRead(visibleUnreadIds);
+    if (wholeFolder && activeFolder) void markFolderRead(activeFolder);
+    else if (visibleUnreadIds.length > 0) void markManyRead(visibleUnreadIds);
   }
 
   return (
@@ -670,19 +681,14 @@ export function MessageList() {
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
           </HeaderButton>
           <HeaderButton
-            onClick={toggleSelectAll}
-            disabled={!canSelect}
-            title={allSelected ? "Select none" : "Select all"}
-          >
-            {allSelected ? <SquareCheck size={14} /> : <Square size={14} />}
-          </HeaderButton>
-          <HeaderButton
             onClick={markAllVisibleAsRead}
-            disabled={visibleUnreadIds.length === 0}
+            disabled={!canMarkRead}
             title={
-              visibleUnreadIds.length === 0
+              !canMarkRead
                 ? "Nothing unread in view"
-                : `Mark ${visibleUnreadIds.length} as read`
+                : wholeFolder
+                  ? "Mark all as read"
+                  : `Mark ${visibleUnreadIds.length} as read`
             }
           >
             <CheckCheck size={14} />

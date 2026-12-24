@@ -2081,6 +2081,11 @@ export async function purgeDeletedMessages(
   return toDelete.length;
 }
 
+export async function markFolderMessagesRead(folderId: number): Promise<void> {
+  const db = await getDb();
+  await db.execute("UPDATE messages SET is_unread = 0 WHERE folder_id = $1", [folderId]);
+}
+
 export async function updateMessageFlags(
   folderId: number,
   imapUid: number,

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { MailCategory, Thread } from "@/types";
+import type { MailCategory, MailFolder, Thread } from "@/types";
 import { ipc, type ImapConfig, type MessageSummary } from "@/lib/ipc";
 import {
   deleteMessage,
@@ -23,6 +23,7 @@ import {
   upsertAttachmentText,
   seedContacts,
   updateMessageFlags,
+  markFolderMessagesRead,
   upsertMessageSummaries,
   upsertSearchIndexEntries,
   type SearchIndexEntry,
@@ -136,6 +137,8 @@ interface ThreadsState {
   trashMany: (ids: number[]) => Promise<void>;
   toggleStarMany: (ids: number[]) => Promise<void>;
   markManyRead: (ids: number[]) => Promise<void>;
+  /** Marks every message in a folder as read, loaded or not. */
+  markFolderRead: (folder: MailFolder) => Promise<void>;
   ensureThread: (thread: Thread) => void;
   trashMessage: (accountId: number, folderPath: string, uid: number) => Promise<void>;
   trashMessages: (accountId: number, messages: Array<{ folderPath: string; uid: number }>) => Promise<void>;
@@ -2670,9 +2673,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     await runBulk(targets, async (thread) => {
       try {
         const { config, folderPath } = await sessionFor(thread);
-        await ipc.imapSetFlags(config, folderPath, thread.id, ["\\Seen"], "add");
+        // Every message of the conversation, or it turns unread again on sync.
+        const uids = threadUids(thread);
+        await ipc.imapSetFlagsMulti(config, folderPath, uids, ["\\Seen"], "add");
         if (thread.folderId > 0) {
-          void updateMessageFlags(thread.folderId, thread.id, { isUnread: false }).catch(() => {});
+          for (const uid of uids) {
+            void updateMessageFlags(thread.folderId, uid, { isUnread: false }).catch(() => {});
+          }
         }
       } catch (err) {
         failed.push(thread);
@@ -2704,6 +2711,52 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
           ? "Marked as read"
           : `Marked ${targets.length} as read`,
       );
+    }
+  },
+
+  markFolderRead: async (folder) => {
+    const unreadBefore = new Set(
+      get().threads.filter((t) => t.folderId === folder.id && t.hasUnread).map((t) => t.id),
+    );
+    const countBefore = folder.unreadCount ?? 0;
+    const setFolderCount = (unreadCount: number) =>
+      useAccountsStore.setState((state) => ({
+        folders: state.folders.map((f) => (f.id === folder.id ? { ...f, unreadCount } : f)),
+      }));
+    set((state) => ({
+      threads: state.threads.map((t) =>
+        unreadBefore.has(t.id)
+          ? {
+              ...t,
+              hasUnread: false,
+              messages: t.messages.map((m) =>
+                m.flags.includes("Seen") ? m : { ...m, flags: [...m.flags, "Seen"] },
+              ),
+            }
+          : t,
+      ),
+    }));
+    setFolderCount(0);
+    // Keeps the periodic count check from undoing this while it runs.
+    markReadInFlight.add(folder.id);
+    try {
+      const account = await getAccount(folder.accountId);
+      if (!account) throw new Error(`account ${folder.accountId} not found`);
+      const secrets = await getAccountSecrets(folder.accountId);
+      const config = imapConfigFor(account, secrets.imapPassword);
+      const uids = await ipc.imapFetchAllUids(config, folder.path);
+      await ipc.imapSetFlagsMulti(config, folder.path, uids, ["\\Seen"], "add");
+      await markFolderMessagesRead(folder.id);
+      toast.success("Marked all as read");
+    } catch (err) {
+      console.error("markFolderRead failed:", err);
+      set((state) => ({
+        threads: state.threads.map((t) => (unreadBefore.has(t.id) ? { ...t, hasUnread: true } : t)),
+      }));
+      setFolderCount(countBefore);
+      toast.error(`Mark all as read failed: ${err}`);
+    } finally {
+      markReadInFlight.delete(folder.id);
     }
   },
 

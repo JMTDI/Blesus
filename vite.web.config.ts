@@ -31,6 +31,8 @@ const homeScreen = (): Plugin => ({
         short_name: "Blesus",
         start_url: "/",
         display: "standalone",
+        // The installed app can be chosen for email links.
+        protocol_handlers: [{ protocol: "mailto", url: "/#mailto=%s" }],
         background_color: "#14161d",
         theme_color: "#14161d",
         icons: icons.map(({ name, size }) => ({ src: `/${name}`, sizes: `${size}x${size}`, type: "image/png" })),

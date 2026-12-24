@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Field";
 import { isPhone } from "@/lib/phone";
 import { request, type User } from "../api";
+import { canHandleMailto, registerMailto } from "../mailto";
 import { Card, megabytes, Page, when } from "./Page";
 
 interface Session {
@@ -98,6 +99,24 @@ export function Account() {
         )}
         {!isPhone() && notifications === "denied" && (
           <p className="text-[12px] text-muted">This browser is blocking notifications for this site.</p>
+        )}
+      </Card>
+
+      <Card title="Email links">
+        {canHandleMailto() && !isPhone() ? (
+          <>
+            <p className="text-[13px] text-secondary">
+              Open Blesus when you click an email address on any website. Your browser asks you to allow it.
+            </p>
+            <div>
+              <Button onClick={() => registerMailto()}>Use Blesus for email links</Button>
+            </div>
+          </>
+        ) : (
+          <p className="text-[13px] text-secondary">
+            This browser can't send email links from other websites to Blesus. Use Chrome, Edge or Firefox on a
+            computer.
+          </p>
         )}
       </Card>
 
