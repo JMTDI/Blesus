@@ -215,8 +215,8 @@ function DateStack({
   return (
     <div
       className={cn(
-        "flex flex-col items-end justify-center shrink-0 tabular-nums leading-tight",
-        "w-[52px]",
+        "flex flex-col items-end justify-center shrink-0 tabular-nums leading-tight whitespace-nowrap",
+        "w-[58px]",
         unread ? "text-primary" : "text-muted",
       )}
     >

@@ -436,7 +436,7 @@ export function HtmlViewer({ html, uid }: Props) {
       ${isDark ? `
       /* Dark theme: override hardcoded dark/black text colors that are invisible on dark backgrounds.
          We target common patterns used in HTML emails. */
-      *:not(a) {
+      *:where(body *):not(a) {
         color: inherit !important;
       }
       body, body * {
@@ -459,6 +459,18 @@ export function HtmlViewer({ html, uid }: Props) {
   <body>${renderedHtml}</body>
 </html>`);
     doc.close();
+
+    // Boxes that bring their own background need text that shows up on it.
+    if (isDark) {
+      for (const el of Array.from(doc.body.querySelectorAll<HTMLElement>("*"))) {
+        const [r = 0, g = 0, b = 0, alpha = 1] =
+          (doc.defaultView?.getComputedStyle(el).backgroundColor.match(/[\d.]+/g) ?? []).map(Number);
+        if (alpha < 0.5) continue;
+        if (!el.matches("[bgcolor], [style*='background'], mark")) continue;
+        const light = 0.299 * r + 0.587 * g + 0.114 * b >= 128;
+        el.style.setProperty("color", light ? "#1f2328" : fg.trim(), "important");
+      }
+    }
 
     // Auto-size the iframe to its full content height so it flows naturally
     // inside the scrollable conversation list instead of clipping.
