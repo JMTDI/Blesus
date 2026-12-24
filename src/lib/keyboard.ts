@@ -179,6 +179,13 @@ export function useKeyboardShortcuts(): void {
           return;
         }
 
+        case "selectAll": {
+          e.preventDefault();
+          // The list knows which conversations are on screen.
+          window.dispatchEvent(new Event("blesus:select-all"));
+          return;
+        }
+
         // --- Toggle check on focused row ---------------------------------
         case "select": {
           const target = selected?.id ?? threads[0]?.id;

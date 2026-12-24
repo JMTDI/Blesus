@@ -11,6 +11,8 @@ import {
   X as XIcon,
   Check,
   CheckCheck,
+  Square,
+  SquareCheck,
   Search as SearchIcon,
   Merge,
   Pencil,
@@ -63,6 +65,7 @@ export function MessageList() {
   const selectedIds = useUiStore((s) => s.selectedIds);
   const toggleSelection = useUiStore((s) => s.toggleSelection);
   const selectRange = useUiStore((s) => s.selectRange);
+  const selectAll = useUiStore((s) => s.selectAll);
   const clearSelection = useUiStore((s) => s.clearSelection);
   const listFilter = useUiStore((s) => s.listFilter);
   const listSort = useUiStore((s) => s.listSort);
@@ -466,6 +469,26 @@ export function MessageList() {
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
+  // Selected mail that a tab or filter then hides mustn't be acted on unseen.
+  useEffect(() => clearSelection(), [activeCategory, listFilter, listQuery, starredView, clearSelection]);
+
+  // Search results have their own list, with nothing to select.
+  const canSelect = !listQuery && orderedIds.length > 0;
+  const allSelected = canSelect && orderedIds.every((id) => selectedSet.has(id));
+
+  function toggleSelectAll() {
+    if (allSelected) clearSelection();
+    else if (canSelect) selectAll(orderedIds);
+  }
+
+  const toggleSelectAllRef = useRef(toggleSelectAll);
+  toggleSelectAllRef.current = toggleSelectAll;
+  useEffect(() => {
+    const onShortcut = () => toggleSelectAllRef.current();
+    window.addEventListener("blesus:select-all", onShortcut);
+    return () => window.removeEventListener("blesus:select-all", onShortcut);
+  }, []);
+
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
 
   function handleContextMenu(thread: Thread, event: React.MouseEvent<HTMLDivElement>) {
@@ -647,6 +670,13 @@ export function MessageList() {
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
           </HeaderButton>
           <HeaderButton
+            onClick={toggleSelectAll}
+            disabled={!canSelect}
+            title={allSelected ? "Select none" : "Select all"}
+          >
+            {allSelected ? <SquareCheck size={14} /> : <Square size={14} />}
+          </HeaderButton>
+          <HeaderButton
             onClick={markAllVisibleAsRead}
             disabled={visibleUnreadIds.length === 0}
             title={
@@ -800,6 +830,7 @@ function BulkActionBar({ count }: { count: number }) {
   const selectThread = useUiStore((s) => s.selectThread);
   const archiveMany = useThreadsStore((s) => s.archiveMany);
   const trashThread = useThreadsStore((s) => s.trashThread);
+  const trashMany = useThreadsStore((s) => s.trashMany);
   const permanentDeleteThread = useThreadsStore((s) => s.permanentDeleteThread);
   const toggleStarMany = useThreadsStore((s) => s.toggleStarMany);
   const mergeThreads = useThreadsStore((s) => s.mergeThreads);
@@ -820,14 +851,27 @@ function BulkActionBar({ count }: { count: number }) {
     clearSelection();
     await archiveMany(ids);
   }
+  // In Trash and Junk, "trash" means gone for good.
+  function deletesForGood() {
+    const { folders, activeFolderId } = useAccountsStore.getState();
+    return isInTrashFolder() || folders.find((f) => f.id === activeFolderId)?.specialUse === "spam";
+  }
+  const [confirmDelete, setConfirmDelete] = useState(false);
   async function runTrash() {
     const ids = [...selectedIds];
     clearSelection();
     if (isInTrashFolder()) {
       await Promise.all(ids.map((id) => permanentDeleteThread(id)));
-    } else {
+    } else if (deletesForGood()) {
       await Promise.all(ids.map((id) => trashThread(id)));
+    } else {
+      // Moves a few at a time, with one undo for all of them.
+      await trashMany(ids);
     }
+  }
+  function askThenTrash() {
+    if (selectedIds.length > 1 && deletesForGood()) setConfirmDelete(true);
+    else void runTrash();
   }
   async function runStar() {
     const ids = [...selectedIds];
@@ -869,9 +913,21 @@ function BulkActionBar({ count }: { count: number }) {
       <BulkButton label="Archive" onClick={runArchive}>
         <Archive size={14} />
       </BulkButton>
-      <BulkButton label={inTrash ? "Delete permanently" : "Trash"} onClick={runTrash} danger>
+      <BulkButton label={inTrash ? "Delete permanently" : "Trash"} onClick={askThenTrash} danger>
         <Trash2 size={14} />
       </BulkButton>
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete permanently"
+        message={`Delete ${count} conversations for good? This can't be undone.`}
+        confirmLabel="Delete"
+        danger
+        onConfirm={() => {
+          setConfirmDelete(false);
+          void runTrash();
+        }}
+        onCancel={() => setConfirmDelete(false)}
+      />
       <div className="flex-1" />
       <BulkButton label="Clear selection" onClick={clearSelection}>
         <XIcon size={14} />
@@ -898,7 +954,7 @@ function BulkButton({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        "flex h-8 w-8 items-center justify-center rounded-md transition-colors",
+        "flex h-8 w-8 items-center justify-center rounded-md transition-colors phone:h-11 phone:w-11",
         "text-secondary hover:bg-hover hover:text-primary",
         danger && "hover:text-[color:var(--color-danger)]",
       )}

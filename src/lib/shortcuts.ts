@@ -11,6 +11,7 @@ export const SHORTCUTS = [
   { id: "open", group: "Navigation", label: "Open the first conversation", keys: ["Enter", "o"] },
   { id: "back", group: "Navigation", label: "Back to the list / clear selection", keys: ["u", "Escape"] },
   { id: "select", group: "Selection", label: "Select or unselect", keys: ["x"] },
+  { id: "selectAll", group: "Selection", label: "Select all or none", keys: ["Ctrl+a"] },
   { id: "selectNext", group: "Selection", label: "Extend selection down", keys: ["J", "Shift+ArrowDown"] },
   { id: "selectPrevious", group: "Selection", label: "Extend selection up", keys: ["K", "Shift+ArrowUp"] },
   { id: "compose", group: "Compose", label: "New message", keys: ["c"] },

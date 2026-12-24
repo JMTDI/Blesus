@@ -120,6 +120,7 @@ interface UiState {
   setStarredView: (on: boolean) => void;
   toggleSelection: (id: number) => void;
   selectRange: (toId: number, orderedIds: number[]) => void;
+  selectAll: (ids: number[]) => void;
   clearSelection: () => void;
   setSyncIntervalMs: (ms: number) => void;
   setNotificationsEnabled: (on: boolean) => void;
@@ -327,6 +328,7 @@ export const useUiStore = create<UiState>((set) => ({
       const union = Array.from(new Set([...s.selectedIds, ...range]));
       return { selectedIds: union, selectionAnchorId: toId };
     }),
+  selectAll: (ids) => set({ selectedIds: [...ids], selectionAnchorId: ids[0] ?? null }),
   clearSelection: () => set({ selectedIds: [], selectionAnchorId: null }),
   setSyncIntervalMs: (ms) => {
     persist(KEY_SYNC_INTERVAL, String(ms));
