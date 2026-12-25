@@ -60,6 +60,7 @@ import { PushSettings } from "@/web/PushSettings";
 import type { RuleAction, RuleCondition, RuleField, RuleOp } from "@/lib/rules";
 import { AccountForm } from "@/components/settings/AccountForm";
 import { SieveSettings } from "@/components/settings/SieveSettings";
+import { AppLockSettings } from "@/components/settings/AppLockSettings";
 import { AddressBook } from "@/components/settings/AddressBook";
 import { ExportAccountsModal } from "@/components/settings/ExportAccountsModal";
 import { ImportAccountsModal } from "@/components/settings/ImportAccountsModal";
@@ -685,6 +686,8 @@ function GeneralSection() {
   return (
     <>
       <SectionHeader title="General" description="Global behaviour of the app." />
+
+      {__WEB__ && <AppLockSettings />}
 
       <Row
         label="Sync interval"
@@ -2027,12 +2030,12 @@ function Row({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-6 py-4 border-b border-soft last:border-b-0">
+    <div className="flex items-start justify-between gap-6 py-4 border-b border-soft last:border-b-0 phone:flex-col phone:gap-3">
       <div className="min-w-0 max-w-sm">
         <div className="text-[13px] font-medium text-primary">{label}</div>
         {hint && <div className="text-[12px] text-muted mt-0.5">{hint}</div>}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="shrink-0 phone:max-w-full">{children}</div>
     </div>
   );
 }
@@ -2053,7 +2056,7 @@ function SegmentedGroup<T extends string>({
         background: "var(--bg-sunken)",
         borderColor: "var(--border-strong)",
       }}
-      className="inline-flex items-stretch rounded-lg border p-1 gap-1"
+      className="inline-flex items-stretch rounded-lg border p-1 gap-1 max-w-full phone:flex-wrap"
     >
       {options.map((opt) => {
         const active = opt.value === value;

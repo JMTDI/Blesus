@@ -204,6 +204,10 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
         ),
         "imap_save_attachment" => {
             let destination = space.upload_path(&call.arg::<String>("destPath")?)?;
+            space.has_room(0)?;
+            if let Some(parent) = destination.parent() {
+                tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
+            }
             reply(
                 imap::client::save_attachment(
                     &call.imap().await?,

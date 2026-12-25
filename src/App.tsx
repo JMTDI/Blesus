@@ -8,6 +8,8 @@ import { useComposerStore } from "@/stores/composer";
 import { useKeyboardShortcuts } from "@/lib/keyboard";
 import { ipc } from "@/lib/ipc";
 import { startFolderSync } from "@/lib/folderSync";
+import { startAutoLock, useLockStore } from "@/lib/appLock";
+import { LockScreen } from "@/components/lock/LockScreen";
 import { markReadInFlight } from "@/stores/threads";
 import {
   getAccount,
@@ -305,5 +307,16 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  return <Shell />;
+  // ── App lock (web) ──────────────────────────────────────────────────────
+  const locked = useLockStore((s) => s.locked);
+  useEffect(() => (__WEB__ ? startAutoLock() : undefined), []);
+
+  return (
+    <>
+      <div className="contents" inert={locked}>
+        <Shell />
+      </div>
+      {locked && <LockScreen />}
+    </>
+  );
 }

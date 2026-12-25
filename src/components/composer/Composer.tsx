@@ -852,9 +852,10 @@ export function Composer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editor]);
 
+  const attaching = useComposerStore((s) => s.attaching);
   const canSend = useMemo(
-    () => parseRecipients(to).length > 0 && !sending,
-    [to, sending],
+    () => parseRecipients(to).length > 0 && !sending && !attaching,
+    [to, sending, attaching],
   );
 
   async function handlePickAttachment() {
@@ -874,20 +875,18 @@ export function Composer() {
   }
 
   function addAttachmentFromPath(filename: string, path: string) {
-    const id = `${Date.now()}-${filename}`;
+    const id = `${Date.now()}-${path}`;
     setAttachments((cur) => [...cur, { id, filename, path }]);
   }
 
   // Consume one-shot append requests from the attachment viewer's
-  // "Attach to this thread" button.
+  // "Attach to this thread" button, and a forward's copied attachments.
   useEffect(() => {
     if (!open || pendingAppendBump === 0) return;
-    const { pendingAppendAttachment, consumePendingAttachment } =
-      useComposerStore.getState();
-    if (pendingAppendAttachment) {
-      addAttachmentFromPath(pendingAppendAttachment.filename, pendingAppendAttachment.path);
-      consumePendingAttachment();
-    }
+    const { pendingAppend, consumePendingAttachments } = useComposerStore.getState();
+    if (pendingAppend.length === 0) return;
+    pendingAppend.forEach((a) => addAttachmentFromPath(a.filename, a.path));
+    consumePendingAttachments();
   }, [open, pendingAppendBump]);
 
   function removeAttachment(id: string) {
@@ -953,6 +952,11 @@ export function Composer() {
   async function handleSend() {
     if (!editor) return;
     setError(null);
+    // The keyboard shortcut gets here without the disabled button.
+    if (useComposerStore.getState().attaching) {
+      setError("Still adding the attachments. Try again in a moment.");
+      return;
+    }
 
     const selectedAccountId = effectiveFromAccountId;
     const selectedAccount = selectedAccountId != null
@@ -1445,8 +1449,8 @@ export function Composer() {
                 Discard
               </Button>
               <div className="flex items-center gap-2">
-                <span className="text-[11.5px] text-muted tabular-nums phone:hidden">
-                  {sending ? "Sending…" : canSend ? "Ready · Ctrl+Enter to send" : ""}
+                <span className={cn("text-[11.5px] text-muted tabular-nums", !attaching && "phone:hidden")} role="status">
+                  {attaching ? "Adding attachments…" : sending ? "Sending…" : canSend ? "Ready · Ctrl+Enter to send" : ""}
                 </span>
                 <Button
                   variant="secondary"

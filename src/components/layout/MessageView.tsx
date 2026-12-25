@@ -53,6 +53,7 @@ import { useAttachmentPreviewStore } from "@/stores/attachmentPreview";
 import { useImageGalleryStore } from "@/stores/imageGallery";
 import { renderWithFlags } from "@/lib/flagEmoji";
 import { loadAttachmentB64, prefetchAttachments } from "@/lib/attachmentCache";
+import { copyAttachments } from "@/lib/copyAttachments";
 import { CodeButton } from "@/components/mail/CodeButton";
 import { htmlToText } from "@/lib/preview";
 import { findVerificationCode } from "@/lib/verificationCode";
@@ -1003,7 +1004,6 @@ function InlineExpandedMessage({
       <MessageReplyBar
         message={message}
         thread={thread}
-        activeAccountId={activeAccountId}
         activeAccount={activeAccount}
         allMessages={allMessages}
       />
@@ -1297,13 +1297,11 @@ function UnavailableNotice({
 function MessageReplyBar({
   message,
   thread,
-  activeAccountId,
   activeAccount: _activeAccount,
   allMessages,
 }: {
   message: ConvMsg;
   thread: Thread;
-  activeAccountId: number | null;
   activeAccount: { email: string; signatureHtml: string | null } | null;
   allMessages: ConvMsg[];
 }) {
@@ -1615,34 +1613,14 @@ function MessageReplyBar({
       }
 
       let outAttachments: OutgoingAttachment[] = [];
-      if (body?.attachments?.length && activeAccountId && message.folderPath && message.uid > 0) {
-        const account = await getAccount(activeAccountId);
-        const secrets = await getAccountSecrets(activeAccountId);
-        if (account && secrets) {
-          const cfg = {
-            host: account.imap_host,
-            port: account.imap_port,
-            username: account.imap_username ?? account.email,
-            password: secrets.imapPassword,
-            security: account.imap_security,
-          };
-          const tmp = await tempDir();
-          const sep = tmp.endsWith("/") || tmp.endsWith("\\") ? "" : "/";
-          const stamp = Date.now();
-          outAttachments = await Promise.all(
-            body.attachments.map(async (att) => {
-              const filename = att.filename ?? `attachment-${att.index + 1}`;
-              const safeName = filename.replace(/[/\\:*?"<>|]/g, "_");
-              const destPath = `${tmp}${sep}blesus-${stamp}-${att.index}-${safeName}`;
-              await ipc.imapSaveAttachment(cfg, message.folderPath, message.uid, att.index, destPath);
-              return {
-                filename,
-                path: destPath,
-                contentType: att.contentType,
-              } satisfies OutgoingAttachment;
-            }),
-          );
-        }
+      if (body?.attachments?.length && message.folderPath && message.uid > 0) {
+        outAttachments = await copyAttachments(
+          thread.accountId,
+          message.folderPath,
+          message.uid,
+          body.attachments,
+          bodyHtml,
+        );
       }
 
       // Both HTML and plain-text bodies go through rawBodyHtml so the compose
@@ -1677,7 +1655,7 @@ function MessageReplyBar({
       <ReplyButton onClick={() => _activeAccount && openReplyAll(syntheticThread, body?.html ?? null, body?.text ?? null, _activeAccount.email, null, preferredFromAccountId)} disabled={!canReply}>
         <ReplyAll size={14} /> Reply all
       </ReplyButton>
-      <ReplyButton onClick={() => openForward(syntheticThread, body?.html ?? null, body?.text ?? null, null, preferredFromAccountId)} disabled={!canReply}>
+      <ReplyButton onClick={() => openForward(syntheticThread, body?.html ?? null, body?.text ?? null, null, preferredFromAccountId, message.folderPath)} disabled={!canReply}>
         <Forward size={14} /> Forward
       </ReplyButton>
       <ReplyButton onClick={() => void handleSendNew()} disabled={!canReply || sendingNew}>

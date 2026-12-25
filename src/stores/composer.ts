@@ -4,8 +4,10 @@ import type { OutgoingAttachment } from "@/lib/ipc";
 import type { StoredDraft } from "@/lib/db";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
-import { bodyKey, useBodiesStore } from "@/stores/bodies";
+import { bodyKey, useBodiesStore, type BodyState } from "@/stores/bodies";
 import { useUiStore } from "@/stores/ui";
+import { toast } from "@/stores/toasts";
+import { copyAttachments } from "@/lib/copyAttachments";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
 
@@ -47,14 +49,16 @@ interface ComposerState {
   prefillDraftId: number | null;
 
   /**
-   * One-shot channel for appending an attachment to a composer that is
+   * One-shot channel for appending attachments to a composer that is
    * already open (e.g. when the user clicks "Attach to this thread" inside
    * the image or PDF viewer while a reply draft is up). The Composer
    * watches `pendingAppendBump`; when it changes, it consumes
-   * `pendingAppendAttachment` and appends it to the current attachments list.
+   * `pendingAppend` and adds them to the current attachments list.
    */
-  pendingAppendAttachment: OutgoingAttachment | null;
+  pendingAppend: OutgoingAttachment[];
   pendingAppendBump: number;
+  /** A forwarded email's attachments are still being copied over. */
+  attaching: boolean;
 
   openFromDraft: (draft: StoredDraft) => void;
   openCompose: (signatureHtml?: string | null) => void;
@@ -86,12 +90,14 @@ interface ComposerState {
     signatureHtml?: string | null,
     preferredFromAccountId?: number | null,
   ) => void;
+  /** `folderPath` is where the message is, if not in the thread's own folder. */
   openForward: (
     thread: Thread,
     originalHtml: string | null,
     originalText: string | null,
     signatureHtml?: string | null,
     preferredFromAccountId?: number | null,
+    folderPath?: string,
   ) => void;
   reopenFromSnapshot: (snap: ComposerSnapshot) => void;
   close: () => void;
@@ -99,8 +105,8 @@ interface ComposerState {
 
   /** Append an attachment to the currently-open composer (no-op if closed). */
   appendAttachmentToOpen: (attachment: OutgoingAttachment) => boolean;
-  /** Called by the Composer after it has consumed the pending append. */
-  consumePendingAttachment: () => void;
+  /** Called by the Composer after it has consumed the pending appends. */
+  consumePendingAttachments: () => void;
   /**
    * Open a reply to the thread that contains the given message (track), with
    * the supplied attachment pre-attached. Used by the image/PDF viewer
@@ -128,8 +134,9 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   prefillHideEditor: false,
   preferredFromAccountId: null,
   prefillDraftId: null,
-  pendingAppendAttachment: null,
+  pendingAppend: [],
   pendingAppendBump: 0,
+  attaching: false,
 
   openFromDraft: (draft) =>
     set({
@@ -234,21 +241,9 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     });
   },
 
-  openForward: (thread, originalHtml, originalText, signatureHtml, preferredFromAccountId) =>
-    set({
-      open: true,
-      mode: "forward",
-      inReplyToThread: thread,
-      prefillTo: "",
-      prefillCc: "",
-      prefillBcc: "",
-      prefillSubject: withFwdPrefix(thread.subject),
-      prefillBodyHtml: buildForwardQuote(thread, originalHtml, originalText, signatureHtml),
-      prefillAttachments: [],
-      preferredFromAccountId: preferredFromAccountId ?? null,
-      prefillRawBodyHtml: null,
-      prefillDraftId: null,
-    }),
+  openForward: (thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, folderPath) => {
+    void forward(thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, folderPath);
+  },
 
   reopenFromSnapshot: (snap) =>
     set({
@@ -267,19 +262,22 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
       prefillDraftId: snap.draftId,
     }),
 
-  close: () => set({ open: false, prefillRawBodyHtml: null, prefillHideEditor: false, prefillDraftId: null }),
+  close: () => {
+    forwards++;
+    set({ open: false, attaching: false, prefillRawBodyHtml: null, prefillHideEditor: false, prefillDraftId: null });
+  },
   bumpDraftKey: () => set((s) => ({ draftBumpKey: s.draftBumpKey + 1 })),
 
   appendAttachmentToOpen: (attachment) => {
     if (!get().open) return false;
     set((s) => ({
-      pendingAppendAttachment: attachment,
+      pendingAppend: [...s.pendingAppend, attachment],
       pendingAppendBump: s.pendingAppendBump + 1,
     }));
     return true;
   },
 
-  consumePendingAttachment: () => set({ pendingAppendAttachment: null }),
+  consumePendingAttachments: () => set({ pendingAppend: [] }),
 
   openReplyForAttachment: (track, attachment) => {
     const threads = useThreadsStore.getState().threads;
@@ -338,6 +336,72 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     });
   },
 }));
+
+/** Counts forwards, so a slow one can't add to an email started after it. */
+let forwards = 0;
+
+async function loadBody(accountId: number, folderPath: string, uid: number): Promise<BodyState | undefined> {
+  const key = bodyKey(accountId, folderPath, uid);
+  await useBodiesStore.getState().fetchBody(accountId, folderPath, uid);
+  // It may already have been on its way, in which case that call returned at once.
+  while (useBodiesStore.getState().loading[key]) await new Promise((done) => setTimeout(done, 100));
+  return useBodiesStore.getState().bodies[key];
+}
+
+/** Opens a forward, then brings the original's attachments along. */
+async function forward(
+  thread: Thread,
+  originalHtml: string | null,
+  originalText: string | null,
+  signatureHtml: string | null | undefined,
+  preferredFromAccountId: number | null | undefined,
+  folderPath: string | undefined,
+): Promise<void> {
+  const mine = ++forwards;
+  const path = folderPath ?? useAccountsStore.getState().folders.find((f) => f.id === thread.folderId)?.path ?? "";
+  // Messages that aren't on the server (uid below 1) have nothing to fetch.
+  const fetchable = path !== "" && thread.id > 0;
+  let html = originalHtml;
+  let text = originalText;
+  if (html == null && text == null && fetchable) {
+    const body = await loadBody(thread.accountId, path, thread.id);
+    if (mine !== forwards) return;
+    html = body?.html ?? null;
+    text = body?.text ?? null;
+  }
+
+  const quote = buildForwardQuote(thread, html, text, signatureHtml);
+  useComposerStore.setState({
+    open: true,
+    mode: "forward",
+    inReplyToThread: thread,
+    prefillTo: "",
+    prefillCc: "",
+    prefillBcc: "",
+    prefillSubject: withFwdPrefix(thread.subject),
+    prefillBodyHtml: quote,
+    prefillAttachments: [],
+    preferredFromAccountId: preferredFromAccountId ?? null,
+    prefillRawBodyHtml: null,
+    prefillDraftId: null,
+    attaching: fetchable && thread.hasAttachments,
+  });
+  if (!fetchable) return;
+
+  const current = () => mine === forwards && useComposerStore.getState().open;
+  try {
+    const body = await loadBody(thread.accountId, path, thread.id);
+    if (!body || body.unavailable) throw new Error("the original email couldn't be downloaded");
+    if (!current()) return;
+    if (body.attachments.length > 0) useComposerStore.setState({ attaching: true });
+    const copies = await copyAttachments(thread.accountId, path, thread.id, body.attachments, quote);
+    if (!current()) return;
+    for (const copy of copies) useComposerStore.getState().appendAttachmentToOpen(copy);
+  } catch (err) {
+    if (current()) toast.error(`The attachments weren't added: ${String(err)}`);
+  }
+  if (current()) useComposerStore.setState({ attaching: false });
+}
 
 function extractEmail(raw: string): string {
   const m = raw.match(/<([^>]+)>/);
@@ -425,11 +489,13 @@ function buildForwardQuote(
   const sender = escapeHtml(thread.participants[0] ?? "Unknown");
   const date = escapeHtml(formatDate(thread.lastMessageAt));
   const subject = escapeHtml(thread.subject);
-  const bodyHtml = originalHtml
+  const quoted = originalHtml
     ? originalHtml
     : originalText
       ? `<p>${escapeHtml(originalText).replace(/\n/g, "<br>")}</p>`
       : `<p>${escapeHtml(thread.snippet)}</p>`;
+  // The editor drops pictures it isn't told to keep; these travel inside the email.
+  const bodyHtml = quoted.replace(/<img\b(?=[^>]*\ssrc\s*=\s*["']?data:image\/)/gi, "<img data-inline-image ");
 
   return [
     "<p></p>",
