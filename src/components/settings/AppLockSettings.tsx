@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
-import { Field, Input, Select } from "@/components/ui/Field";
+import { Field, Input } from "@/components/ui/Field";
+import { describeTimeout, LockTimeout } from "@/components/settings/LockTimeout";
 import {
   biometricName,
   biometricsAvailable,
@@ -28,6 +29,7 @@ export function AppLockSettings() {
   const [second, setSecond] = useState("");
   const [current, setCurrent] = useState("");
   const [wanted, setWanted] = useState(true);
+  const [after, setAfter] = useState(1);
   const [available, setAvailable] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,7 +55,7 @@ export function AppLockSettings() {
     try {
       // Asked for first: the device only allows it straight after a tap.
       const credential = config ? config.credential : available && wanted ? await registerBiometrics() : undefined;
-      await setPin(first, credential);
+      await setPin(first, credential, config ? undefined : after);
       go("closed");
     } catch {
       setError(`${name} wasn't set up. Try again, or untick it to use just a PIN.`);
@@ -105,10 +107,10 @@ export function AppLockSettings() {
           </div>
         </div>
         {step === "closed" && (
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {config ? (
               <>
-                <span className="text-[12.5px] text-muted">On</span>
+                <span className="text-[12.5px] text-muted">On · locks {describeTimeout(config.after)}</span>
                 <Button size="sm" onClick={() => go("confirm")}>
                   Change
                 </Button>
@@ -137,6 +139,7 @@ export function AppLockSettings() {
             {pinBox("New PIN", first, setFirst, true)}
             {pinBox("PIN again", second, setSecond)}
           </div>
+          {!config && <LockTimeout minutes={after} onChange={setAfter} />}
           {!config && available && (
             <label className="flex items-center gap-2 text-[12.5px] text-primary">
               <input type="checkbox" checked={wanted} onChange={(e) => setWanted(e.target.checked)} />
@@ -172,15 +175,7 @@ export function AppLockSettings() {
 
       {step === "manage" && config && (
         <div className="mt-3 flex flex-col items-start gap-3">
-          <Field label="Lock after being away for" className="w-52">
-            <Select value={config.after} onChange={(e) => changeLock({ after: Number(e.target.value) })}>
-              <option value={0}>No time at all</option>
-              <option value={1}>1 minute</option>
-              <option value={5}>5 minutes</option>
-              <option value={15}>15 minutes</option>
-              <option value={60}>1 hour</option>
-            </Select>
-          </Field>
+          <LockTimeout minutes={config.after} onChange={(minutes) => changeLock({ after: minutes })} />
           {(available || config.credential) && (
             <label className="flex items-center gap-2 text-[12.5px] text-primary">
               <input type="checkbox" checked={!!config.credential} onChange={() => void toggleBiometrics()} />

@@ -168,6 +168,7 @@ import type { EmojiClickData } from "emoji-picker-react";
 import { createPortal } from "react-dom";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { attachmentName, pastedFiles } from "@/lib/pastedFiles";
 import { tempDir } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
@@ -538,6 +539,10 @@ export function Composer() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  // Pasted or dropped files that are still being added.
+  const [adding, setAdding] = useState(0);
+  const composition = useRef(0);
+  const pastedNames = useRef<string[]>([]);
   const [previewFile, setPreviewFile] = useState<PendingAttachment | null>(null);
   const [rawBodyHtml, setRawBodyHtml] = useState<string | null>(null);
   const [rawBodyKey, setRawBodyKey] = useState(0);
@@ -684,6 +689,8 @@ export function Composer() {
         resolveFrom(valid ? savedId : (allAccounts[0]?.id ?? activeAccountId ?? null));
       });
     }
+    // Files still being added belong to the email that was here before.
+    composition.current++;
     setAttachments(
       prefillAttachments.map((a, i) => ({
         id: `${Date.now()}-${i}-${a.path}`,
@@ -845,24 +852,57 @@ export function Composer() {
     sending,
   ]);
 
+  // The listener is added once, so it reaches the current handlers through this.
+  const keyActions = useRef({ send: () => {}, close: () => {} });
+  keyActions.current = { send: () => void handleSend(), close: () => void handleClose() };
+
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") void handleClose();
+      if (e.key === "Escape") keyActions.current.close();
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        void handleSend();
+        keyActions.current.send();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editor]);
+  }, [open]);
 
-  const attaching = useComposerStore((s) => s.attaching);
+  const attaching = useComposerStore((s) => s.attaching) || adding > 0;
   const canSend = useMemo(
     () => parseRecipients(to).length > 0 && !sending && !attaching,
     [to, sending, attaching],
   );
+
+  async function attachFiles(files: File[]) {
+    const mine = composition.current;
+    const current = () => mine === composition.current && useComposerStore.getState().open;
+    // Chosen before anything is awaited, so two quick pastes can't pick the same name.
+    const taken = [...attachments.map((a) => a.filename), ...pastedNames.current];
+    const named = files.map((file) => {
+      const filename = attachmentName(file, taken);
+      taken.push(filename);
+      pastedNames.current.push(filename);
+      return { file, filename };
+    });
+    setAdding((n) => n + 1);
+    setError(null);
+    try {
+      const temporary = await tempDir();
+      const folder = /[/\\]$/.test(temporary) ? temporary : `${temporary}/`;
+      for (const [index, { file, filename }] of named.entries()) {
+        const path = `${folder}blesus-${Date.now()}-${index}-${filename.replace(/[:*?"<>|]/g, "_")}`;
+        await writeFile(path, new Uint8Array(await file.arrayBuffer()));
+        if (!current()) return;
+        addAttachmentFromPath(filename, path);
+      }
+    } catch (e) {
+      if (current()) setError(`Couldn't attach that: ${String(e)}`);
+    } finally {
+      pastedNames.current = pastedNames.current.filter((n) => !named.some((f) => f.filename === n));
+      setAdding((n) => n - 1);
+    }
+  }
 
   async function handlePickAttachment() {
     try {
@@ -959,7 +999,7 @@ export function Composer() {
     if (!editor) return;
     setError(null);
     // The keyboard shortcut gets here without the disabled button.
-    if (useComposerStore.getState().attaching) {
+    if (attaching) {
       setError("Still adding the attachments. Try again in a moment.");
       return;
     }
@@ -1239,6 +1279,24 @@ export function Composer() {
           "flex flex-col",
         )}
         onClick={(e) => e.stopPropagation()}
+        // Ahead of the editor, which would drop the file or show it in the text.
+        onPasteCapture={(e) => {
+          const files = pastedFiles(e.clipboardData);
+          if (files.length === 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          void attachFiles(files);
+        }}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+        }}
+        onDropCapture={(e) => {
+          // Left to itself, the browser would leave Blesus to open the file.
+          if (e.dataTransfer.files.length === 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          void attachFiles(Array.from(e.dataTransfer.files));
+        }}
       >
         <header className="flex items-center justify-between px-4 py-2.5 border-b border-soft shrink-0 bg-sunken">
           <h2 className="text-[13px] font-semibold text-primary truncate">

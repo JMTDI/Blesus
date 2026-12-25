@@ -60,12 +60,12 @@ async function hashPin(pin: string, salt: string): Promise<string> {
   );
 }
 
-/** Sets or changes the PIN, keeping the other choices. */
-export async function setPin(pin: string, credential: string | undefined): Promise<void> {
+/** Sets or changes the PIN, keeping the other choices unless given. */
+export async function setPin(pin: string, credential: string | undefined, after?: number): Promise<void> {
   const salt = encode(random(16));
   const hash = await hashPin(pin, salt);
-  const after = useLockStore.getState().config?.after ?? 1;
-  keep({ salt, hash, digits: pin.length, after, credential, fails: 0, waitUntil: 0 });
+  const wait = after ?? useLockStore.getState().config?.after ?? 1;
+  keep({ salt, hash, digits: pin.length, after: wait, credential, fails: 0, waitUntil: 0 });
 }
 
 export function changeLock(patch: Partial<Pick<LockConfig, "after" | "credential">>): void {
