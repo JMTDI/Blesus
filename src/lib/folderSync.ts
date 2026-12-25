@@ -6,13 +6,13 @@ import { create } from "zustand";
 import { showingAllInboxes } from "@/lib/allInboxes";
 import {
   carryOverDownloads,
-  clearFolderMessages,
   getAccount,
   getAccountSecrets,
   listPendingActions,
   listStoredFlags,
   purgeDeletedMessages,
   saveFlagUpdate,
+  setFolderUidValidity,
   upsertMessageSummaries,
   upsertSearchIndexEntries,
 } from "@/lib/db";
@@ -104,7 +104,9 @@ async function store(accountId: number, f: Folder, messages: MessageSummary[], c
 async function addArrivals(config: ImapConfig, accountId: number, f: Folder, changed: Set<number>): Promise<void> {
   const { folder, status } = f;
   if (f.before && f.before.uidValidity !== status.uidValidity) {
-    await clearFolderMessages(folder.id, folder.path, accountId);
+    // Clears only what's stored under the old numbers: the server may have
+    // already filled the folder again.
+    await setFolderUidValidity(accountId, folder.path, status.uidValidity);
     changed.add(folder.id);
     f.before = undefined;
     f.isNew = true;

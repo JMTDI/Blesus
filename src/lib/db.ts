@@ -2116,13 +2116,6 @@ export async function purgeDeletedMessages(
   return toDelete.length;
 }
 
-/** For a folder the server has renumbered, which makes everything stored about it wrong. */
-export async function clearFolderMessages(folderId: number, folderPath: string, accountId: number): Promise<void> {
-  const db = await getDb();
-  await db.execute("DELETE FROM messages WHERE folder_id = $1", [folderId]);
-  await db.execute("DELETE FROM search_index WHERE account_id = $1 AND folder_path = $2", [accountId, folderPath]);
-}
-
 export async function listStoredFlags(folderId: number): Promise<StoredFlags[]> {
   const db = await getDb();
   return db.select<StoredFlags[]>(

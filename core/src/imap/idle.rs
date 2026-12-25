@@ -96,6 +96,12 @@ impl IdleManager {
                             folder: folder_clone.clone(),
                         });
                         // Loop straight back into IDLE to catch the next push.
+                        // The pause stops a server that never stops talking
+                        // from keeping this busy.
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                            _ = cancel.notified() => cancel.notify_one(),
+                        }
                     }
                     Ok(IdleOutcome::KeepaliveExpired) => retry = FIRST_RETRY,
                     Ok(IdleOutcome::Cancelled) => {

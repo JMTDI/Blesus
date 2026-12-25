@@ -206,8 +206,9 @@ fn uid_list(uids: &[u32]) -> String {
     uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
-/// Which of these aren't stored yet, leaving out those with a change waiting.
-pub fn missing(db: &Database, account: i64, folder: i64, path: &str, uids: &[u32]) -> Result<bool> {
+/// Whether any of these still need fetching, and the highest one that can't be
+/// stored yet because a change to it is waiting.
+pub fn missing(db: &Database, account: i64, folder: i64, path: &str, uids: &[u32]) -> Result<(bool, Option<u32>)> {
     let held = pending(db, account, path)?;
     let stored: HashSet<u64> = db
         .select(
@@ -217,7 +218,8 @@ pub fn missing(db: &Database, account: i64, folder: i64, path: &str, uids: &[u32
         .iter()
         .filter_map(|row| row["imap_uid"].as_u64())
         .collect();
-    Ok(uids.iter().any(|uid| !held.contains(uid) && !stored.contains(&u64::from(*uid))))
+    let absent = || uids.iter().copied().filter(|&uid| !stored.contains(&u64::from(uid)));
+    Ok((absent().any(|uid| !held.contains(&uid)), absent().filter(|uid| held.contains(uid)).max()))
 }
 
 pub struct Stored {
@@ -449,7 +451,8 @@ pub fn apply_flags(
             let kept: Vec<&String> = message.flags.iter().filter(|f| *f != "Recent").collect();
             let (updated, _) = db.execute(
                 "UPDATE messages SET flags = $1, is_unread = $2, is_starred = $3
-                  WHERE folder_id = $4 AND imap_uid = $5 AND flags IS $6 AND is_unread = $7 AND is_starred = $8",
+                  WHERE account_id = $9 AND folder_id = $4 AND imap_uid = $5
+                    AND flags IS $6 AND is_unread = $7 AND is_starred = $8",
                 &[
                     json!(serde_json::to_string(&kept).map_err(|e| e.to_string())?),
                     json!(unread),
@@ -459,6 +462,7 @@ pub fn apply_flags(
                     row.flags.clone(),
                     json!(row.unread),
                     json!(row.starred),
+                    json!(account),
                 ],
             )?;
             changed += updated as usize;
@@ -518,7 +522,7 @@ pub fn store_bodies(
                    unsubscribe_json = $6,
                    snippet = $7,
                    body_fetched_at = unixepoch()
-                  WHERE folder_id = $4 AND imap_uid = $5 AND body_fetched_at IS NULL",
+                  WHERE account_id = $8 AND folder_id = $4 AND imap_uid = $5 AND body_fetched_at IS NULL",
                 &[
                     json!(body.html),
                     json!(body.text),
@@ -527,6 +531,7 @@ pub fn store_bodies(
                     json!(body.uid),
                     json!(unsubscribe),
                     json!(preview(body.text.as_deref(), body.html.as_deref())),
+                    json!(account),
                 ],
             )?;
             if updated == 0 {

@@ -19,7 +19,7 @@ use blesus_core::imap::types::{FolderStatus, ImapConfig};
 use blesus_core::secrets::{self, Use};
 use serde_json::json;
 use tokio::sync::Notify;
-use tokio::time::{sleep, Instant};
+use tokio::time::{sleep, timeout, timeout_at, Instant};
 
 use crate::net::require_public;
 use crate::push;
@@ -45,6 +45,16 @@ const BODY_CHUNK: usize = 10;
 const BODY_BYTES: u32 = 2 * 1024 * 1024;
 /// Bulk downloading stops once this much of a user's storage is used.
 const BULK_PERCENT: u64 = 60;
+// Limits so that no one mail server or user can take the sync from the others.
+const MOST_ACCOUNTS: usize = 20;
+const MOST_FOLDERS: usize = 300;
+const ACCOUNT_AT_MOST: Duration = Duration::from_secs(5 * 60);
+/// An account that ran out of time is left alone this long.
+const SLOW_REST: Duration = Duration::from_secs(30 * 60);
+/// How long past the end of a pass a download may still finish.
+const SLOWEST_BATCH: Duration = Duration::from_secs(3 * 60);
+/// News doesn't start a pass or stop downloading sooner than this.
+const BULK_AT_LEAST: Duration = Duration::from_secs(10);
 
 /// What's done when a watched folder changes. The browser's watches and the
 /// sync's use the same, so whichever starts one, both hear about it.
@@ -122,6 +132,10 @@ struct Sync {
     flags_checked: HashMap<(i64, i64), Instant>,
     /// Bodies already asked for, so a big or unreadable one isn't asked again.
     asked: HashSet<(i64, i64, u32)>,
+    /// Accounts that ran out of time, and when.
+    slow: HashMap<(i64, i64), Instant>,
+    /// Counts passes, to take turns.
+    turn: usize,
 }
 
 impl Sync {
@@ -165,16 +179,28 @@ impl Sync {
                 }
             };
             self.note(what, Ok(()));
-            for account in accounts {
-                active.insert((user.id, account.id));
+            for account in accounts.into_iter().take(MOST_ACCOUNTS) {
+                if app.users.get(user.id).is_none_or(|user| user.disabled) {
+                    break;
+                }
+                let key = (user.id, account.id);
+                active.insert(key);
+                if self.slow.get(&key).is_some_and(|since| since.elapsed() < SLOW_REST) {
+                    continue;
+                }
                 let what = format!("user {}, account {}", user.id, account.id);
-                let outcome = self.account(app, user.id, &space, account).await;
+                // One stuck or endless mail server mustn't stop everyone's sync.
+                let outcome = timeout(ACCOUNT_AT_MOST, self.account(app, user.id, &space, account)).await;
                 match outcome {
-                    Ok(target) => {
+                    Ok(Ok(target)) => {
                         self.note(what, Ok(()));
                         targets.push(target);
                     }
-                    Err(e) => self.note(what, Err(e)),
+                    Ok(Err(e)) => self.note(what, Err(e)),
+                    Err(_) => {
+                        self.slow.insert(key, Instant::now());
+                        self.note(what, Err("took too long; trying again later".into()));
+                    }
                 }
                 sleep(PAUSE).await;
             }
@@ -205,7 +231,11 @@ impl Sync {
         let text = |e: blesus_core::Error| e.to_string();
         let id = account.id;
         let mut config: ImapConfig = serde_json::from_value(account.config).map_err(|e| e.to_string())?;
-        require_public(&config.host, app.allow_private).await?;
+        // A name that now points inward also ends the watch made when it didn't.
+        if let Err(e) = require_public(&config.host, app.allow_private).await {
+            self.unwatch(app, |key| *key == (user, id)).await;
+            return Err(e);
+        }
         config.password =
             secrets::reveal_with(&space.secrets, &config.password, &Use::imap(&config.host)).map_err(text)?;
 
@@ -235,6 +265,7 @@ impl Sync {
                     });
                 }
                 folders.sort_by_key(|folder| !folder.inbox);
+                folders.truncate(MOST_FOLDERS);
                 Ok(folders)
             })
             .await?;
@@ -362,14 +393,23 @@ impl Sync {
     /// Bodies of recent mail, then older mail, a batch at a time.
     async fn bulk(&mut self, app: &App, targets: &[Target]) -> Stopped {
         let deadline = Instant::now() + PASS_EVERY;
+        // News waits this long, so that busy inboxes can't stop downloading altogether.
+        let heed = Instant::now() + BULK_AT_LEAST;
+        // A different account goes first each time, so none is always last.
+        self.turn = self.turn.wrapping_add(1);
         for (older, inbox) in [(false, true), (false, false), (true, true), (true, false)] {
-            for target in targets {
+            for target in targets.iter().cycle().skip(self.turn % targets.len().max(1)).take(targets.len()) {
                 for folder in target.folders.iter().filter(|f| f.inbox == inbox && (older || f.bodies)) {
-                    let outcome = if older {
-                        self.older_mail(app, target, folder, deadline).await
-                    } else {
-                        self.bodies(app, target, folder, deadline).await
+                    let work = async {
+                        if older {
+                            self.older_mail(app, target, folder, (heed, deadline)).await
+                        } else {
+                            self.bodies(app, target, folder, (heed, deadline)).await
+                        }
                     };
+                    let outcome = timeout_at(deadline + SLOWEST_BATCH, work)
+                        .await
+                        .unwrap_or_else(|_| Err("the mail server is too slow".into()));
                     let what = format!(
                         "user {}, account {}, downloading {}",
                         target.user, target.account, folder.path
@@ -390,7 +430,7 @@ impl Sync {
         app: &App,
         target: &Target,
         mailbox: &Mailbox,
-        deadline: Instant,
+        until: (Instant, Instant),
     ) -> Result<Stopped, String> {
         let (user, account, folder) = (target.user, target.account, mailbox.id);
         loop {
@@ -400,7 +440,7 @@ impl Sync {
             if wanted.is_empty() || !may_download(app, target).await {
                 return Ok(Stopped::Done);
             }
-            if interrupted(app, deadline).await {
+            if interrupted(app, until).await {
                 return Ok(Stopped::Interrupted);
             }
             let bodies = fetch_bodies_ahead(&target.config, &mailbox.path, &wanted, BODY_BYTES)
@@ -420,7 +460,7 @@ impl Sync {
         app: &App,
         target: &Target,
         mailbox: &Mailbox,
-        deadline: Instant,
+        until: (Instant, Instant),
     ) -> Result<Stopped, String> {
         let folder = mailbox.id;
         let mut progress = target.sql(move |db| store::progress(db, folder)).await?;
@@ -432,15 +472,18 @@ impl Sync {
             if !may_download(app, target).await {
                 break;
             }
-            if interrupted(app, deadline).await {
+            if interrupted(app, until).await {
                 return Ok(Stopped::Interrupted);
             }
-            let (next, added) = older_batch(target, mailbox, &uids, older).await?;
+            let (next, added, waiting) = older_batch(target, mailbox, &uids, older).await?;
             progress.older = Some(next);
             let saved = progress.clone();
             target.sql(move |db| store::save_progress(db, folder, &saved)).await?;
             if added > 0 {
                 target.announce(mailbox, None);
+            }
+            if waiting {
+                break;
             }
         }
         Ok(Stopped::Done)
@@ -468,7 +511,7 @@ async fn arrivals(target: &Target, look: &mut Look, uid_validity: u32) -> Result
     } else if progress.older.is_none() {
         // The first look: the newest mail now, the rest in the background.
         let uids = newest_first(target, &look.folder.path).await?;
-        let (older, added) = older_batch(target, &look.folder, &uids, u32::MAX).await?;
+        let (older, added, _) = older_batch(target, &look.folder, &uids, u32::MAX).await?;
         progress.next = status.uid_next;
         progress.older = Some(older);
         look.changed |= added > 0;
@@ -514,20 +557,34 @@ async fn newest_first(target: &Target, path: &str) -> Result<Vec<u32>, String> {
 }
 
 /// Stores one batch of the mail numbered below `older`. Returns where the next
-/// batch starts (0 if this was the last) and how many emails were new.
-async fn older_batch(target: &Target, mailbox: &Mailbox, uids: &[u32], older: u32) -> Result<(u32, usize), String> {
+/// batch starts (0 if this was the last), how many emails were new, and whether
+/// it has to wait for a change that hasn't reached the mail server yet.
+async fn older_batch(
+    target: &Target,
+    mailbox: &Mailbox,
+    uids: &[u32],
+    older: u32,
+) -> Result<(u32, usize, bool), String> {
     let chunk: Vec<u32> = uids.iter().copied().filter(|&uid| uid < older).take(BATCH as usize).collect();
-    let Some(&lowest) = chunk.last() else { return Ok((0, 0)) };
-    let next = if uids.last() == Some(&lowest) { 0 } else { lowest };
+    let Some(&lowest) = chunk.last() else { return Ok((0, 0, false)) };
     let (account, folder, path) = (target.account, mailbox.id, mailbox.path.clone());
-    if !target.sql(move |db| store::missing(db, account, folder, &path, &chunk)).await? {
-        return Ok((next, 0));
+    let (wanted, held) = target.sql(move |db| store::missing(db, account, folder, &path, &chunk)).await?;
+    let mut added = 0;
+    if wanted {
+        let messages =
+            fetch_since(&target.config, &mailbox.path, lowest, BATCH).await.map_err(|e| e.to_string())?;
+        let path = mailbox.path.clone();
+        added = target
+            .sql(move |db| store::store_summaries(db, account, folder, &path, &messages))
+            .await?
+            .added;
     }
-    let messages =
-        fetch_since(&target.config, &mailbox.path, lowest, BATCH).await.map_err(|e| e.to_string())?;
-    let path = mailbox.path.clone();
-    let stored = target.sql(move |db| store::store_summaries(db, account, folder, &path, &messages)).await?;
-    Ok((next, stored.added))
+    // Nothing comes back for these, so they mustn't be passed over.
+    Ok(match held {
+        Some(held) => (held.saturating_add(1).min(older), added, true),
+        None if uids.last() == Some(&lowest) => (0, added, false),
+        None => (lowest, added, false),
+    })
 }
 
 /// False if this user's storage is getting full, or they're no longer to be synced.
@@ -538,11 +595,12 @@ async fn may_download(app: &App, target: &Target) -> bool {
 }
 
 /// Pauses between batches, and for as long as the AI is answering, as both need
-/// the one processor. True if there's something more pressing to do.
-async fn interrupted(app: &App, deadline: Instant) -> bool {
+/// the one processor. True if there's something more pressing to do: news (from
+/// `heed` on), or the next pass being due.
+async fn interrupted(app: &App, (heed, deadline): (Instant, Instant)) -> bool {
     loop {
         tokio::select! {
-            _ = app.wake.notified() => return true,
+            _ = app.wake.notified(), if Instant::now() >= heed => return true,
             _ = sleep(PAUSE) => {}
         }
         if Instant::now() >= deadline {
@@ -565,6 +623,8 @@ pub async fn run(app: Arc<App>) {
                 _ = tokio::time::sleep_until(started + PASS_EVERY) => {}
             }
         }
+        // A server that reports news without end can't keep passes running back to back.
+        tokio::time::sleep_until(started + BULK_AT_LEAST).await;
         sleep(SETTLE).await;
     }
 }

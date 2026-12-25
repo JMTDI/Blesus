@@ -84,7 +84,7 @@ async fn emails_are_stored_as_the_browser_stores_them_and_only_once() {
             let stored = store_summaries(db, 1, folder, "INBOX", &mail)?;
             assert_eq!((stored.added, stored.held), (2, Some(3)));
             assert_eq!(store_summaries(db, 1, folder, "INBOX", &mail)?.added, 0);
-            assert!(!missing(db, 1, folder, "INBOX", &[1, 2, 3])?);
+            assert_eq!(missing(db, 1, folder, "INBOX", &[1, 2, 3])?, (false, Some(3)), "3 waits for the move");
 
             let row = select(db, "SELECT * FROM messages WHERE imap_uid = 1").remove(0);
             assert_eq!(row["subject_normalized"], "hello 1");
