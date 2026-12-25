@@ -1,4 +1,4 @@
-// Shows the email a notification was about.
+// Shows the email a notification or search result is about.
 
 import type { MailTarget } from "@/lib/ipc";
 import { useAccountsStore } from "@/stores/accounts";
@@ -8,9 +8,18 @@ import { useUiStore } from "@/stores/ui";
 const LOAD_TIMEOUT_MS = 8000;
 let cancelPending: (() => void) | undefined;
 
+// The folder being opened from a search, so the search stays behind the email.
+let searchKeptFor: number | null = null;
+
+/** Asked by the list when its folder changes: leave the search as it is? */
+export const keepsSearch = (folderId: number | null | undefined) => searchKeptFor === folderId;
+export const forgetKeptSearch = () => {
+  searchKeptFor = null;
+};
+
 export function openMail(
   { accountId, folderPath, uid }: MailTarget,
-  { stayInAllInboxes = false } = {},
+  { stayInAllInboxes = false, keepSearch = false } = {},
 ): void {
   const accounts = useAccountsStore.getState();
   const folder = accounts.folders.find((f) => f.accountId === accountId && f.path === folderPath);
@@ -19,8 +28,11 @@ export function openMail(
   const ui = useUiStore.getState();
   ui.closeSettings();
   ui.setStarredView(false);
-  if (!stayInAllInboxes) ui.setAllInboxes(false);
-  ui.setListQuery("");
+  // The lock screen of a protected folder isn't shown over All inboxes.
+  const locked = ui.protectedFolderIds.has(folder.id) && !ui.unlockedFolderIds.has(folder.id);
+  if (!stayInAllInboxes || locked) ui.setAllInboxes(false);
+  if (!keepSearch) ui.setListQuery("");
+  else if (folder.id !== accounts.activeFolderId) searchKeptFor = folder.id;
   ui.setActiveCategory("all");
   ui.selectThread(null);
   if (accounts.activeAccountId !== accountId) accounts.setActiveAccount(accountId);
@@ -39,7 +51,9 @@ export function openMail(
     return true;
   };
   if (select()) return;
+  let waiting = true;
   const stop = () => {
+    waiting = false;
     unsubscribe();
     window.clearTimeout(timer);
   };
@@ -48,4 +62,14 @@ export function openMail(
   });
   const timer = window.setTimeout(stop, LOAD_TIMEOUT_MS);
   cancelPending = stop;
+
+  // Older than what the list loads: show it from the saved copy instead.
+  void useThreadsStore
+    .getState()
+    .openStored(folder, uid)
+    .then((found) => {
+      if (!found || !waiting || useAccountsStore.getState().activeFolderId !== folder.id) return;
+      stop();
+      useUiStore.getState().selectThread(uid);
+    });
 }

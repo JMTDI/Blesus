@@ -1752,6 +1752,16 @@ async function insertMessageRows(db: Database, inputs: UpsertMessageInput[]): Pr
   );
 }
 
+/** One stored message, to show an email that the list hasn't loaded. */
+export async function getMessageSummary(folderId: number, imapUid: number): Promise<StoredMessageSummary | null> {
+  const db = await getDb();
+  const rows = await db.select<StoredMessageSummary[]>(
+    `SELECT ${SUMMARY_COLUMNS} FROM messages WHERE folder_id = $1 AND imap_uid = $2`,
+    [folderId, imapUid],
+  );
+  return rows[0] ?? null;
+}
+
 export async function listMessagesForFolder(
   folderId: number,
   limit = 50,

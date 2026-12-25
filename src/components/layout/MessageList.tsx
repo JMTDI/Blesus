@@ -25,7 +25,7 @@ import { CategoryTabs } from "@/components/mail/CategoryTabs";
 import { MessageRow } from "@/components/mail/MessageRow";
 import { useAllInboxes } from "@/components/layout/useAllInboxes";
 import { useShowingAllInboxes } from "@/lib/allInboxes";
-import { openMail } from "@/lib/openMail";
+import { forgetKeptSearch, keepsSearch, openMail } from "@/lib/openMail";
 import {
   RowContextMenu,
   type ContextMenuState,
@@ -257,33 +257,10 @@ export function MessageList() {
   }
 
   function openHit(hit: SearchHit) {
-    const accounts = useAccountsStore.getState();
-    const folder = accounts.folders.find(
-      (f) => f.accountId === hit.accountId && f.path === hit.folderPath,
+    openMail(
+      { accountId: hit.accountId, folderPath: hit.folderPath, uid: hit.imapUid },
+      { keepSearch: true, stayInAllInboxes: true },
     );
-    if (folder) {
-      accounts.setActiveAccount(hit.accountId);
-      accounts.setActiveFolder(folder.id);
-      const synthetic: Thread = {
-        id: hit.imapUid,
-        accountId: hit.accountId,
-        folderId: folder.id,
-        subject: hit.subject ?? "(no subject)",
-        snippet: hit.snippet ?? "",
-        participants: [hit.fromAddress ?? "Unknown"],
-        messageCount: 1,
-        hasUnread: false,
-        isPinned: !!(hit.isStarred),
-        hasAttachments: false,
-        lastMessageAt: (hit.receivedAt ?? 0) * 1000,
-        category: null,
-        messages: [],
-      };
-      useThreadsStore.getState().ensureThread(synthetic);
-    } else {
-      accounts.setActiveAccount(hit.accountId);
-    }
-    useUiStore.getState().selectThread(hit.imapUid);
   }
 
   function handleStarHit(hit: SearchHit) {
@@ -340,13 +317,14 @@ export function MessageList() {
     }
     // Changing folder should drop any bulk selection and search query from the previous folder.
     clearSelection();
-    setListQuery("");
+    if (!keepsSearch(activeFolder?.id)) setListQuery("");
   }, [activeAccountId, activeFolder?.id, activeFolder?.path, fetchFolder, clearSelection, setThreads, setListQuery]);
 
   // Also clear search query whenever activeFolderId changes (covers cases where
   // activeFolder object reference doesn't change but the folder ID does).
   useEffect(() => {
-    setListQuery("");
+    if (!keepsSearch(activeFolderId)) setListQuery("");
+    forgetKeptSearch();
   }, [activeFolderId, setListQuery]);
 
   // Load all starred messages from DB when the starred view is activated.

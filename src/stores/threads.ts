@@ -13,6 +13,7 @@ import {
   getAccount,
   getAccountSecrets,
   listMessagesForFolder,
+  getMessageSummary,
   listAllStarredMessages,
   listConversationMessages,
   normalizeSubject,
@@ -140,6 +141,8 @@ interface ThreadsState {
   /** Marks every message in a folder as read, loaded or not. */
   markFolderRead: (folder: MailFolder) => Promise<void>;
   ensureThread: (thread: Thread) => void;
+  /** Lists a stored message so it can be opened. False if it isn't stored. */
+  openStored: (folder: MailFolder, uid: number) => Promise<boolean>;
   trashMessage: (accountId: number, folderPath: string, uid: number) => Promise<void>;
   trashMessages: (accountId: number, messages: Array<{ folderPath: string; uid: number }>) => Promise<void>;
   emptyTrash: (accountId: number, folderPath: string, folderId: number) => Promise<void>;
@@ -210,6 +213,24 @@ function saveMergeGroups(groups: string[][]): void {
   try {
     localStorage.setItem(MERGE_GROUPS_KEY, JSON.stringify(groups));
   } catch { /* quota — ignore */ }
+}
+
+/**
+ * An email opened from outside the list, a search result say. It's often older
+ * than what the folder loads, so reloads have to put it back while it's open.
+ */
+let opened: Thread | null = null;
+
+function keepOpened(threads: Thread[]): Thread[] {
+  const kept = opened;
+  if (!kept || useUiStore.getState().selectedThreadId !== kept.id) return threads;
+  if (useAccountsStore.getState().activeFolderId !== kept.folderId) return threads;
+  const home = threads.find((t) => t.folderId === kept.folderId && t.messages.some((m) => m.uid === kept.id));
+  if (!home) return [...threads.filter((t) => t.id !== kept.id), kept];
+  // It turned out to belong to a conversation in the list: show that instead.
+  if (home.id !== kept.id) queueMicrotask(() => useUiStore.getState().selectThread(home.id));
+  opened = home.id === kept.id ? home : null;
+  return threads;
 }
 
 /**
@@ -850,7 +871,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         if (cached.length > 0 && !isStale()) {
           const rawPhase1 = groupMessagesIntoThreads(cached, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
           set({
-            threads: applyMergeGroups(rawPhase1, get().mergeGroups, get().standaloneUids),
+            threads: keepOpened(applyMergeGroups(rawPhase1, get().mergeGroups, get().standaloneUids)),
             rawThreads: rawPhase1,
             error: null,
           });
@@ -1011,7 +1032,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
               get().threads.filter((t) => t.folderId === folderId).map((t) => [t.id, t.snippet]),
             );
             set({
-              threads: threads.map((t) => ({ ...t, snippet: t.snippet || (known.get(t.id) ?? "") })),
+              threads: keepOpened(threads.map((t) => ({ ...t, snippet: t.snippet || (known.get(t.id) ?? "") }))),
               loading: false,
             });
           } else {
@@ -1046,7 +1067,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
               return listMessagesForFolder(folderId, dbReadLimit).then((all) => {
                 if (isStale()) return;
                 const rawPurge = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-                set({ threads: applyMergeGroups(rawPurge, get().mergeGroups, get().standaloneUids), rawThreads: rawPurge });
+                set({ threads: keepOpened(applyMergeGroups(rawPurge, get().mergeGroups, get().standaloneUids)), rawThreads: rawPurge });
               });
             }
           })
@@ -1056,7 +1077,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
           const all = await listMessagesForFolder(folderId, dbReadLimit);
           if (all.length > 0 && !isStale()) {
             const rawSync = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-            set({ threads: applyMergeGroups(rawSync, get().mergeGroups, get().standaloneUids), rawThreads: rawSync });
+            set({ threads: keepOpened(applyMergeGroups(rawSync, get().mergeGroups, get().standaloneUids)), rawThreads: rawSync });
             // If DB returned fewer rows than the limit the DB is fully
             // covered — no more rows exist. Fast-forward pageCountByFolder
             // so the oldest-first auto-pager jumps straight to the IMAP
@@ -1184,7 +1205,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
                       const gapFilled = await listMessagesForFolder(folderId, newLimit);
                       if (gapFilled.length > 0 && !isStale()) {
                         const rawGap = groupMessagesIntoThreads(gapFilled, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-                        set({ threads: applyMergeGroups(rawGap, get().mergeGroups, get().standaloneUids), rawThreads: rawGap });
+                        set({ threads: keepOpened(applyMergeGroups(rawGap, get().mergeGroups, get().standaloneUids)), rawThreads: rawGap });
                       }
                     } catch { /* best-effort */ }
                   }
@@ -1279,7 +1300,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         const all = await listMessagesForFolder(folderId, 1000);
         const rawUnread = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
         set({
-          threads: applyMergeGroups(rawUnread, get().mergeGroups, get().standaloneUids),
+          threads: keepOpened(applyMergeGroups(rawUnread, get().mergeGroups, get().standaloneUids)),
           rawThreads: rawUnread,
           loadingMore: false,
         });
@@ -1344,7 +1365,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         const all = await listMessagesForFolder(folderId, Math.max(dbFloor, (currentPage + 1) * PAGE_SIZE * 4));
         const rawMore = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
         set({
-          threads: applyMergeGroups(rawMore, get().mergeGroups, get().standaloneUids),
+          threads: keepOpened(applyMergeGroups(rawMore, get().mergeGroups, get().standaloneUids)),
           rawThreads: rawMore,
           loadingMore: false,
           hasMore: summaries.length >= PAGE_SIZE,
@@ -1374,7 +1395,16 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     }
   },
 
-  setThreads: (threads) => set({ threads }),
+  setThreads: (threads) => set({ threads: keepOpened(threads) }),
+
+  openStored: async (folder, uid) => {
+    const row = await getMessageSummary(folder.id, uid);
+    const [thread] = row ? groupMessagesIntoThreads([row], folder.accountId, folder.id) : [];
+    if (!thread) return false;
+    opened = thread;
+    get().ensureThread(thread);
+    return true;
+  },
 
   ensureThread: (thread) =>
     set((state) => {
@@ -1606,6 +1636,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   },
 
   trashMessage: async (accountId, folderPath, uid) => {
+    // Not to be put back by the next reload.
+    if (opened?.accountId === accountId && opened.id === uid) opened = null;
     console.log(`[trashMessage] uid=${uid} folder="${folderPath}"`);
     // Sent-log entries use a negative synthetic UID (0 - sent_log.id).
     // They have no IMAP representation, so just delete the DB row and remove
@@ -1689,6 +1721,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
   trashMessages: async (accountId, msgs) => {
     if (msgs.length === 0) return;
+    if (opened?.accountId === accountId && msgs.some((m) => m.uid === opened!.id)) opened = null;
     console.log(`[trashMessages] ${msgs.length} messages:`, msgs.map((m) => `${m.folderPath}:${m.uid}`));
     const { folders } = useAccountsStore.getState();
     const account = await getAccount(accountId);

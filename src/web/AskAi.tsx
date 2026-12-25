@@ -95,7 +95,7 @@ export function AskAi({ question, search, auto }: { question: string; search: st
                 <li key={`${source.accountId}:${source.folderPath}:${source.uid}`}>
                   <button
                     type="button"
-                    onClick={() => openMail(source)}
+                    onClick={() => openMail(source, { keepSearch: true, stayInAllInboxes: true })}
                     className="w-full truncate text-left text-[12px] text-secondary hover:text-primary"
                   >
                     {addressName(source.from) || source.from} · {source.subject}
