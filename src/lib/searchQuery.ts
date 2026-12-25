@@ -77,6 +77,9 @@ export function hasFilters(q: SearchQuery): boolean {
   );
 }
 
+/** Leaves the mail of switched-off accounts out of a query over `search_index si`. */
+export const ACCOUNT_ON = "si.account_id NOT IN (SELECT id FROM accounts WHERE is_enabled = 0)";
+
 /**
  * The filters as SQL over `search_index si` and `messages m`. `bind` adds a
  * parameter and returns its placeholder.

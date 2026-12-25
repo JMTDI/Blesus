@@ -154,6 +154,8 @@ function orderFolders(folders: MailFolder[]): MailFolder[] {
 interface AccountsState {
   workspaces: Workspace[];
   accounts: Account[];
+  /** How many accounts are switched off, and so missing from `accounts`. */
+  accountsOff: number;
   folders: MailFolder[];
   activeAccountId: number | null;
   activeFolderId: number | null;
@@ -219,6 +221,7 @@ async function imapConfigFor(
 export const useAccountsStore = create<AccountsState>((set, get) => ({
   workspaces: [DEFAULT_WORKSPACE],
   accounts: [],
+  accountsOff: 0,
   folders: [],
   activeAccountId: null,
   activeFolderId: null,
@@ -227,7 +230,9 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
   loadAccounts: async () => {
     set({ loading: true });
     try {
-      const rows = await listAccounts();
+      // Switched-off accounts stay out of the store, so nothing syncs or shows them.
+      const all = await listAccounts();
+      const rows = all.filter((r) => r.is_enabled);
       const accounts = rows.map(accountFromStored);
 
       // Try persisted folders first (cold-start instant). Fall back to
@@ -255,6 +260,7 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
 
       set({
         accounts,
+        accountsOff: all.length - rows.length,
         folders,
         activeAccountId: nextAccountId,
         activeFolderId: inbox?.id ?? null,
@@ -344,6 +350,8 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
       const ordered = orderFolders(mapped);
 
       set((state) => {
+        // The account may have been switched off while its folders loaded.
+        if (!state.accounts.some((a) => a.id === accountId)) return {};
         const others = state.folders.filter((f) => f.accountId !== accountId);
         // Carry forward any unread count already in the store for this folder
         // (e.g. an optimistic adjustFolderUnread that fired before this

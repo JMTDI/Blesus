@@ -226,7 +226,7 @@ export function MessageList() {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [listQuery]);
+  }, [listQuery, accounts]);
 
   async function loadMoreSearchResults() {
     const q = listQuery.trim();
@@ -322,6 +322,9 @@ export function MessageList() {
       // never linger while the new folder loads.
       setThreads([]);
       fetchFolder(activeAccountId, activeFolder.path, activeFolder.id);
+    } else {
+      // Every account is switched off or removed: nothing to list.
+      setThreads([]);
     }
     // Changing folder should drop any bulk selection and search query from the previous folder.
     clearSelection();
@@ -337,7 +340,7 @@ export function MessageList() {
   // Load all starred messages from DB when the starred view is activated.
   useEffect(() => {
     if (starredView) void fetchAllStarred();
-  }, [starredView, fetchAllStarred]);
+  }, [starredView, fetchAllStarred, accounts]);
 
   // When the user picks "Oldest first" we need all messages loaded so the
   // truly oldest ones appear at the top rather than just the oldest of the

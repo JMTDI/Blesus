@@ -499,7 +499,7 @@ export async function extractAllAttachments(
   const accounts = await listAccounts().catch(() => []);
   for (const account of accounts) {
     if (signal?.aborted) return;
-    if (account.is_send_only) continue;
+    if (account.is_send_only || !account.is_enabled) continue;
 
     const folders = await listFoldersForAccount(account.id).catch(() => []);
     for (const folder of folders) {

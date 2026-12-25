@@ -13,6 +13,7 @@ import {
   getAccount,
   getAccountSecrets,
   insertSentLog,
+  listFoldersForAccount,
   upsertContact,
   parseNameEmail,
   type DraftMode,
@@ -95,10 +96,13 @@ export async function executeOutgoingSend(
     }
   }
 
-  const sentFolder = useAccountsStore
-    .getState()
-    .folders.find((f) => f.accountId === saveToSentAccount.id && f.specialUse === "sent");
-  const saveToSent: SaveToSent | null = sentFolder
+  // A switched-off account isn't in the store, and its scheduled mail still goes out.
+  const sentPath =
+    useAccountsStore
+      .getState()
+      .folders.find((f) => f.accountId === saveToSentAccount.id && f.specialUse === "sent")?.path ??
+    (await listFoldersForAccount(saveToSentAccount.id)).find((f) => f.special_use === "sent")?.path;
+  const saveToSent: SaveToSent | null = sentPath
     ? {
         imap: {
           host: saveToSentAccount.imap_host,
@@ -107,7 +111,7 @@ export async function executeOutgoingSend(
           password: saveToSentSecrets.imapPassword,
           security: saveToSentAccount.imap_security,
         },
-        folder: sentFolder.path,
+        folder: sentPath,
       }
     : null;
 

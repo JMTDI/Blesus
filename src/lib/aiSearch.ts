@@ -6,7 +6,7 @@
 // attachment text too.
 
 import { htmlToText } from "./preview.ts";
-import { filterConditions, parseSearchQuery } from "./searchQuery.ts";
+import { ACCOUNT_ON, filterConditions, parseSearchQuery } from "./searchQuery.ts";
 
 export type Select = <T>(sql: string, params?: unknown[]) => Promise<T>;
 
@@ -156,6 +156,7 @@ export async function findEmails(select: Select, question: string, options: Opti
     const params = [...start];
     const bind = (value: unknown) => `$${params.push(value)}`;
     const conditions = [
+      ACCOUNT_ON,
       ...filterConditions({ ...query, text: "" }, bind),
       ...SKIPPED.map((name) => `lower(si.folder_path) NOT LIKE '%${name}%'`),
       ...excluded.map((f) => `NOT (si.account_id = ${bind(f.accountId)} AND si.folder_path = ${bind(f.folderPath)})`),

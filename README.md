@@ -38,6 +38,7 @@ no cloud, no tracking.**
 - **Confirm before send** guard (optional modal)
 - Auto-appends to Sent folder after successful delivery
 - **Send-only accounts** — appear in the From selector without an inbox
+- **Turn accounts off and on** — a switched-off account keeps its settings and mail but stops syncing and is hidden until you turn it on again
 
 ### Composer
 - **Rich text editor** (TipTap): bold, italic, underline, strikethrough, text/background color, font family, font size, headings, bullet & numbered lists, blockquotes, code blocks, horizontal rule, links, inline images

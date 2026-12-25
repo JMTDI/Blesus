@@ -2,7 +2,7 @@ import Database from "@tauri-apps/plugin-sql";
 import { ipc, type MessageBody } from "@/lib/ipc";
 import type { MailAction, QueuedAction } from "@/lib/offlineQueue";
 import { makePreview } from "@/lib/preview";
-import { filterConditions, hasFilters, parseSearchQuery } from "@/lib/searchQuery";
+import { ACCOUNT_ON, filterConditions, hasFilters, parseSearchQuery } from "@/lib/searchQuery";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the canonical subject for threading.
  *  Must stay in sync with the same regex in MessageView.tsx. */
@@ -65,6 +65,8 @@ export interface StoredAccount {
   is_send_only: number; // SQLite integer boolean
   /** True when this account only receives mail and should not appear in the compose From dropdown. */
   is_imap_only: number; // SQLite integer boolean
+  /** False when the account is switched off: kept, but left out of the app. */
+  is_enabled: number; // SQLite integer boolean
 }
 
 export interface AccountInput {
@@ -161,10 +163,19 @@ export async function listAccounts(): Promise<StoredAccount[]> {
             imap_username, smtp_mode, smtp_host, smtp_port, smtp_security,
             smtp_username, resend_from_address, signature_html, created_at,
             COALESCE(is_send_only, 0) AS is_send_only,
-            COALESCE(is_imap_only, 0) AS is_imap_only
+            COALESCE(is_imap_only, 0) AS is_imap_only,
+            is_enabled
        FROM accounts
        ORDER BY sort_order ASC, id ASC`,
   );
+}
+
+export async function setAccountEnabled(id: number, enabled: boolean): Promise<void> {
+  const db = await getDb();
+  await db.execute("UPDATE accounts SET is_enabled = $2, updated_at = unixepoch() WHERE id = $1", [
+    id,
+    enabled ? 1 : 0,
+  ]);
 }
 
 /** Persist a new sidebar order. Caller passes the full account list in the
@@ -192,7 +203,8 @@ export async function getAccount(id: number): Promise<StoredAccount | null> {
             imap_username, smtp_mode, smtp_host, smtp_port, smtp_security,
             smtp_username, resend_from_address, signature_html, created_at,
             COALESCE(is_send_only, 0) AS is_send_only,
-            COALESCE(is_imap_only, 0) AS is_imap_only
+            COALESCE(is_imap_only, 0) AS is_imap_only,
+            is_enabled
        FROM accounts WHERE id = $1`,
     [id],
   );
@@ -1397,7 +1409,7 @@ export async function searchMessages(
     const params: unknown[] = [];
     const bind = (value: unknown) => `$${params.push(value)}`;
     const match = useFts ? [`search_fts MATCH ${bind(`"${q.text.replace(/"/g, '""')}"`)}`] : [];
-    const where = [...match, ...filterConditions(useFts ? { ...q, text: "" } : q, bind)];
+    const where = [...match, ACCOUNT_ON, ...filterConditions(useFts ? { ...q, text: "" } : q, bind)];
     return { bind, params, where: where.join(" AND ") };
   }
   const from = `${useFts ? "search_fts JOIN search_index si ON si.id = search_fts.rowid" : "search_index si"}
@@ -1800,6 +1812,7 @@ export async function listAllStarredMessages(limit = 500): Promise<StoredMessage
   return db.select<StoredMessageSummary[]>(
     `SELECT ${SUMMARY_COLUMNS} FROM messages
       WHERE is_starred = 1
+        AND account_id NOT IN (SELECT id FROM accounts WHERE is_enabled = 0)
       ORDER BY received_at DESC NULLS LAST, imap_uid DESC
       LIMIT $1`,
     [limit],

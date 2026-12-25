@@ -25,6 +25,7 @@ function mailbox(mail: Mail[]): Select {
   db.exec(migration("09_attachments_indexed.sql"));
   db.exec(migration("10_attachment_text.sql"));
   db.exec(`ALTER TABLE search_index ADD COLUMN message_id_header TEXT;
+    CREATE TABLE accounts (id INTEGER PRIMARY KEY, is_enabled INTEGER);
     CREATE TABLE folders (id INTEGER PRIMARY KEY, account_id INTEGER, path TEXT);
     CREATE TABLE messages (account_id INTEGER, folder_id INTEGER, imap_uid INTEGER, is_bulk INTEGER,
       is_unread INTEGER, is_starred INTEGER, has_attachments INTEGER, subject TEXT, from_address TEXT,
@@ -33,6 +34,7 @@ function mailbox(mail: Mail[]): Select {
     (account_id, folder_path, imap_uid, subject, from_address, snippet, text_body, attachment_text, received_at)
     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`);
   db.exec("INSERT INTO folders VALUES (1, 1, 'INBOX')");
+  db.exec("INSERT INTO accounts VALUES (1, 1)");
   mail.forEach((m, i) => {
     const folder = m.folder ?? "INBOX";
     insert.run(folder, i + 1, m.subject, m.from, m.body.slice(0, 80), m.body, m.attachment ?? null, NOW - m.days * DAY);
@@ -130,6 +132,12 @@ test("follows filters and falls back to recent mail", async () => {
   const [from] = await ask("from:dana what's the door code?");
   assert.match(from!.passage, /4471/);
   assert.ok((await ask("anything new?")).length === 5);
+});
+
+test("doesn't read the mail of an account that's switched off", async () => {
+  const off = mailbox(real);
+  await off("UPDATE accounts SET is_enabled = 0");
+  assert.deepEqual(await findEmails(off, "wifi password", { now: NOW }), []);
 });
 
 test("asks about the words that matter, and quotes where they meet", () => {

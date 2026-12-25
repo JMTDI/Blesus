@@ -227,5 +227,11 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../../migrations/33_scheduled_send_claims.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 34,
+            description: "accounts can be switched off",
+            sql: include_str!("../../migrations/34_account_enabled.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }

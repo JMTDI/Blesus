@@ -927,6 +927,7 @@ function UnreadBadge({
 }
 
 function SidebarEmpty({ onAdd }: { onAdd: () => void }) {
+  const allOff = useAccountsStore((s) => s.accountsOff > 0 && s.accounts.length === 0);
   return (
     <div className="flex flex-col items-center text-center px-3 pt-10">
       <div
@@ -935,16 +936,16 @@ function SidebarEmpty({ onAdd }: { onAdd: () => void }) {
       >
         <Mail size={16} className="text-accent" />
       </div>
-      <p className="text-[12.5px] text-primary font-medium">No accounts</p>
+      <p className="text-[12.5px] text-primary font-medium">{allOff ? "Accounts are off" : "No accounts"}</p>
       <p className="text-[11.5px] text-muted mt-1 mb-3">
-        Add a mailbox to start using Blesus.
+        {allOff ? "Turn one on in Settings to see its mail." : "Add a mailbox to start using Blesus."}
       </p>
       <button
         type="button"
         onClick={onAdd}
         className="h-8 px-3 rounded-md bg-accent text-white text-[12px] font-medium hover:opacity-95"
       >
-        Add account
+        {allOff ? "Open settings" : "Add account"}
       </button>
     </div>
   );
