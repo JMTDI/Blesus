@@ -42,7 +42,7 @@ import { useComposerStore } from "@/stores/composer";
 import { Avatar } from "@/components/mail/Avatar";
 import { HtmlViewer } from "@/components/mail/HtmlViewer";
 import { addressName, formatDateStack } from "@/lib/time";
-import { deleteSearchIndexEntry, getAccount, getAccountSecrets, listConversationMessages, normalizeSubject, type ConversationMessage } from "@/lib/db";
+import { deleteSearchIndexEntry, getAccount, getAccountSecrets, listConversationMessages, listStoredFlags, normalizeSubject, type ConversationMessage } from "@/lib/db";
 import { ipc, type Attachment, type OutgoingAttachment, type UnsubscribeInfo } from "@/lib/ipc";
 import { toast } from "@/stores/toasts";
 import { useUndoStore } from "@/lib/undo";
@@ -261,6 +261,25 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
       setExpandedKey(null);
     }
   }, [selectedThreadId]);
+
+  // Mail deleted or moved in another app: drop it from the open conversation.
+  const reloaded = useThreadsStore((s) => s.reloaded);
+  useEffect(() => {
+    const { folders, activeFolderId } = useAccountsStore.getState();
+    const folder = folders.find((f) => f.id === activeFolderId);
+    if (!reloaded || !folder || folder.accountId !== threadAccountId) return;
+    let cancelled = false;
+    void listStoredFlags(folder.id).then((rows) => {
+      if (cancelled) return;
+      const there = new Set(rows.map((row) => row.imap_uid));
+      const shown = convMessagesRef.current;
+      const next = shown.filter((m) => m.uid < 0 || m.folderPath !== folder.path || there.has(m.uid));
+      if (next.length === shown.length) return;
+      setConvMessages(next);
+      if (next.length === 0) selectThread(null);
+    });
+    return () => { cancelled = true; };
+  }, [reloaded]);
 
   // Re-anchor effect: when fetchFolder rebuilds the thread list after a delete,
   // the selected thread's ID may change (or the thread may disappear entirely

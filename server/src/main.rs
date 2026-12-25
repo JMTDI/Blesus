@@ -9,6 +9,7 @@ mod net;
 mod push;
 mod space;
 mod sql;
+mod sync;
 mod totp;
 mod users;
 mod web;
@@ -21,7 +22,7 @@ use std::time::Instant;
 
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::OsRng;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Mutex, Notify, OnceCell};
 
 use crate::space::Space;
 use crate::users::{Limiter, User, Users};
@@ -41,6 +42,8 @@ pub struct App {
     /// Set when a model runs beside the server.
     ai: Option<ai::Ai>,
     push: push::Push,
+    /// Brings the next sync pass forward.
+    wake: Arc<Notify>,
 }
 
 impl App {
@@ -129,6 +132,7 @@ async fn start() -> Result<(), String> {
         allow_private: flag("BLESUS_ALLOW_PRIVATE_HOSTS"),
         started: Instant::now(),
         ai: ai::Ai::new(std::env::var("BLESUS_AI_URL").ok()),
+        wake: Arc::default(),
     });
 
     let web = PathBuf::from(env("BLESUS_WEB", "dist-web"));
@@ -139,6 +143,9 @@ async fn start() -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen}: {e}"))?;
     log::info!("Blesus server listening on {listen}");
     tokio::spawn(push::watch(app.clone()));
+    if env("BLESUS_SYNC", "") != "0" {
+        tokio::spawn(sync::run(app.clone()));
+    }
     let service = web::router(app, &web).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service)
         .with_graceful_shutdown(async {

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::net::require_public;
 use crate::space::Space;
 use crate::users::User;
-use crate::App;
+use crate::{sync, App};
 
 type Reply = Result<Value, String>;
 
@@ -267,10 +267,7 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
             .await,
         ),
         "imap_idle_start" => {
-            let events = space.events.clone();
-            let changed = move |event| {
-                let _ = events.send(("imap-update".into(), json!(event)));
-            };
+            let changed = sync::on_change(space, app.wake.clone());
             let (account, folder) = (call.arg("accountId")?, call.arg("folder")?);
             space.idle.clone().start(changed, account, call.imap().await?, folder).await;
             Ok(Value::Null)

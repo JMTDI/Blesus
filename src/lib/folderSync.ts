@@ -175,7 +175,10 @@ async function reconcile(config: ImapConfig, accountId: number, f: Folder, chang
   return complete;
 }
 
-async function updateCounts(accountId: number, folders: Folder[]): Promise<void> {
+async function updateCounts(
+  accountId: number,
+  folders: { folder: MailFolder; status: { unseen: number } }[],
+): Promise<void> {
   const waiting = new Set((await listPendingActions(accountId)).map((p) => p.action.folder));
   const unseen = new Map(
     folders.filter((f) => !waiting.has(f.folder.path)).map((f) => [f.folder.id, f.status.unseen]),
@@ -190,6 +193,11 @@ async function updateCounts(accountId: number, folders: Folder[]): Promise<void>
     });
     return any ? { folders: next } : state;
   });
+}
+
+/** The Starred list mixes folders, so it's redrawn after any change. */
+function showStarred(): void {
+  if (useUiStore.getState().starredView) void useThreadsStore.getState().fetchAllStarred(true);
 }
 
 async function pass(accountId: number): Promise<void> {
@@ -239,6 +247,7 @@ async function pass(accountId: number): Promise<void> {
   if (json !== stored) await setSetting(key, json);
   await updateCounts(accountId, readable);
 
+  if (changed.size > 0) showStarred();
   const open = useAccountsStore.getState().activeFolderId;
   if (open != null && changed.has(open)) await useThreadsStore.getState().reloadFolder(accountId, open);
 }
@@ -328,6 +337,47 @@ async function onServerChange({ accountId, folder: path }: ImapUpdateEvent): Pro
     .fetchFolder(accountId, folder.path, folder.id, { silent: true, rulesOnly: !viewing });
 }
 
+// ── Mail stored by the server ───────────────────────────────────────────────
+
+/** Sent by the web version's server when it has changed a folder's stored mail. */
+interface StoredEvent {
+  accountId: number;
+  folder: string;
+  unread: number | null;
+}
+
+let redraw: number | undefined;
+
+/** Reloads the open folder from the database, once it won't get in the way. */
+function showStored(folderId: number, delay = 500): void {
+  window.clearTimeout(redraw);
+  redraw = window.setTimeout(async () => {
+    const { folders, activeFolderId } = useAccountsStore.getState();
+    const folder = folders.find((f) => f.id === folderId);
+    // A folder opened later is read from the database then.
+    if (!folder || activeFolderId !== folderId) return;
+    try {
+      // Not while the user's own change is half made.
+      const waiting = (await listPendingActions(folder.accountId)).some((p) => p.action.folder === folder.path);
+      if (busy() || waiting || markReadInFlight.has(folderId)) showStored(folderId, 5_000);
+      else {
+        await useThreadsStore.getState().reloadFolder(folder.accountId, folderId);
+        showStarred();
+      }
+    } catch (err) {
+      console.warn("showing stored mail failed", err);
+    }
+  }, delay);
+}
+
+async function onStored({ accountId, folder: path, unread }: StoredEvent): Promise<void> {
+  const { folders, activeFolderId } = useAccountsStore.getState();
+  const folder = folders.find((f) => f.accountId === accountId && f.path === path);
+  if (!folder) return;
+  if (unread != null) await updateCounts(accountId, [{ folder, status: { unseen: unread } }]);
+  if (folder.id === activeFolderId) showStored(folder.id);
+}
+
 const accountIds = () =>
   useAccountsStore.getState().accounts.filter((a) => !a.isSendOnly).map((a) => a.id);
 
@@ -359,11 +409,23 @@ export function startFolderSync(): () => void {
     }
   }
 
+  const inboxes = (folders: MailFolder[]) =>
+    folders.filter((f) => f.id > 0 && f.specialUse === "inbox").map((f) => `${f.accountId}:${f.path}`).join();
   const unsubscribe = useAccountsStore.subscribe((state, previous) => {
-    if (state.activeFolderId !== previous.activeFolderId || state.folders.length !== previous.folders.length) watch();
     if (state.folders !== previous.folders) onStore();
+    if (state.activeFolderId !== previous.activeFolderId || inboxes(state.folders) !== inboxes(previous.folders)) watch();
+  });
+  // Sync was on hold while writing or in Settings, where passwords get changed.
+  const unsubscribeUi = useUiStore.subscribe((state, previous) => {
+    if (!previous.settingsOpen || state.settingsOpen) return;
+    syncAll();
+    watch();
+  });
+  const unsubscribeComposer = useComposerStore.subscribe((state, previous) => {
+    if (previous.open && !state.open) syncAll();
   });
   const unlisten = listen<ImapUpdateEvent>("imap-update", (event) => void onServerChange(event.payload));
+  const unlistenStored = listen<StoredEvent>("mail-stored", (event) => void onStored(event.payload));
   const timer = window.setInterval(tick, EVERY_MS);
   document.addEventListener("visibilitychange", syncAll);
   window.addEventListener("online", syncAll);
@@ -372,7 +434,11 @@ export function startFolderSync(): () => void {
 
   return () => {
     unsubscribe();
+    unsubscribeUi();
+    unsubscribeComposer();
     void unlisten.then((stop) => stop());
+    void unlistenStored.then((stop) => stop());
+    window.clearTimeout(redraw);
     window.clearInterval(timer);
     document.removeEventListener("visibilitychange", syncAll);
     window.removeEventListener("online", syncAll);

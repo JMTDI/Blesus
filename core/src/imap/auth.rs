@@ -34,7 +34,7 @@ fn key(config: &ImapConfig, password: &str) -> Key {
 /// Fails without troubling the server if this password was refused lately.
 pub fn check(config: &ImapConfig, password: &str) -> Result<()> {
     match refused().get(&key(config, password)) {
-        Some((times, at)) if at.elapsed() < PAUSES[(*times - 1).min(PAUSES.len() - 1)] => Err(Error::Auth(
+        Some((times, at)) if at.elapsed() < pause(*times) => Err(Error::Auth(
             "the mail server refused this password. Update it, or use Test connection to try again".into(),
         )),
         _ => Ok(()),
@@ -45,13 +45,21 @@ pub fn failed(config: &ImapConfig, password: &str) {
     match refused().entry(key(config, password)) {
         Entry::Occupied(mut entry) => {
             let (times, at) = entry.get_mut();
-            *times += 1;
-            *at = Instant::now();
+            // Logins tried side by side, or by hand meanwhile, are one
+            // refusal; only a retry after the pause lengthens the next one.
+            if at.elapsed() >= pause(*times) {
+                *times += 1;
+                *at = Instant::now();
+            }
         }
         Entry::Vacant(entry) => {
             entry.insert((1, Instant::now()));
         }
     }
+}
+
+fn pause(times: usize) -> Duration {
+    PAUSES[(times - 1).min(PAUSES.len() - 1)]
 }
 
 pub fn succeeded(config: &ImapConfig, password: &str) {
@@ -81,6 +89,8 @@ mod tests {
         };
         assert!(check(&config, "old").is_ok());
         failed(&config, "old");
+        failed(&config, "old");
+        assert_eq!(refused()[&key(&config, "old")].0, 1, "tries side by side count once");
         assert!(check(&config, "old").unwrap_err().to_string().starts_with("sign-in refused:"));
         assert!(check(&config, "new").is_ok());
         succeeded(&config, "old");

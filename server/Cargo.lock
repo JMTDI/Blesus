@@ -400,6 +400,7 @@ dependencies = [
  "hmac 0.12.1",
  "log",
  "p256",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

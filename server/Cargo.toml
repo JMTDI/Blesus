@@ -25,6 +25,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 base64 = "0.22"
 log = "0.4"
+regex = "1"
 env_logger = "0.11"
 web-push-native = { version = "0.6", default-features = false }
 p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }

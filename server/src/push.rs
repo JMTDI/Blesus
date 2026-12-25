@@ -148,14 +148,15 @@ pub async fn send_all(app: &App, to: &[Subscription], message: &Value) -> Result
     outcome
 }
 
-struct Account {
-    id: i64,
+pub struct Account {
+    pub id: i64,
     email: String,
     locked: bool,
-    config: Value,
+    pub config: Value,
 }
 
-async fn accounts(space: &Space) -> Result<Vec<Account>, String> {
+/// The accounts that receive mail and are switched on.
+pub async fn accounts(space: &Space) -> Result<Vec<Account>, String> {
     let rows = space
         .sql(|db| {
             db.select(
@@ -276,7 +277,10 @@ pub async fn check(app: &App) -> Result<(), String> {
         .for_each_concurrent(AT_ONCE, |(space, user, to, account)| async move {
             let id = account.id;
             if let Err(e) = check_account(app, &space, user, to, account).await {
-                log::warn!("notifications: user {user}, account {id}: {e}");
+                // A refused password is logged by the sync, not twice a minute.
+                if !e.starts_with("sign-in refused") {
+                    log::warn!("notifications: user {user}, account {id}: {e}");
+                }
             }
         })
         .await;

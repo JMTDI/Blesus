@@ -285,6 +285,8 @@ pub async fn fetch_messages(
 
     match first {
         Ok(Ok(rows)) => return Ok(rows),
+        // Asking again won't change the password.
+        Ok(Err(e @ Error::Auth(_))) => return Err(e),
         Ok(Err(e)) => {
             // Inner returned an error (not a timeout).  Retry once with a
             // fresh connection — many such errors are stale-session issues
@@ -1092,6 +1094,11 @@ pub(crate) async fn connect(config: &ImapConfig) -> Result<TlsSession> {
 /// `stall` is how long the server may stay silent; a connection that waits for
 /// news needs much longer than one that has asked a question.
 pub(crate) async fn connect_with(config: &ImapConfig, stall: Duration, respect_refusals: bool) -> Result<TlsSession> {
+    let password = secrets::reveal(&config.password, secrets::Use::imap(&config.host)).await?;
+    // Before connecting, so a refused password costs the server nothing.
+    if respect_refusals {
+        auth::check(config, &password)?;
+    }
     let stream = match config.security {
         ImapSecurity::Ssl => tls_handshake(&config.host, open_tcp(config, stall).await?).await?,
         ImapSecurity::StartTls => {
@@ -1106,7 +1113,7 @@ pub(crate) async fn connect_with(config: &ImapConfig, stall: Duration, respect_r
             return Err(Error::Config("Plain IMAP is not supported — choose SSL or STARTTLS".into()));
         }
     };
-    finish_login(stream, config, respect_refusals).await
+    finish_login(stream, config, &password).await
 }
 
 pub(crate) async fn open_tcp(config: &ImapConfig, stall: Duration) -> Result<Wire> {
@@ -1137,20 +1144,16 @@ pub(crate) async fn tls_handshake<S: AsyncRead + AsyncWrite + Unpin>(host: &str,
 async fn finish_login(
     stream: TlsStream<Wire>,
     config: &ImapConfig,
-    respect_refusals: bool,
+    password: &str,
 ) -> Result<TlsSession> {
-    let password = secrets::reveal(&config.password, secrets::Use::imap(&config.host)).await?;
-    if respect_refusals {
-        auth::check(config, &password)?;
-    }
     let client = async_imap::Client::new(stream);
-    match client.login(&config.username, &password).await {
+    match client.login(&config.username, password).await {
         Ok(session) => {
-            auth::succeeded(config, &password);
+            auth::succeeded(config, password);
             Ok(session)
         }
         Err((async_imap::error::Error::No(said), _)) if auth::is_about_the_password(&said) => {
-            auth::failed(config, &password);
+            auth::failed(config, password);
             Err(Error::Auth(said))
         }
         Err((e, _)) => Err(Error::Imap(format!("login: {e}"))),

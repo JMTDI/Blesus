@@ -91,9 +91,18 @@ On a phone the app shows one screen at a time, and the back button or swipe
 closes the one on top. Use the browser's **Add to Home Screen** to open it full
 screen like an app.
 
+## Background sync
+
+The server keeps every account's stored mail up to date, also when nobody has
+Blesus open: new mail and changes first (inbox before other folders), then
+bodies of recent mail (the newest 1000 per folder, up to 2 MB each, not Trash,
+Spam or locked folders), then headers of older mail. It works on one account at
+a time, pauses while the AI is answering, and stops bulk downloading once a user
+has used 60% of their storage. Attachments' text isn't read by the server.
+
 ## Limits
 
-- Mail is checked, and scheduled messages are sent, only while a tab is open.
+- Rules run, and scheduled messages are sent, only while a tab is open.
 - Notifications appear only while a tab is open, and not at all on phones.
 - Outlook and Hotmail accounts can't sign in (Blesus has no OAuth).
 - Whoever runs the server can read its users' mail and passwords.
@@ -109,6 +118,7 @@ screen like an app.
 | `BLESUS_BEHIND_PROXY` | `1` to take visitors' addresses from the proxy | off |
 | `BLESUS_ALLOW_PRIVATE_HOSTS` | `1` to allow mail servers on private networks | off |
 | `BLESUS_AI_URL` | A llama.cpp or other OpenAI-style server for **Ask AI** | off |
+| `BLESUS_SYNC` | `0` to turn background sync off | on |
 
 ## Develop
 

@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use tokio_stream::wrappers::BroadcastStream;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -372,16 +373,18 @@ async fn run(
 }
 
 /// Stops the mail server connections once a user's last tab has closed.
-struct Listening(Arc<Space>);
+struct Listening(Arc<Space>, Arc<Notify>);
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        let space = self.0.clone();
+        let (space, wake) = (self.0.clone(), self.1.clone());
         tokio::spawn(async move {
             // This tab's receiver is still counted while it is being dropped.
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             if space.events.receiver_count() == 0 {
                 space.idle.stop_all().await;
+                // The sync goes back to watching the inboxes.
+                wake.notify_one();
             }
         });
     }
@@ -393,7 +396,7 @@ async fn events(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Error> {
     let space = app.space(&user).await?;
     let receiver = space.events.subscribe();
-    let guard = Listening(space);
+    let guard = Listening(space, app.wake.clone());
     let stream = BroadcastStream::new(receiver).filter_map(move |message| {
         let _ = &guard;
         let event = message.ok().and_then(|(name, payload)| {

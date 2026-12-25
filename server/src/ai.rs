@@ -49,6 +49,11 @@ impl Ai {
         Some(Self { url: url.trim_end_matches('/').to_string(), slot: Arc::new(Semaphore::new(1)) })
     }
 
+    /// Whether an answer is being written.
+    pub fn busy(&self) -> bool {
+        self.slot.available_permits() == 0
+    }
+
     /// The answer as plain text, sent along as the model writes it.
     pub async fn answer(&self, question: Question) -> Result<Response, (StatusCode, String)> {
         let permit = self.slot.clone().try_acquire_owned().map_err(|_| {

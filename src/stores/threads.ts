@@ -89,6 +89,8 @@ interface ThreadsState {
   loadingMore: boolean;
   hasMore: boolean;
   error: string | null;
+  /** Counts reloads after mail changed elsewhere, for views that keep their own copy. */
+  reloaded: number;
   /** Redraws the open folder from what's stored. */
   reloadFolder: (accountId: number, folderId: number) => Promise<void>;
   /** Resolves false when the server refresh failed. */
@@ -114,7 +116,8 @@ interface ThreadsState {
     folderId: number,
   ) => Promise<void>;
   /** Load all starred messages from the local DB across all accounts into starredThreads. */
-  fetchAllStarred: () => Promise<void>;
+  /** `quietly` refreshes what's shown without the spinner. */
+  fetchAllStarred: (quietly?: boolean) => Promise<void>;
   setThreads: (threads: Thread[]) => void;
   togglePin: (id: number) => void;
   /**
@@ -810,6 +813,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   loadingMore: false,
   hasMore: false,
   error: null,
+  reloaded: 0,
   mergeGroups: loadMergeGroups(),
   standaloneUids: loadStandaloneUids(),
   convCounts: {},
@@ -830,7 +834,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const all = await listMessagesForFolder(folderId, Math.max(1000, pages * PAGE_SIZE * 4));
     if (useAccountsStore.getState().activeFolderId !== folderId) return;
     const raw = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-    set({ threads: keepOpened(applyMergeGroups(raw, get().mergeGroups, get().standaloneUids)), rawThreads: raw });
+    set((state) => ({
+      threads: keepOpened(applyMergeGroups(raw, get().mergeGroups, get().standaloneUids)),
+      rawThreads: raw,
+      reloaded: state.reloaded + 1,
+    }));
   },
 
   fetchFolder: async (accountId, folderPath, folderId, options) => {
@@ -1221,8 +1229,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     return true;
   },
 
-  fetchAllStarred: async () => {
-    set({ loading: true, error: null });
+  fetchAllStarred: async (quietly = false) => {
+    if (!quietly) set({ loading: true, error: null });
     try {
       const all = await listAllStarredMessages(500);
       // Group messages by (accountId, folderId) and thread each group.
