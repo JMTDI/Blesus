@@ -217,6 +217,13 @@ impl Users {
                account_id INTEGER NOT NULL,
                uid_next INTEGER NOT NULL,
                PRIMARY KEY (user_id, account_id)
+             );
+             -- Emails already pushed, so one that turns up again isn't.
+             CREATE TABLE IF NOT EXISTS announced (
+               user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               message TEXT NOT NULL,
+               at INTEGER NOT NULL,
+               PRIMARY KEY (user_id, message)
              );",
         )
         .map_err(text)?;
@@ -560,6 +567,19 @@ impl Users {
         Ok(())
     }
 
+    /// True unless this email was already announced to this person, in this
+    /// inbox or another of theirs.
+    pub fn first_notice(&self, user_id: i64, message_id: &str) -> bool {
+        let db = self.db();
+        let _ = db.execute("DELETE FROM announced WHERE at < ?1", [now() - 30 * 86400]);
+        db.execute(
+            "INSERT OR IGNORE INTO announced VALUES (?1, ?2, ?3)",
+            params![user_id, digest(message_id), now()],
+        )
+        // Better twice than not at all.
+        .map_or(true, |added| added == 1)
+    }
+
     /// Stops keeping track for everyone not in `watched`.
     pub fn forget_seen(&self, watched: &HashSet<i64>) -> Result<(), String> {
         let ids: Vec<String> = watched.iter().map(i64::to_string).collect();
@@ -639,6 +659,17 @@ mod tests {
         let path = std::env::temp_dir().join(format!("blesus-users-{name}-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         Users::open(&path).unwrap()
+    }
+
+    #[test]
+    fn an_email_is_announced_to_a_person_once() {
+        let users = users("announced");
+        let sam = users.create("sam", "correct horse battery", true).unwrap();
+        let kim = users.create("kim", "correct horse battery", false).unwrap();
+        assert!(users.first_notice(sam.id, "<a@example.com>"));
+        assert!(!users.first_notice(sam.id, "<a@example.com>"));
+        assert!(users.first_notice(sam.id, "<b@example.com>"));
+        assert!(users.first_notice(kim.id, "<a@example.com>"));
     }
 
     #[test]

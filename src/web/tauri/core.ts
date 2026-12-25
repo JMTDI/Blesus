@@ -1,7 +1,9 @@
 // Stands in for @tauri-apps/api/core: commands go to the server, except the
 // few that only make sense in the browser itself.
 
+import type { MailTarget } from "@/lib/ipc";
 import { download, request } from "../api";
+import { pushOn } from "../push";
 import { emit } from "./event";
 import icon from "../../../src-tauri/icons/128x128.png";
 
@@ -14,14 +16,18 @@ interface Mail {
   title: string;
   body: string;
   code?: string;
-  open: unknown;
+  open: MailTarget;
 }
 
 function notify({ title, body, code, open }: Mail): boolean {
+  // The server's push already tells this device about new mail in an inbox.
+  if (pushOn() && open.folderPath.toUpperCase() === "INBOX") return true;
   if (!("Notification" in window) || Notification.permission !== "granted") return false;
   let note: Notification;
   try {
-    note = new Notification(title, { body: code ? `${body} · click to copy` : body, icon });
+    // The tag keeps two open tabs from each showing one.
+    const tag = open.uid ? `${open.accountId}:${open.uid}` : undefined;
+    note = new Notification(title, { body: code ? `${body} · click to copy` : body, icon, tag });
   } catch {
     return false; // Android's browsers only allow these from a service worker.
   }

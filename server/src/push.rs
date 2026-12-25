@@ -198,12 +198,13 @@ fn sender(from: Option<&str>) -> String {
     if shown.is_empty() { "New email".to_string() } else { shown.chars().take(100).collect() }
 }
 
+fn unread_since(message: &MessageSummary, since: u32) -> bool {
+    message.uid >= since && !message.flags.iter().any(|flag| flag == "Seen")
+}
+
 /// The notifications for what has arrived since `since`, oldest first.
 fn notices(account: i64, email: &str, locked: bool, since: u32, mail: &[MessageSummary]) -> Vec<Value> {
-    let mut new: Vec<&MessageSummary> = mail
-        .iter()
-        .filter(|m| m.uid >= since && !m.flags.iter().any(|flag| flag == "Seen"))
-        .collect();
+    let mut new: Vec<&MessageSummary> = mail.iter().filter(|m| unread_since(m, since)).collect();
     new.sort_by_key(|m| m.uid);
     if new.len() > MOST_AT_ONCE {
         return vec![json!({
@@ -243,9 +244,13 @@ async fn check_account(app: &App, space: &Space, user: i64, to: &[Subscription],
     match app.users.seen(user, account.id) {
         Some(seen) if next > seen => {
             let limit = (next - seen).min(50);
-            let mail = fetch_messages(&config, "INBOX", limit, 0).await.map_err(text)?;
+            let mut mail = fetch_messages(&config, "INBOX", limit, 0).await.map_err(text)?;
             // Noted first: a push that fails isn't worth repeating mail for.
             app.users.set_seen(user, account.id, next)?;
+            // One email can reach two inboxes, or leave one and come back.
+            mail.retain(|m| {
+                unread_since(m, seen) && (m.message_id.is_empty() || app.users.first_notice(user, &m.message_id))
+            });
             for notice in notices(account.id, &account.email, account.locked, seen, &mail) {
                 send_all(app, to, &notice).await?;
             }
