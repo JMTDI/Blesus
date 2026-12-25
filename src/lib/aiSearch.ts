@@ -38,7 +38,7 @@ export interface Options {
  */
 const LENGTHS = [1600, 900, 600, 600, 600];
 
-const COMMON = new Set(
+export const COMMON = new Set(
   (
     "a about after all also am an and any anything are as at be been before being between both but by can could did " +
     "do does email emails find for from get got had has have how i if in inbox into is it its just last latest " +

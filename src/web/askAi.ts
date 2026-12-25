@@ -63,12 +63,20 @@ export async function askAi(
   }
   onSources(read);
   signal.throwIfAborted();
-  const response = await fetch("/api/ai/ask", {
-    method: "POST",
-    headers: { "X-Blesus": "1", "Content-Type": "application/json" },
-    body: JSON.stringify({ question, today: day(new Date()), emails }),
-    signal,
-  });
+  const body = JSON.stringify({ question, today: day(new Date()), emails });
+  let response: Response;
+  for (let attempt = 1; ; attempt++) {
+    response = await fetch("/api/ai/ask", {
+      method: "POST",
+      headers: { "X-Blesus": "1", "Content-Type": "application/json" },
+      body,
+      signal,
+    });
+    // The model answers one question at a time, and a dropped one takes a moment to stop.
+    if (response.status !== 429 || attempt >= 10) break;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    signal.throwIfAborted();
+  }
   if (!response.ok || !response.body) {
     const data = await response.json().catch(() => null);
     throw data?.error ?? `server error ${response.status}`;

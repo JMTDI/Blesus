@@ -59,7 +59,9 @@ under Settings → General → Combined inbox. Password-locked inboxes are left 
 
 ## AI search
 
-Search for anything, or type a question, then tap **Ask AI**. A small model on
+Search for anything, or type a question, then tap **Ask AI**. If an ordinary
+search finds nothing, misspelled words are first fixed from the words in your
+mail, and if there's still nothing Ask AI starts by itself. A small model on
 the server reads parts of the five emails that match best, including text read
 out of their attachments, and answers, so no mail leaves the server. It can be
 wrong; the emails it read are listed under the answer. It answers one question at

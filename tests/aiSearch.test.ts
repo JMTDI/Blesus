@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { addressesAi, findEmails, passage, questionTerms, type Select } from "../src/lib/aiSearch.ts";
+import { correctSpelling } from "../src/lib/spelling.ts";
 
 const NOW = 1_800_000_000;
 const DAY = 86_400;
@@ -194,10 +195,22 @@ test("checks what the AI will read, and fetches a body that's missing", async ()
   assert.match(full, /May 1.*Attachment: Company logo/);
 });
 
+test("fixes misspelled words from the words in the mail", async () => {
+  assert.equal(await correctSpelling(select, "flihgt"), "flight");
+  assert.equal(await correctSpelling(select, "when is my flihgt to Denvr?"), "when is my flight to denver?");
+  // Words found only further into a body or an attachment.
+  assert.equal(await correctSpelling(select, "pinecnoe"), "pinecone");
+  assert.equal(await correctSpelling(select, "statment"), "statement");
+  assert.equal(await correctSpelling(select, "from:dnaa wfii"), "from:dnaa wifi");
+  assert.equal(await correctSpelling(select, "electricity bill from:pseg"), null);
+  assert.equal(await correctSpelling(select, "zzqxv 4471 pinecnoe@x.example"), null);
+});
+
 test("doesn't read the mail of an account that's switched off", async () => {
   const off = mailbox(real);
   await off("UPDATE accounts SET is_enabled = 0");
   assert.deepEqual(await findEmails(off, "wifi password", { now: NOW }), []);
+  assert.equal(await correctSpelling(off, "flihgt"), null);
 });
 
 test("asks about the words that matter, and quotes where they meet", () => {

@@ -30,7 +30,7 @@ import {
   RowContextMenu,
   type ContextMenuState,
 } from "@/components/mail/RowContextMenu";
-import { deleteDraft, listDrafts, searchMessages, type SearchHit, type StoredDraft } from "@/lib/db";
+import { correctSearch, deleteDraft, listDrafts, searchMessages, type SearchHit, type StoredDraft } from "@/lib/db";
 import { getOverallSyncStatus, type OverallSyncStatus } from "@/lib/syncStatus";
 import { indexAllMail } from "@/lib/indexAllMail";
 import { backfillAttachmentIndex } from "@/lib/fullSync";
@@ -120,6 +120,8 @@ export function MessageList() {
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  // The search that the results are for, and its spelling fix if it needed one.
+  const [searched, setSearched] = useState({ query: "", corrected: "" });
 
   // ── Sync status indicator ──────────────────────────────────────────────
   // Polls the local DB every ~5 s (and immediately when reindex transitions
@@ -195,6 +197,7 @@ export function MessageList() {
       setSearchLoading(false);
       setSearchHasMore(false);
       setSearchOffset(0);
+      setSearched({ query: "", corrected: "" });
       return;
     }
     // Silently backfill any attachment text from OCR cache before searching
@@ -208,8 +211,17 @@ export function MessageList() {
       try {
         await backfilled;
         if (cancelled) return;
-        const hits = await searchMessages(q, SEARCH_PAGE + 1, 0);
+        let hits = await searchMessages(q, SEARCH_PAGE + 1, 0);
+        let corrected = "";
+        if (!cancelled && hits.length === 0) {
+          // Wait for a pause in typing before guessing what was meant.
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          if (cancelled) return;
+          corrected = (await correctSearch(q).catch(() => null)) ?? "";
+          if (corrected && !cancelled) hits = await searchMessages(corrected, SEARCH_PAGE + 1, 0);
+        }
         if (!cancelled) {
+          setSearched({ query: q, corrected });
           setSearchHasMore(hits.length > SEARCH_PAGE);
           setSearchHits(hits.slice(0, SEARCH_PAGE));
           setSearchOffset(SEARCH_PAGE);
@@ -233,7 +245,7 @@ export function MessageList() {
     if (!q || searchLoadingMore) return;
     setSearchLoadingMore(true);
     try {
-      const hits = await searchMessages(q, SEARCH_PAGE + 1, searchOffset);
+      const hits = await searchMessages(searched.corrected || q, SEARCH_PAGE + 1, searchOffset);
       setSearchHasMore(hits.length > SEARCH_PAGE);
       setSearchHits((prev) => [...prev, ...hits.slice(0, SEARCH_PAGE)]);
       setSearchOffset((prev) => prev + SEARCH_PAGE);
@@ -765,7 +777,18 @@ export function MessageList() {
         {listQuery.trim() ? (
           // ── Search results ────────────────────────────────────────────────
           <div className="flex-1 overflow-y-auto">
-            {__WEB__ && <AskAi question={listQuery.trim()} />}
+            {__WEB__ && (
+              <AskAi
+                question={listQuery.trim()}
+                search={(searched.query === listQuery.trim() && searched.corrected) || listQuery.trim()}
+                auto={searched.query === listQuery.trim() && !searchLoading && searchHits.length === 0}
+              />
+            )}
+            {searched.query === listQuery.trim() && searched.corrected && searchHits.length > 0 && (
+              <p className="px-4 pt-3 text-[12px] text-muted">
+                Showing results for <span className="font-medium text-primary">{searched.corrected}</span>
+              </p>
+            )}
             {searchLoading && searchHits.length === 0 && (
               <div className="px-4 py-6 text-[12.5px] text-muted text-center">Searching…</div>
             )}

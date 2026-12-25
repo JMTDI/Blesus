@@ -3,6 +3,8 @@ import { ipc, type MessageBody } from "@/lib/ipc";
 import type { MailAction, QueuedAction } from "@/lib/offlineQueue";
 import { makePreview } from "@/lib/preview";
 import { ACCOUNT_ON, filterConditions, hasFilters, parseSearchQuery } from "@/lib/searchQuery";
+import { correctSpelling } from "@/lib/spelling";
+import type { Select } from "@/lib/aiSearch";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the canonical subject for threading.
  *  Must stay in sync with the same regex in MessageView.tsx. */
@@ -1392,6 +1394,13 @@ export interface SearchHit {
 
 /** Number of top BM25 results shown before switching to newest-first order. */
 const BM25_TOP = 15;
+
+const selectRows: Select = async <T>(sql: string, params?: unknown[]) => (await getDb()).select<T>(sql, params);
+
+/** A search that found nothing, with its misspelled words fixed. Null if there were none. */
+export function correctSearch(query: string): Promise<string | null> {
+  return correctSpelling(selectRows, query);
+}
 
 export async function searchMessages(
   query: string,

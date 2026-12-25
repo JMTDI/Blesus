@@ -19,16 +19,22 @@ function useAi(): boolean {
   return ai;
 }
 
-export function AskAi({ question }: { question: string }) {
+/**
+ * `question` is what's typed, `search` the same with its spelling fixed. With
+ * `auto`, when an ordinary search found nothing, it asks without being tapped.
+ */
+export function AskAi({ question, search, auto }: { question: string; search: string; auto: boolean }) {
   const ai = useAi();
   const [state, setState] = useState<"idle" | "working" | "done">("idle");
   const [answer, setAnswer] = useState("");
   const [sources, setSources] = useState<Source[]>([]);
   const [error, setError] = useState("");
   const running = useRef<AbortController | null>(null);
+  const asked = useRef(false);
 
   // A new question starts over, and stops the model working on the old one.
   useEffect(() => {
+    asked.current = false;
     setState("idle");
     setAnswer("");
     setSources([]);
@@ -36,14 +42,25 @@ export function AskAi({ question }: { question: string }) {
     return () => running.current?.abort();
   }, [question]);
 
+  useEffect(() => {
+    if (!ai || !auto || search.length < 3) return;
+    // A moment longer, in case there's more to type: the model is slow to start.
+    const timer = window.setTimeout(() => {
+      if (!asked.current) void ask();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- ask only reads `search`
+  }, [ai, auto, search, question]);
+
   async function ask() {
+    asked.current = true;
     const controller = new AbortController();
     running.current = controller;
     setState("working");
     setAnswer("");
     setError("");
     try {
-      await askAi(question, controller.signal, setSources, setAnswer);
+      await askAi(search, controller.signal, setSources, setAnswer);
     } catch (problem) {
       if (controller.signal.aborted) return;
       setError(String(problem));
