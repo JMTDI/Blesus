@@ -131,7 +131,7 @@ pub async fn imap_test_connection(config: ImapConfig) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn sieve_list(config: ImapConfig) -> Result<Vec<sieve::Script>> {
+pub async fn sieve_list(config: ImapConfig) -> Result<sieve::Listing> {
     sieve::list(&config).await
 }
 

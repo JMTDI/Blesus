@@ -201,7 +201,9 @@ export const ipc = {
 
   imapTestConnection: (config: ImapConfig) =>
     invoke<void>("imap_test_connection", { config }),
-  sieveList: (config: ImapConfig) => invoke<{ name: string; active: boolean }[]>("sieve_list", { config }),
+  /** The scripts, and what the server's Sieve can do. */
+  sieveList: (config: ImapConfig) =>
+    invoke<{ scripts: { name: string; active: boolean }[]; extensions: string[] }>("sieve_list", { config }),
   sieveGet: (config: ImapConfig, name: string) => invoke<string>("sieve_get", { config, name }),
   sievePut: (config: ImapConfig, name: string, script: string) =>
     invoke<void>("sieve_put", { config, name, script }),

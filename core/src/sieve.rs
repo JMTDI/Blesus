@@ -269,8 +269,35 @@ fn scripts(data: &[Vec<Token>]) -> Vec<Script> {
         .collect()
 }
 
-pub async fn list(config: &ImapConfig) -> Result<Vec<Script>> {
-    Ok(scripts(&run(config, "LISTSCRIPTS".into()).await?.data))
+#[derive(Debug, Serialize)]
+pub struct Listing {
+    pub scripts: Vec<Script>,
+    /// What the server's Sieve can do: "fileinto", "vacation" and so on.
+    pub extensions: Vec<String>,
+}
+
+fn extensions(data: &[Vec<Token>]) -> Vec<String> {
+    data.iter()
+        .find_map(|line| match line.as_slice() {
+            [Token::Text(name), Token::Text(value)] if name.eq_ignore_ascii_case("SIEVE") => {
+                Some(value.split_whitespace().map(str::to_string).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+pub async fn list(config: &ImapConfig) -> Result<Listing> {
+    let mut connection = open(config).await?;
+    let slow = |_| error("the server took too long");
+    let capable = timeout(TIMEOUT, connection.command("CAPABILITY")).await.map_err(slow)?;
+    let listed = timeout(TIMEOUT, connection.command("LISTSCRIPTS")).await.map_err(slow)?;
+    let _ = timeout(Duration::from_secs(2), connection.command("LOGOUT")).await;
+    Ok(Listing {
+        scripts: scripts(&listed?.data),
+        // Only decides which choices the editor offers, so it may be missing.
+        extensions: capable.map(|answer| extensions(&answer.data)).unwrap_or_default(),
+    })
 }
 
 pub async fn get(config: &ImapConfig, name: &str) -> Result<String> {

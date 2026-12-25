@@ -3,12 +3,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
+import { SieveBuilder } from "@/components/settings/SieveBuilder";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Field, Input, Select } from "@/components/ui/Field";
 import { getAccountSecrets, type StoredAccount } from "@/lib/db";
 import { ipc, type ImapConfig } from "@/lib/ipc";
 import { getSettings, setSetting } from "@/lib/settings";
+import { folderName, generate, parse, problem, type Rule } from "@/lib/sieveBuilder";
+import { useAccountsStore } from "@/stores/accounts";
 import { toast } from "@/stores/toasts";
 
 interface Server {
@@ -17,16 +20,16 @@ interface Server {
 }
 
 type Script = { name: string; active: boolean };
-type Draft = { name: string; isNew: boolean; script: string; use: boolean };
+type Draft = {
+  name: string;
+  isNew: boolean;
+  /** The easy editor's rules, or null while the code is being edited. */
+  rules: Rule[] | null;
+  script: string;
+  use: boolean;
+};
 
-const TEMPLATE = `require ["fileinto"];
-
-# Example: move mail from one sender to the Junk folder.
-if address :is "from" "someone@example.com" {
-    fileinto "Junk";
-    stop;
-}
-`;
+const DEFAULT_NAME = "My filters";
 
 /** Where to look, most likely first. Forward Email uses 2190 for STARTTLS. */
 function guesses(host: string): Server[] {
@@ -46,6 +49,9 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
   const account = usable.find((a) => a.id === chosen) ?? usable[0];
   const [server, setServer] = useState<Server | null>(null);
   const [scripts, setScripts] = useState<Script[] | null>(null);
+  const [extensions, setExtensions] = useState<string[]>([]);
+  const allFolders = useAccountsStore((s) => s.folders);
+  const folders = allFolders.filter((f) => f.accountId === account?.id && f.id > 0).map((f) => folderName(f.path));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -79,7 +85,8 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
         const found = await ipc.sieveList(await config(of, at));
         if (request !== latest.current) return;
         setServer(at);
-        setScripts(found);
+        setScripts(found.scripts);
+        setExtensions(found.extensions);
         setBusy(false);
         await setSetting(settingKey(of.id), JSON.stringify(at));
         return;
@@ -126,14 +133,24 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
     if (!account || !server) return;
     setBusy(true);
     try {
-      const text = await ipc.sieveGet(await config(account, server), script.name);
+      const text = (await ipc.sieveGet(await config(account, server), script.name)).replace(/\r\n/g, "\n");
       setDraftError("");
-      setDraft({ name: script.name, isNew: false, script: text.replace(/\r\n/g, "\n"), use: script.active });
+      setDraft({ name: script.name, isNew: false, rules: parse(text), script: text, use: script.active });
     } catch (err) {
       toast.error(String(err));
     }
     setBusy(false);
   }
+
+  function newFilter() {
+    let name = DEFAULT_NAME;
+    for (let n = 2; scripts?.some((s) => s.name === name); n++) name = `${DEFAULT_NAME} ${n}`;
+    setDraftError("");
+    setDraft({ name, isNew: true, rules: [], script: "", use: !scripts?.some((s) => s.active) });
+  }
+
+  /** The account's own address, for automatic replies. */
+  const addresses = account ? [account.email] : [];
 
   async function save() {
     if (!account || !server || !draft) return;
@@ -142,11 +159,14 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
     if (draft.isNew && scripts?.some((s) => s.name === name)) {
       return setDraftError("There's already a script with that name.");
     }
+    const wrong = draft.rules && problem(draft.rules);
+    if (wrong) return setDraftError(wrong);
+    const script = draft.rules ? generate(draft.rules, addresses) : draft.script;
     setBusy(true);
     setDraftError("");
     try {
       const signIn = await config(account, server);
-      await ipc.sievePut(signIn, name, draft.script);
+      await ipc.sievePut(signIn, name, script);
       if (draft.use && !scripts?.some((s) => s.name === name && s.active)) await ipc.sieveActivate(signIn, name);
     } catch (err) {
       // The server checks the script; keep the text so it can be fixed.
@@ -154,7 +174,8 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
       setBusy(false);
       return;
     }
-    toast.success("Script saved");
+    const running = draft.use || scripts?.some((s) => s.name === name && s.active);
+    toast.success(running ? "Saved. Your filters are on." : "Saved, but not turned on");
     setDraft(null);
     await load(account, server);
   }
@@ -167,7 +188,7 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
     <div className="mt-10 border-t border-soft pt-6">
       <h3 className="text-[14px] font-semibold text-primary">Server filters (Sieve)</h3>
       <p className="mt-0.5 mb-4 text-[12.5px] text-muted">
-        Scripts your mail server runs on new mail, even when Blesus is closed. Your provider has to offer Sieve.
+        Filters your mail server runs on new mail, even when Blesus is closed. Your provider has to offer Sieve.
       </p>
 
       {usable.length > 1 && (
@@ -192,17 +213,55 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />
           </Field>
-          <Field label="Script">
-            <textarea
-              value={draft.script}
-              onChange={(e) => setDraft({ ...draft, script: e.target.value })}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              rows={16}
-              className="w-full resize-y rounded-md border border-soft bg-sunken p-3 font-mono text-[12.5px] leading-relaxed text-primary outline-none focus:border-strong"
+          <div className="flex gap-1" role="group" aria-label="Editor">
+            <Button
+              size="sm"
+              variant={draft.rules ? "primary" : "secondary"}
+              aria-pressed={!!draft.rules}
+              disabled={!draft.rules && !parse(draft.script)}
+              onClick={() => !draft.rules && setDraft({ ...draft, rules: parse(draft.script) })}
+            >
+              Easy
+            </Button>
+            <Button
+              size="sm"
+              variant={draft.rules ? "secondary" : "primary"}
+              aria-pressed={!draft.rules}
+              onClick={() => draft.rules && setDraft({ ...draft, rules: null, script: generate(draft.rules, addresses) })}
+            >
+              Code
+            </Button>
+          </div>
+
+          {draft.rules ? (
+            <SieveBuilder
+              rules={draft.rules}
+              folders={folders}
+              extensions={extensions}
+              onChange={(rules) => {
+                setDraftError("");
+                setDraft({ ...draft, rules });
+              }}
             />
-          </Field>
+          ) : (
+            <>
+              {!parse(draft.script) && (
+                <p className="text-[12px] text-muted">
+                  This script was written or changed by hand, so it can only be edited as code.
+                </p>
+              )}
+              <textarea
+                aria-label="Script"
+                value={draft.script}
+                onChange={(e) => setDraft({ ...draft, script: e.target.value })}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                rows={16}
+                className="w-full resize-y rounded-md border border-soft bg-sunken p-3 font-mono text-[12.5px] leading-relaxed text-primary outline-none focus:border-strong"
+              />
+            </>
+          )}
           {draftError && (
             <p role="alert" className="whitespace-pre-wrap break-words text-[12.5px] text-[color:var(--color-danger)]">
               {draftError}
@@ -211,13 +270,15 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
           {!scripts?.some((s) => s.name === draft.name && s.active) && (
             <label className="flex items-center gap-2 text-[12.5px] text-primary">
               <input type="checkbox" checked={draft.use} onChange={(e) => setDraft({ ...draft, use: e.target.checked })} />
-              Use this script after saving
-              {active && active.name !== draft.name && <span className="text-muted">(replaces “{active.name}”)</span>}
+              Turn on after saving
+              {active && active.name !== draft.name && (
+                <span className="text-muted">(only one can be on, so this turns off “{active.name}”)</span>
+              )}
             </label>
           )}
           <div className="flex gap-2">
             <Button variant="primary" size="sm" disabled={busy} onClick={() => void save()}>
-              {busy ? "Saving…" : "Save script"}
+              {busy ? "Saving…" : "Save"}
             </Button>
             <Button size="sm" disabled={busy} onClick={() => setDraft(null)}>
               Cancel
@@ -243,16 +304,13 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
                   variant="primary"
                   size="sm"
                   leading={<Plus size={14} />}
-                  onClick={() => {
-                    setDraftError("");
-                    setDraft({ name: "", isNew: true, script: TEMPLATE, use: !active });
-                  }}
+                  onClick={newFilter}
                 >
-                  New script
+                  New filter
                 </Button>
               </div>
               <ul className="mt-3 flex flex-col gap-2">
-                {scripts.length === 0 && <li className="py-4 text-center text-[12.5px] text-muted">No scripts yet.</li>}
+                {scripts.length === 0 && <li className="py-4 text-center text-[12.5px] text-muted">No filters yet.</li>}
                 {scripts.map((script) => (
                   <li
                     key={script.name}
