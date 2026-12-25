@@ -156,6 +156,7 @@ export function Sidebar() {
     ? folders.filter((f) => f.accountId === activeAccount.id)
     : [];
   const hasAccounts = inboxAccounts.length > 0;
+  const canCompose = hasAccounts || accounts.some((a) => a.isSendOnly);
 
   // If the store's activeAccountId points at a send-only account (e.g. after
   // an HMR reload or a race), correct it to the first real inbox account.
@@ -320,14 +321,14 @@ export function Sidebar() {
       <div className="px-3 pt-3 pb-2 flex items-center gap-2">
         <button
           type="button"
-          disabled={!hasAccounts}
+          disabled={!canCompose}
           onClick={() => openCompose(null)}
           className={cn(
             "flex h-9 items-center justify-center gap-2 rounded-lg",
             sidebarCollapsed ? "w-9" : "flex-1",
             "bg-accent text-white font-medium text-[13px] shadow-soft",
             "hover:opacity-95 transition-opacity",
-            !hasAccounts && "opacity-40 cursor-not-allowed",
+            !canCompose && "opacity-40 cursor-not-allowed",
           )}
         >
           <PenSquare size={14} />

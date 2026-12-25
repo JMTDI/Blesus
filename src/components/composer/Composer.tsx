@@ -544,6 +544,8 @@ export function Composer() {
   const [draftId, setDraftId] = useState<number | null>(null);
   const [draftReady, setDraftReady] = useState(false);
   const effectiveFromAccountId = fromAccountId ?? activeAccount?.id ?? accounts[0]?.id ?? null;
+  // Not always the inbox being viewed: a send-only account has no inbox.
+  const fromAccount = accounts.find((a) => a.id === effectiveFromAccountId);
   const [editorVersion, setEditorVersion] = useState(0);
   const [toolbarActive, setToolbarActive] = useState({ bold: false, italic: false, underline: false, strike: false, bulletList: false, orderedList: false });
   const [templates, setTemplates] = useState<ResendTemplateSummary[]>([]);
@@ -1265,7 +1267,7 @@ export function Composer() {
                   </select>
                 ) : (
                   <span className="text-[13px] text-secondary">
-                    {activeAccount ? activeAccount.email : "No account selected"}
+                    {fromAccount ? fromAccount.email : "No account selected"}
                   </span>
                 )}
               </AddrRow>
