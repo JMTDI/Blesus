@@ -208,6 +208,12 @@ const PdfViewer = lazy(async () => ({
   default: (await import("@/components/mail/AttachmentPreview")).PdfViewer,
 }));
 
+// Without a name of its own an account is called by its address: once is enough.
+const fromLabel = (account: { displayName?: string | null; email: string }) =>
+  account.displayName && account.displayName !== account.email
+    ? `${account.displayName} <${account.email}>`
+    : account.email;
+
 interface PendingAttachment {
   id: string;
   filename: string;
@@ -1265,13 +1271,13 @@ export function Composer() {
                   >
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.displayName ? `${a.displayName} <${a.email}>` : a.email}
+                        {fromLabel(a)}
                       </option>
                     ))}
                   </select>
                 ) : (
-                  <span className="text-[13px] text-secondary">
-                    {fromAccount ? fromAccount.email : "No account selected"}
+                  <span className="min-w-0 truncate text-[13px] text-secondary">
+                    {fromAccount ? fromLabel(fromAccount) : "No account selected"}
                   </span>
                 )}
               </AddrRow>
