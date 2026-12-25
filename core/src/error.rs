@@ -11,6 +11,10 @@ pub enum Error {
     #[error("imap: {0}")]
     Imap(String),
 
+    /// The mail server refused the password, now or lately.
+    #[error("sign-in refused: {0}")]
+    Auth(String),
+
     /// The server understood and refused: retrying won't help.
     #[error("rejected: {0}")]
     Rejected(String),

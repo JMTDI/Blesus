@@ -5,6 +5,7 @@ import { makePreview } from "@/lib/preview";
 import { ACCOUNT_ON, filterConditions, hasFilters, parseSearchQuery } from "@/lib/searchQuery";
 import { correctSpelling } from "@/lib/spelling";
 import type { Select } from "@/lib/aiSearch";
+import type { FlagUpdate, StoredFlags } from "@/lib/flagSync";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the canonical subject for threading.
  *  Must stay in sync with the same regex in MessageView.tsx. */
@@ -2060,12 +2061,16 @@ export async function mergeThreadsInDb(
  * IMAP UIDs are no longer present on the server. Call this after fetching
  * the server's full UID list for a folder to detect remote deletes.
  * Returns the number of messages purged.
+ *
+ * `complete` says the list is known to hold the whole folder (it's as long as
+ * the server's own count), so any number of deletions can be trusted.
  */
 export async function purgeDeletedMessages(
   folderId: number,
   folderPath: string,
   accountId: number,
   serverUids: number[],
+  complete = false,
 ): Promise<number> {
   const db = await getDb();
   const rows = await db.select<{ imap_uid: number }[]>(
@@ -2090,7 +2095,7 @@ export async function purgeDeletedMessages(
   // is mostly missing.
   const total = rows.length;
   const maxAllowed = Math.max(5, Math.ceil(total * 0.1));
-  if (total > 0 && toDelete.length > maxAllowed) {
+  if (!complete && total > 0 && toDelete.length > maxAllowed) {
     console.warn(
       `[purgeDeletedMessages] REFUSING to delete ${toDelete.length} of ${total} ` +
       `messages in folder "${folderPath}" (limit: ${maxAllowed}). This usually ` +
@@ -2100,17 +2105,71 @@ export async function purgeDeletedMessages(
     return 0;
   }
 
-  for (const uid of toDelete) {
+  for (const uids of chunk(toDelete, UPSERT_CHUNK)) {
+    const list = uids.map((uid) => Math.trunc(uid)).join(",");
+    await db.execute(`DELETE FROM messages WHERE folder_id = $1 AND imap_uid IN (${list})`, [folderId]);
     await db.execute(
-      `DELETE FROM messages WHERE folder_id = $1 AND imap_uid = $2`,
-      [folderId, uid],
-    );
-    await db.execute(
-      `DELETE FROM search_index WHERE account_id = $1 AND folder_path = $2 AND imap_uid = $3`,
-      [accountId, folderPath, uid],
+      `DELETE FROM search_index WHERE account_id = $1 AND folder_path = $2 AND imap_uid IN (${list})`,
+      [accountId, folderPath],
     ).catch(() => {});
   }
   return toDelete.length;
+}
+
+/** For a folder the server has renumbered, which makes everything stored about it wrong. */
+export async function clearFolderMessages(folderId: number, folderPath: string, accountId: number): Promise<void> {
+  const db = await getDb();
+  await db.execute("DELETE FROM messages WHERE folder_id = $1", [folderId]);
+  await db.execute("DELETE FROM search_index WHERE account_id = $1 AND folder_path = $2", [accountId, folderPath]);
+}
+
+export async function listStoredFlags(folderId: number): Promise<StoredFlags[]> {
+  const db = await getDb();
+  return db.select<StoredFlags[]>(
+    "SELECT imap_uid, is_unread, is_starred, flags FROM messages WHERE folder_id = $1",
+    [folderId],
+  );
+}
+
+export async function saveFlagUpdate(folderId: number, update: FlagUpdate): Promise<void> {
+  const db = await getDb();
+  for (const uids of chunk(update.uids, UPSERT_CHUNK)) {
+    await db.execute(
+      `UPDATE messages SET flags = $1, is_unread = $2, is_starred = $3
+        WHERE folder_id = $4 AND imap_uid IN (${uids.map((uid) => Math.trunc(uid)).join(",")})`,
+      [JSON.stringify(update.flags), update.unread ? 1 : 0, update.starred ? 1 : 0, folderId],
+    );
+  }
+}
+
+/**
+ * Gives newly seen emails what was already downloaded for the same Message-ID
+ * elsewhere, so moving mail in another app doesn't mean downloading it again.
+ */
+export async function carryOverDownloads(folderId: number, folderPath: string, accountId: number, uids: number[]): Promise<void> {
+  if (uids.length === 0) return;
+  const db = await getDb();
+  const list = uids.map((uid) => Math.trunc(uid)).join(",");
+  const columns = "html_body, text_body, attachments_json, unsubscribe_json, snippet, has_attachments, body_fetched_at";
+  const source = `FROM messages AS old
+    WHERE old.message_id_header = messages.message_id_header AND old.account_id = messages.account_id
+      AND old.id <> messages.id AND old.body_fetched_at IS NOT NULL`;
+  await db.execute(
+    `UPDATE messages SET (${columns}) = (SELECT ${columns} ${source} LIMIT 1)
+      WHERE folder_id = $1 AND imap_uid IN (${list}) AND body_fetched_at IS NULL
+        AND message_id_header IS NOT NULL AND EXISTS (SELECT 1 ${source})`,
+    [folderId],
+  );
+  const indexed = "text_body, attachment_text, attachments_indexed_at";
+  const other = `FROM search_index AS old
+    WHERE old.message_id_header = search_index.message_id_header AND old.account_id = search_index.account_id
+      AND old.id <> search_index.id AND old.text_body IS NOT NULL`;
+  await db.execute(
+    `UPDATE search_index SET (${indexed}) = (SELECT ${indexed} ${other} LIMIT 1)
+      WHERE account_id = $1 AND folder_path = $2 AND imap_uid IN (${list}) AND text_body IS NULL
+        AND message_id_header IS NOT NULL AND EXISTS (SELECT 1 ${other})`,
+    [accountId, folderPath],
+  );
 }
 
 export async function markFolderMessagesRead(folderId: number): Promise<void> {

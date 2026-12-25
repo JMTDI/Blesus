@@ -6,7 +6,8 @@ import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
 import { useComposerStore } from "@/stores/composer";
 import { useKeyboardShortcuts } from "@/lib/keyboard";
-import { ipc, type ImapUpdateEvent } from "@/lib/ipc";
+import { ipc } from "@/lib/ipc";
+import { startFolderSync } from "@/lib/folderSync";
 import { markReadInFlight } from "@/stores/threads";
 import {
   getAccount,
@@ -24,8 +25,6 @@ import { checkForUpdate } from "@/lib/updater";
 export default function App() {
   useKeyboardShortcuts();
   const syncIntervalMs = useUiStore((s) => s.syncIntervalMs);
-  const activeAccountId = useAccountsStore((s) => s.activeAccountId);
-  const activeFolderId = useAccountsStore((s) => s.activeFolderId);
   const selectedThreadId = useUiStore((s) => s.selectedThreadId);
 
   // Auto mark-as-read on selection — covers click, j/k, Enter, and any other
@@ -54,73 +53,8 @@ export default function App() {
     return () => void unlisten.then((stop) => stop());
   }, []);
 
-  // ── IMAP IDLE wiring ────────────────────────────────────────────────────
-  // 1) When the active (account, folder) changes, stop any prior IDLE and
-  //    start a new one for the new pair. The Rust task pushes a single
-  //    `imap-update` event whenever the server signals EXISTS / EXPUNGE.
-  // 2) A single global listener calls fetchFolder(silent) on every event
-  //    that matches the user's current view. For events targeting other
-  //    folders we still want eventual delivery, but the visible inbox is
-  //    the priority — the regular sync interval will mop up the rest.
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    void listen<ImapUpdateEvent>("imap-update", (event) => {
-      const ui = useUiStore.getState();
-      if (useComposerStore.getState().open || ui.settingsOpen) return;
-      const accounts = useAccountsStore.getState();
-      const folder = accounts.folders.find(
-        (f) => f.accountId === event.payload.accountId && f.path === event.payload.folder,
-      );
-      if (!folder) return;
-      // Only refresh the visible folder. New mail in other folders bumps
-      // unreadCount on the next folder_status / poll tick.
-      if (
-        accounts.activeAccountId !== event.payload.accountId ||
-        accounts.activeFolderId !== folder.id
-      )
-        return;
-      void useThreadsStore
-        .getState()
-        .fetchFolder(event.payload.accountId, folder.path, folder.id, { silent: true });
-    }).then((u) => {
-      unlisten = u;
-    });
-    return () => {
-      unlisten?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (activeAccountId == null || activeFolderId == null) return;
-    const folder = useAccountsStore.getState().folders.find((f) => f.id === activeFolderId);
-    if (!folder) return;
-    let cancelled = false;
-
-    void (async () => {
-      try {
-        const account = await getAccount(activeAccountId);
-        if (!account || cancelled) return;
-        const secrets = await getAccountSecrets(activeAccountId);
-        if (cancelled) return;
-        await ipc.imapIdleStart(activeAccountId, {
-          host: account.imap_host,
-          port: account.imap_port,
-          username: account.imap_username ?? account.email,
-          password: secrets.imapPassword,
-          security: account.imap_security,
-        }, folder.path);
-      } catch (err) {
-        // Push-receive is a nice-to-have; silent failure (we still poll).
-        console.warn("imap_idle_start failed:", err);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      void ipc.imapIdleStop(activeAccountId, folder.path).catch(() => {});
-    };
-  }, [activeAccountId, activeFolderId]);
-
+  // ── Live updates and changes made in other mail apps ────────────────────
+  useEffect(() => startFolderSync(), []);
   useEffect(() => {
     function refresh() {
       // Never run a background refresh while the user is in a modal

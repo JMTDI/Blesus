@@ -1,38 +1,39 @@
 //! IMAP IDLE (RFC 2177) — push-receive instead of polling.
 //!
-//! For the user-visible folder we keep a single TCP+TLS connection alive
-//! in IDLE state. The server pushes EXISTS / EXPUNGE notifications as soon
-//! as anything changes, and we pass them on to the frontend. It reacts by
-//! calling `fetchFolder` (silent), so new mail appears in seconds rather than
-//! at the next poll tick.
+//! For each watched folder we keep one connection open and in IDLE. The server
+//! pushes EXISTS / EXPUNGE / flag notifications as soon as anything changes,
+//! and we pass them on to the frontend, which brings that folder up to date.
+//! The same connection then goes straight back to waiting.
 //!
 //! Cancellation:
 //!  - Each IDLE session is owned by a tokio task addressed by a string key
 //!    `account_id:folder_path`.
-//!  - `IdleManager::stop(key)` notifies that task to exit at the next safe
-//!    boundary (current IDLE returns either via the StopSource cancel or
-//!    when the 25-minute timer fires).
+//!  - `IdleManager::stop(key)` notifies that task to exit, ending the current
+//!    wait and signing out.
 //!
 //! Lifetime:
-//!  - The 25-minute timeout is below the RFC 2177 maximum of 29 minutes.
-//!  - Errors trigger a 30-second backoff so a flaky network can recover
-//!    without hammering the server.
+//!  - IDLE is re-issued every few minutes, which also finds connections that
+//!    routers have silently dropped.
+//!  - After an error it reconnects, waiting longer each time it fails again.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_imap::extensions::idle::IdleResponse;
-use futures::StreamExt;
+use async_imap::imap_proto::{Response, Status};
 use serde::Serialize;
 use tokio::sync::{Mutex, Notify};
 
-use super::client::connect;
+use super::client::{connect_with, TlsSession};
 use super::types::ImapConfig;
 use crate::error::{Error, Result};
 
-const IDLE_KEEPALIVE: Duration = Duration::from_secs(25 * 60);
-const RETRY_BACKOFF: Duration = Duration::from_secs(30);
+const RENEW_AFTER: Duration = Duration::from_secs(5 * 60);
+/// Quiet for longer than a renewal means the connection is dead.
+const STALL_AFTER: Duration = Duration::from_secs(6 * 60);
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +44,7 @@ pub struct IdleEvent {
 
 #[derive(Default)]
 pub struct IdleManager {
-    handles: Mutex<HashMap<String, Arc<Notify>>>,
+    handles: Mutex<HashMap<String, (Arc<Notify>, ImapConfig)>>,
 }
 
 impl IdleManager {
@@ -51,8 +52,9 @@ impl IdleManager {
         Self::default()
     }
 
-    /// Start (or restart) an IDLE session for `(account_id, folder)`.
-    /// If one is already running for the same key, it is stopped first.
+    /// Start an IDLE session for `(account_id, folder)`. Does nothing if one is
+    /// already running with the same settings, so it's safe to ask again;
+    /// with different settings the old one is replaced.
     /// `changed` is called each time the server says the folder changed.
     pub async fn start(
         self: Arc<Self>,
@@ -62,49 +64,61 @@ impl IdleManager {
         folder: String,
     ) {
         let key = format!("{account_id}:{folder}");
-        self.stop(&key).await;
-
         let cancel = Arc::new(Notify::new());
-        self.handles.lock().await.insert(key.clone(), cancel.clone());
+        {
+            let mut handles = self.handles.lock().await;
+            if handles.get(&key).is_some_and(|(_, running)| *running == config) {
+                return;
+            }
+            if let Some((old, _)) = handles.insert(key.clone(), (cancel.clone(), config.clone())) {
+                old.notify_one();
+            }
+        }
 
         let folder_clone = folder.clone();
         let manager = self.clone();
 
         tokio::spawn(async move {
+            let mut session = None;
+            let mut retry = FIRST_RETRY;
             loop {
-                // Single IDLE round. Returns when something changes, the
-                // 25-minute timer fires, or the cancel notify is signalled.
-                let outcome = run_one_idle(&config, &folder_clone, cancel.clone()).await;
+                let outcome = tokio::select! {
+                    outcome = run_one_idle(&mut session, &config, &folder_clone, cancel.clone()) => outcome,
+                    // Also while still connecting.
+                    _ = cancel.notified() => Ok(IdleOutcome::Cancelled),
+                };
 
                 match outcome {
                     Ok(IdleOutcome::Update) => {
+                        retry = FIRST_RETRY;
                         changed(IdleEvent {
                             account_id,
                             folder: folder_clone.clone(),
                         });
                         // Loop straight back into IDLE to catch the next push.
                     }
-                    Ok(IdleOutcome::KeepaliveExpired) => {
-                        // RFC 2177 says re-issue IDLE before the 29-minute
-                        // limit. Loop straight back to do that.
-                    }
+                    Ok(IdleOutcome::KeepaliveExpired) => retry = FIRST_RETRY,
                     Ok(IdleOutcome::Cancelled) => {
                         // Manager asked us to stop. Drop our slot in the
                         // map and exit.
+                        if let Some(mut session) = session.take() {
+                            let _ = tokio::time::timeout(Duration::from_secs(2), session.logout()).await;
+                        }
                         manager.release(&key, &cancel).await;
                         return;
                     }
                     Err(e) => {
-                        log::warn!("IDLE for {key}: {e}, backing off {RETRY_BACKOFF:?}");
+                        log::warn!("IDLE for {key}: {e}, retrying in {retry:?}");
                         // Sleep with cancellation: a stop() during backoff
                         // should still terminate quickly.
                         tokio::select! {
-                            _ = tokio::time::sleep(RETRY_BACKOFF) => {}
+                            _ = tokio::time::sleep(retry) => {}
                             _ = cancel.notified() => {
                                 manager.release(&key, &cancel).await;
                                 return;
                             }
                         }
+                        retry = (retry * 2).min(LONGEST_RETRY);
                     }
                 }
             }
@@ -115,24 +129,23 @@ impl IdleManager {
     /// for the same key may already have registered a newer one.
     async fn release(&self, key: &str, mine: &Arc<Notify>) {
         let mut handles = self.handles.lock().await;
-        if handles.get(key).is_some_and(|h| Arc::ptr_eq(h, mine)) {
+        if handles.get(key).is_some_and(|(h, _)| Arc::ptr_eq(h, mine)) {
             handles.remove(key);
         }
     }
 
     pub async fn stop(&self, key: &str) {
-        if let Some(notify) = self.handles.lock().await.remove(key) {
+        if let Some((notify, _)) = self.handles.lock().await.remove(key) {
             // Store a permit so the task stops even if it is not awaiting right now.
             notify.notify_one();
         }
     }
 
     pub async fn stop_all(&self) {
-        for (_, notify) in self.handles.lock().await.drain() {
+        for (_, (notify, _)) in self.handles.lock().await.drain() {
             notify.notify_one();
         }
     }
-
 }
 
 enum IdleOutcome {
@@ -141,16 +154,25 @@ enum IdleOutcome {
     Cancelled,
 }
 
+/// Waits for news on the open connection, making one first if there is none.
+/// After an error `slot` is left empty.
 async fn run_one_idle(
+    slot: &mut Option<TlsSession>,
     config: &ImapConfig,
     folder: &str,
     cancel: Arc<Notify>,
 ) -> Result<IdleOutcome> {
-    let mut session = connect(config).await?;
-    session
-        .select(folder)
-        .await
-        .map_err(|e| Error::Imap(format!("idle select {folder}: {e}")))?;
+    let session = match slot.take() {
+        Some(session) => session,
+        None => {
+            let mut session = connect_with(config, STALL_AFTER, true).await?;
+            session
+                .select(folder)
+                .await
+                .map_err(|e| Error::Imap(format!("idle select {folder}: {e}")))?;
+            session
+        }
+    };
 
     let mut idle = session.idle();
     idle.init()
@@ -160,11 +182,17 @@ async fn run_one_idle(
     // Scope the borrow of `idle` so we can call `idle.done()` afterwards
     // without conflicting with the lifetime of the wait future.
     let outcome = {
-        let (idle_fut, stop_src) = idle.wait_with_timeout(IDLE_KEEPALIVE);
+        let (idle_fut, stop_src) = idle.wait_with_timeout(RENEW_AFTER);
         tokio::pin!(idle_fut);
 
         tokio::select! {
             res = &mut idle_fut => match res {
+                // "* OK Still here" and the like: nothing has changed.
+                Ok(IdleResponse::NewData(data))
+                    if matches!(data.parsed(), Response::Data { status: Status::Ok, .. }) =>
+                {
+                    IdleOutcome::KeepaliveExpired
+                }
                 Ok(IdleResponse::NewData(_)) => IdleOutcome::Update,
                 Ok(IdleResponse::Timeout) => IdleOutcome::KeepaliveExpired,
                 Ok(IdleResponse::ManualInterrupt) => IdleOutcome::Cancelled,
@@ -181,17 +209,7 @@ async fn run_one_idle(
         }
     };
 
-    // Always send DONE so the connection ends cleanly. Errors here are
-    // best-effort — the server will time us out anyway if we just drop.
-    let mut session = idle.done().await.map_err(|e| Error::Imap(format!("idle done: {e}")))?;
-    let _ = session.logout().await;
+    *slot = Some(idle.done().await.map_err(|e| Error::Imap(format!("idle done: {e}")))?);
 
     Ok(outcome)
-}
-
-// We need to expose a single Stream import path for futures::StreamExt
-// elsewhere; keep this as the canonical place.
-#[allow(dead_code)]
-fn _ensure_stream_ext() {
-    fn _take<T: StreamExt>(_: T) {}
 }

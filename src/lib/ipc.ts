@@ -67,6 +67,10 @@ export interface FolderStatus {
   unseen: number;
   total: number;
   uidNext: number | null;
+  /** Missing if the folder couldn't be read. */
+  uidValidity: number | null;
+  /** Moves whenever anything in the folder changes, where the server counts that. */
+  highestModseq: string | null;
 }
 
 export interface MessageSummary {
@@ -210,6 +214,11 @@ export const ipc = {
     invoke<FolderStatus>("imap_folder_status", { config, folder }),
   imapFolderStatusBatch: (config: ImapConfig, folders: string[]) =>
     invoke<FolderStatus[]>("imap_folder_status_batch", { config, folders }),
+  imapFetchFlags: (config: ImapConfig, folder: string, since: string | null) =>
+    invoke<{ uid: number; flags: string[] }[]>("imap_fetch_flags", { config, folder, since }),
+  /** Messages numbered `from` or higher, oldest first. */
+  imapFetchSince: (config: ImapConfig, folder: string, from: number, limit: number) =>
+    listing(config, folder, "imap_fetch_since", { from, limit }),
   imapFetchMessages: (
     config: ImapConfig,
     folder: string,

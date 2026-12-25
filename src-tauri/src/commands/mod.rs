@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::error::Result;
 use crate::file_access;
 use crate::imap::idle::IdleManager;
-use crate::imap::types::{FlagMode, Folder, FolderStatus, ImapConfig, MessageBody, MessageSummary};
+use crate::imap::types::{FlagMode, Folder, FolderStatus, ImapConfig, MessageBody, MessageFlags, MessageSummary};
 use crate::imap::{self};
 use crate::sieve;
 use crate::smtp::resend::ResendTemplateSummary;
@@ -171,6 +171,17 @@ pub async fn imap_folder_status_batch(
     folders: Vec<String>,
 ) -> Result<Vec<FolderStatus>> {
     imap::client::folder_status_batch(&config, &folders).await
+}
+
+#[tauri::command]
+pub async fn imap_fetch_flags(config: ImapConfig, folder: String, since: Option<String>) -> Result<Vec<MessageFlags>> {
+    // Too big for a JavaScript number, so it travels as text.
+    imap::client::fetch_flags(&config, &folder, since.and_then(|since| since.parse().ok())).await
+}
+
+#[tauri::command]
+pub async fn imap_fetch_since(config: ImapConfig, folder: String, from: u32, limit: u32) -> Result<Vec<MessageSummary>> {
+    imap::client::fetch_since(&config, &folder, from, limit).await
 }
 
 #[tauri::command]

@@ -25,6 +25,7 @@ import { CategoryTabs } from "@/components/mail/CategoryTabs";
 import { MessageRow } from "@/components/mail/MessageRow";
 import { useAllInboxes } from "@/components/layout/useAllInboxes";
 import { useShowingAllInboxes } from "@/lib/allInboxes";
+import { SignInNotice } from "@/components/layout/SignInNotice";
 import { forgetKeptSearch, keepsSearch, openMail } from "@/lib/openMail";
 import {
   RowContextMenu,
@@ -748,6 +749,8 @@ export function MessageList() {
           </div>
         </div>
       )}
+
+      <SignInNotice />
 
       {!showAll && <CategoryTabs counts={counts} />}
 

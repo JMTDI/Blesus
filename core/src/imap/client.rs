@@ -1,16 +1,24 @@
+use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use async_imap::Session;
 use futures::StreamExt;
 use mail_parser::MessageParser;
 use native_tls::TlsConnector;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+use tokio_io_timeout::TimeoutStream;
 use tokio_native_tls::TlsStream;
 
+use super::auth;
 use super::pool;
-use super::types::{FlagMode, Folder, FolderStatus, ImapConfig, ImapSecurity, MessageBody, MessageSummary};
+use super::types::{
+    FlagMode, Folder, FolderStatus, ImapConfig, ImapSecurity, MessageBody, MessageFlags, MessageSummary,
+};
 use crate::error::{Error, Result};
 use crate::secrets;
 
@@ -24,14 +32,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long to wait for a paginated header fetch (UID FETCH … RFC822.HEADER)
-/// to complete.  Headers are small (~5 KB each), so 200 of them should arrive
-/// well within ~30 s even on a slow connection — but some IMAP servers
-/// (Fastmail's Sent Mail in particular) can take much longer when the folder
-/// has been recently churned or the connection is stale.  Bumped to 1000 s so
-/// a slow first batch on a very large folder doesn't abort the whole sync;
-/// combined with the retry-on-timeout in [`fetch_messages`], one transient
-/// stall gets a second chance with a fresh connection before failing.
-const HEADER_FETCH_TIMEOUT: Duration = Duration::from_secs(1000);
+/// to complete. A server that goes quiet is caught far sooner by
+/// [`STALL_TIMEOUT`]; this only bounds a very slow but steady one.
+const HEADER_FETCH_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// How long to wait for a batch body-fetch (UID FETCH … BODY.PEEK[]) to
 /// complete.  50 bodies at ~50 KB each = ~2.5 MB; even at 1 Mbps that is
@@ -40,12 +43,47 @@ const HEADER_FETCH_TIMEOUT: Duration = Duration::from_secs(1000);
 /// preventing an indefinite hang.
 const BATCH_FETCH_TIMEOUT: Duration = Duration::from_secs(600);
 
-pub(crate) type TlsSession = Session<TlsStream<TcpStream>>;
+/// A server that sends nothing for this long while an answer is due, or takes
+/// nothing while a command is being sent, is treated as gone.
+pub(crate) const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-const STATUS_ITEMS: &str = "(UNSEEN MESSAGES UIDNEXT)";
+/// The socket under every mail connection, which gives up on a silent server.
+pub(crate) type Wire = Pin<Box<TimeoutStream<TcpStream>>>;
 
+pub(crate) type TlsSession = Session<TlsStream<Wire>>;
+
+const STATUS_ITEMS: &str = "(UNSEEN MESSAGES UIDNEXT UIDVALIDITY)";
+/// With the counter that moves whenever anything in a folder changes (RFC 7162).
+const STATUS_ITEMS_CONDSTORE: &str = "(UNSEEN MESSAGES UIDNEXT UIDVALIDITY HIGHESTMODSEQ)";
+
+/// Whether the server numbers changes, asked once per server.
+async fn has_condstore(session: &mut TlsSession, config: &ImapConfig) -> bool {
+    static KNOWN: OnceLock<Mutex<HashMap<(String, u16), bool>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    let server = (config.host.clone(), config.port);
+    if let Some(&yes) = known.lock().unwrap_or_else(|e| e.into_inner()).get(&server) {
+        return yes;
+    }
+    let Ok(capabilities) = session.capabilities().await else { return false };
+    let yes = capabilities.has_str("CONDSTORE");
+    known.lock().unwrap_or_else(|e| e.into_inner()).insert(server, yes);
+    yes
+}
+
+fn status_of(mbox: async_imap::types::Mailbox) -> FolderStatus {
+    FolderStatus {
+        unseen: mbox.unseen.unwrap_or(0),
+        total: mbox.exists,
+        uid_next: mbox.uid_next,
+        uid_validity: mbox.uid_validity,
+        // Zero means this folder doesn't keep the counter.
+        highest_modseq: mbox.highest_modseq.filter(|&n| n > 0).map(|n| n.to_string()),
+    }
+}
+
+/// Signs in with exactly what was typed, even a password refused earlier.
 pub async fn test_connection(config: &ImapConfig) -> Result<()> {
-    let mut session = connect(config).await?;
+    let mut session = connect_with(config, STALL_TIMEOUT, false).await?;
     session
         .logout()
         .await
@@ -76,6 +114,11 @@ pub async fn list_folders(config: &ImapConfig) -> Result<Vec<Folder>> {
     }
     drop(stream);
 
+    // Every account has an inbox, so a list without one was refused or cut off.
+    // Taking it at its word would delete the stored copy of the missing folders.
+    if !folders.iter().any(|f| f.path.eq_ignore_ascii_case("INBOX")) {
+        return Err(Error::Imap("the server didn't send its folder list".into()));
+    }
     session.release().await;
     Ok(folders)
 }
@@ -92,22 +135,19 @@ pub async fn folder_status(config: &ImapConfig, folder: &str) -> Result<FolderSt
 
 async fn folder_status_inner(config: &ImapConfig, folder: &str) -> Result<FolderStatus> {
     let mut session = pool::account(config, "folder_status").await?;
+    let items = if has_condstore(&mut session, config).await { STATUS_ITEMS_CONDSTORE } else { STATUS_ITEMS };
     let mbox = session
-        .status(folder, STATUS_ITEMS)
+        .status(folder, items)
         .await
         .map_err(|e| Error::Imap(format!("status {folder}: {e}")))?;
     session.release().await;
-    Ok(FolderStatus {
-        unseen: mbox.unseen.unwrap_or(0),
-        total: mbox.exists,
-        uid_next: mbox.uid_next,
-    })
+    Ok(status_of(mbox))
 }
 
 /// Check the UNSEEN/MESSAGES status of many folders in a single IMAP session,
 /// returning one `FolderStatus` per path in the same order as `folders`.
-/// Individual folder failures are silently replaced with a zero-count status
-/// so one bad path does not abort the whole batch.
+/// Individual folder failures are replaced with a status that has no
+/// `uid_validity`, so one bad path does not abort the whole batch.
 pub async fn folder_status_batch(
     config: &ImapConfig,
     folders: &[String],
@@ -128,20 +168,106 @@ async fn folder_status_batch_inner(
     folders: &[String],
 ) -> Result<Vec<FolderStatus>> {
     let mut session = pool::account(config, "folder_status_batch").await?;
+    let items = if has_condstore(&mut session, config).await { STATUS_ITEMS_CONDSTORE } else { STATUS_ITEMS };
     let mut results = Vec::with_capacity(folders.len());
     for folder in folders {
-        let status = match session.status(folder, STATUS_ITEMS).await {
-            Ok(mbox) => FolderStatus {
-                unseen: mbox.unseen.unwrap_or(0),
-                total: mbox.exists,
-                uid_next: mbox.uid_next,
-            },
-            Err(_) => FolderStatus { unseen: 0, total: 0, uid_next: None },
+        let status = match session.status(folder, items).await {
+            Ok(mbox) => status_of(mbox),
+            Err(_) => FolderStatus::default(),
         };
         results.push(status);
     }
     session.release().await;
     Ok(results)
+}
+
+/// The flags of every message in a folder, or with `since` only of those that
+/// changed after that point. Servers that don't number changes send them all.
+pub async fn fetch_flags(config: &ImapConfig, folder: &str, since: Option<u64>) -> Result<Vec<MessageFlags>> {
+    timeout(HEADER_FETCH_TIMEOUT, fetch_flags_inner(config, folder, since))
+        .await
+        .map_err(|_| Error::Imap(format!("flag fetch timed out (folder \"{folder}\")")))?
+}
+
+async fn fetch_flags_inner(config: &ImapConfig, folder: &str, since: Option<u64>) -> Result<Vec<MessageFlags>> {
+    let mut session = pool::mailbox(config, "fetch_flags").await?;
+    let condstore = has_condstore(&mut session, config).await;
+    let mailbox = if condstore {
+        session.select_condstore(folder).await
+    } else {
+        session.select(folder).await
+    }
+    .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
+
+    let mut changed = Vec::new();
+    if mailbox.exists > 0 {
+        let query = match since {
+            Some(since) if condstore => format!("(UID FLAGS) (CHANGEDSINCE {since})"),
+            _ => "(UID FLAGS)".into(),
+        };
+        let mut stream = session
+            .uid_fetch("1:*", query)
+            .await
+            .map_err(|e| Error::Imap(format!("uid_fetch flags: {e}")))?;
+        while let Some(item) = stream.next().await {
+            let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
+            if let Some(uid) = fetch.uid {
+                changed.push(MessageFlags { uid, flags: fetch.flags().map(flag_name).collect() });
+            }
+        }
+    }
+    // A refused request looks like an empty answer.
+    if since.is_none() && mailbox.exists > 0 && changed.is_empty() {
+        return Err(Error::Imap(format!("no flags received for \"{folder}\"")));
+    }
+    session.release().await;
+    Ok(changed)
+}
+
+/// Headers of the messages numbered `from` or higher, oldest first and at most
+/// `limit` of them.
+pub async fn fetch_since(config: &ImapConfig, folder: &str, from: u32, limit: u32) -> Result<Vec<MessageSummary>> {
+    timeout(HEADER_FETCH_TIMEOUT, fetch_since_inner(config, folder, from, limit))
+        .await
+        .map_err(|_| Error::Imap(format!("header fetch timed out (folder \"{folder}\")")))?
+}
+
+async fn fetch_since_inner(
+    config: &ImapConfig,
+    folder: &str,
+    from: u32,
+    limit: u32,
+) -> Result<Vec<MessageSummary>> {
+    let mut session = pool::mailbox(config, "fetch_since").await?;
+    let uid_validity = session
+        .select(folder)
+        .await
+        .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?
+        .uid_validity;
+    let found = session
+        .uid_search(format!("UID {from}:*"))
+        .await
+        .map_err(|e| Error::Imap(format!("uid_search: {e}")))?;
+    // "from:*" always matches the newest message, even one below `from`.
+    let mut uids: Vec<u32> = found.into_iter().filter(|&uid| uid >= from).collect();
+    uids.sort_unstable();
+    uids.truncate(limit as usize);
+
+    let mut summaries = Vec::new();
+    if !uids.is_empty() {
+        let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let mut stream = session
+            .uid_fetch(set, "(UID FLAGS INTERNALDATE RFC822.HEADER)")
+            .await
+            .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
+        while let Some(item) = stream.next().await {
+            let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
+            push_summary(&mut summaries, &fetch, uid_validity);
+        }
+    }
+    session.release().await;
+    summaries.sort_by_key(|m| m.uid);
+    Ok(summaries)
 }
 
 pub async fn fetch_messages(
@@ -650,6 +776,8 @@ async fn fetch_message_bodies_batch_inner(
     while let Some(item) = stream.next().await {
         let fetch = match item {
             Ok(f) => f,
+            // A dead connection, not one bad message.
+            Err(e @ async_imap::error::Error::Io(_)) => return Err(Error::Imap(format!("uid_fetch batch: {e}"))),
             Err(_) => continue, // skip malformed fetch responses
         };
         let uid = match fetch.uid {
@@ -958,34 +1086,30 @@ fn name_attribute_label(attr: &async_imap::imap_proto::NameAttribute<'_>) -> Str
 }
 
 pub(crate) async fn connect(config: &ImapConfig) -> Result<TlsSession> {
-    match config.security {
-        ImapSecurity::Ssl => connect_ssl(config).await,
-        ImapSecurity::StartTls => connect_starttls(config).await,
-        ImapSecurity::None => Err(Error::Config(
-            "Plain IMAP is not supported — choose SSL or STARTTLS".into(),
-        )),
-    }
+    connect_with(config, STALL_TIMEOUT, true).await
 }
 
-async fn connect_ssl(config: &ImapConfig) -> Result<TlsSession> {
-    let tcp = open_tcp(config).await?;
-    let tls_stream = tls_handshake(&config.host, tcp).await?;
-    finish_login(tls_stream, config).await
+/// `stall` is how long the server may stay silent; a connection that waits for
+/// news needs much longer than one that has asked a question.
+pub(crate) async fn connect_with(config: &ImapConfig, stall: Duration, respect_refusals: bool) -> Result<TlsSession> {
+    let stream = match config.security {
+        ImapSecurity::Ssl => tls_handshake(&config.host, open_tcp(config, stall).await?).await?,
+        ImapSecurity::StartTls => {
+            let mut plain = async_imap::Client::new(open_tcp(config, stall).await?);
+            plain
+                .run_command_and_check_ok("STARTTLS", None)
+                .await
+                .map_err(|e| Error::Imap(format!("starttls: {e}")))?;
+            tls_handshake(&config.host, plain.into_inner()).await?
+        }
+        ImapSecurity::None => {
+            return Err(Error::Config("Plain IMAP is not supported — choose SSL or STARTTLS".into()));
+        }
+    };
+    finish_login(stream, config, respect_refusals).await
 }
 
-async fn connect_starttls(config: &ImapConfig) -> Result<TlsSession> {
-    let tcp = open_tcp(config).await?;
-    let mut plain = async_imap::Client::new(tcp);
-    plain
-        .run_command_and_check_ok("STARTTLS", None)
-        .await
-        .map_err(|e| Error::Imap(format!("starttls: {e}")))?;
-    let tcp = plain.into_inner();
-    let tls_stream = tls_handshake(&config.host, tcp).await?;
-    finish_login(tls_stream, config).await
-}
-
-pub(crate) async fn open_tcp(config: &ImapConfig) -> Result<TcpStream> {
+pub(crate) async fn open_tcp(config: &ImapConfig, stall: Duration) -> Result<Wire> {
     let tcp = timeout(
         CONNECT_TIMEOUT,
         TcpStream::connect((config.host.as_str(), config.port)),
@@ -996,10 +1120,13 @@ pub(crate) async fn open_tcp(config: &ImapConfig) -> Result<TcpStream> {
     // Commands go out in several small writes; without this each one can sit
     // waiting on the server's delayed ACK.
     let _ = tcp.set_nodelay(true);
-    Ok(tcp)
+    let mut wire = TimeoutStream::new(tcp);
+    wire.set_read_timeout(Some(stall));
+    wire.set_write_timeout(Some(STALL_TIMEOUT));
+    Ok(Box::pin(wire))
 }
 
-pub(crate) async fn tls_handshake(host: &str, tcp: TcpStream) -> Result<TlsStream<TcpStream>> {
+pub(crate) async fn tls_handshake<S: AsyncRead + AsyncWrite + Unpin>(host: &str, tcp: S) -> Result<TlsStream<S>> {
     let tls = TlsConnector::builder().build()?;
     let tls = tokio_native_tls::TlsConnector::from(tls);
     tls.connect(host, tcp)
@@ -1008,14 +1135,24 @@ pub(crate) async fn tls_handshake(host: &str, tcp: TcpStream) -> Result<TlsStrea
 }
 
 async fn finish_login(
-    stream: TlsStream<TcpStream>,
+    stream: TlsStream<Wire>,
     config: &ImapConfig,
+    respect_refusals: bool,
 ) -> Result<TlsSession> {
     let password = secrets::reveal(&config.password, secrets::Use::imap(&config.host)).await?;
+    if respect_refusals {
+        auth::check(config, &password)?;
+    }
     let client = async_imap::Client::new(stream);
-    let session = client
-        .login(&config.username, &password)
-        .await
-        .map_err(|(e, _)| Error::Imap(format!("login: {e}")))?;
-    Ok(session)
+    match client.login(&config.username, &password).await {
+        Ok(session) => {
+            auth::succeeded(config, &password);
+            Ok(session)
+        }
+        Err((async_imap::error::Error::No(said), _)) if auth::is_about_the_password(&said) => {
+            auth::failed(config, &password);
+            Err(Error::Auth(said))
+        }
+        Err((e, _)) => Err(Error::Imap(format!("login: {e}"))),
+    }
 }

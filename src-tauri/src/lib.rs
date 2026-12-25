@@ -332,6 +332,8 @@ pub fn run() {
             commands::imap_list_folders,
             commands::imap_folder_status,
             commands::imap_folder_status_batch,
+            commands::imap_fetch_flags,
+            commands::imap_fetch_since,
             commands::imap_fetch_messages,
             commands::imap_fetch_unread,
             commands::imap_fetch_message_body,

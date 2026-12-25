@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::time::timeout;
 
 use crate::error::{Error, Result};
-use crate::imap::client::{open_tcp, tls_handshake};
+use crate::imap::client::{open_tcp, tls_handshake, Wire};
 use crate::imap::types::{ImapConfig, ImapSecurity};
 use crate::secrets::{self, Use};
 
@@ -196,14 +196,14 @@ fn quoted(name: &str) -> Result<String> {
     Ok(format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
-type Secure = Connection<tokio_native_tls::TlsStream<tokio::net::TcpStream>>;
+type Secure = Connection<tokio_native_tls::TlsStream<Wire>>;
 
 async fn open(config: &ImapConfig) -> Result<Secure> {
     let connect = |e: Error| match e {
         Error::Sieve(said) if said.starts_with("connect:") => error(said),
         other => error(format!("connect: {other}")),
     };
-    let tcp = timeout(GREETING_TIMEOUT, open_tcp(config))
+    let tcp = timeout(GREETING_TIMEOUT, open_tcp(config, TIMEOUT))
         .await
         .map_err(|_| error("connect: timed out"))?
         .map_err(connect)?;

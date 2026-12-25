@@ -8,7 +8,7 @@ pub enum FlagMode {
     Replace,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImapConfig {
     pub host: String,
@@ -23,7 +23,7 @@ fn default_security() -> ImapSecurity {
     ImapSecurity::Ssl
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImapSecurity {
     Ssl,
@@ -31,13 +31,24 @@ pub enum ImapSecurity {
     None,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderStatus {
     pub unseen: u32,
     pub total: u32,
     /// UID the next new message will get; unchanged means nothing arrived.
     pub uid_next: Option<u32>,
+    /// Missing if the folder couldn't be read.
+    pub uid_validity: Option<u32>,
+    /// Moves whenever anything in the folder changes, on servers that count
+    /// that. Text, as it can be too big for a JavaScript number.
+    pub highest_modseq: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageFlags {
+    pub uid: u32,
+    pub flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

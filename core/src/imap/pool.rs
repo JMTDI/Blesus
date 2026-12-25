@@ -7,11 +7,12 @@
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_imap::imap_proto::{Response, Status};
 use async_imap::types::UnsolicitedResponse;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 use super::client::{connect, TlsSession};
@@ -26,6 +27,12 @@ const MAX_IDLE_AGE: Duration = Duration::from_secs(4 * 60);
 const MAX_IDLE_PER_KEY: usize = 2;
 /// How long a reused connection has to answer before it's considered dead.
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// A connection used this recently is trusted without asking it first, which
+/// saves a round trip on most operations.
+const TRUSTED_FOR: Duration = Duration::from_secs(10);
+/// Commands running at once for one account; further ones wait their turn.
+/// Live (IDLE) connections aren't counted.
+const MOST_AT_ONCE: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
@@ -69,14 +76,15 @@ impl<K: std::hash::Hash + Eq + Clone, T> Idle<K, T> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Most recently used connection for `key`. Expired ones are closed.
-    fn take(&self, key: &K, now: Instant) -> Option<T> {
+    /// Most recently used connection for `key`, and how long it has sat idle.
+    /// Expired ones are closed.
+    fn take(&self, key: &K, now: Instant) -> Option<(T, Duration)> {
         let mut map = self.lock();
         map.retain(|_, list| {
             list.retain(|(_, since)| now.duration_since(*since) < MAX_IDLE_AGE);
             !list.is_empty()
         });
-        map.get_mut(key)?.pop().map(|(conn, _)| conn)
+        map.get_mut(key)?.pop().map(|(conn, since)| (conn, now.duration_since(since)))
     }
 
     /// Returns the connection back if the pool for `key` is already full.
@@ -100,12 +108,24 @@ fn idle() -> &'static Idle<Key, TlsSession> {
     IDLE.get_or_init(Idle::new)
 }
 
+/// The queue for an account's commands. The password is part of it so that, on
+/// a shared server, nobody can hold up another's mail by naming their address.
+fn slots(config: &ImapConfig) -> Arc<Semaphore> {
+    type Account = (String, u16, String, String);
+    static SLOTS: OnceLock<Mutex<HashMap<Account, Arc<Semaphore>>>> = OnceLock::new();
+    let mut map = SLOTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.entry((config.host.clone(), config.port, config.username.clone(), config.password.clone()))
+        .or_insert_with(|| Arc::new(Semaphore::new(MOST_AT_ONCE)))
+        .clone()
+}
+
 pub(crate) struct Lease {
     key: Key,
     session: Option<TlsSession>,
     op: &'static str,
     started: Instant,
     reused: bool,
+    _slot: OwnedSemaphorePermit,
 }
 
 impl Lease {
@@ -179,10 +199,16 @@ async fn alive(session: &mut TlsSession) -> bool {
 
 async fn lease(config: &ImapConfig, kind: Kind, op: &'static str) -> Result<Lease> {
     let key = Key::new(config, kind);
+    let slot = slots(config).acquire_owned().await.expect("the queue is never closed");
     let started = Instant::now();
     let mut session = None;
-    if let Some(mut candidate) = idle().take(&key, started) {
-        if alive(&mut candidate).await {
+    if let Some((mut candidate, idle_for)) = idle().take(&key, started) {
+        let fine = if idle_for < TRUSTED_FOR {
+            !said_goodbye(&mut candidate)
+        } else {
+            alive(&mut candidate).await
+        };
+        if fine {
             session = Some(candidate);
         } else {
             // If one has died (sleep, network change), assume its siblings
@@ -201,6 +227,7 @@ async fn lease(config: &ImapConfig, kind: Kind, op: &'static str) -> Result<Leas
         op,
         started,
         reused,
+        _slot: slot,
     })
 }
 
@@ -215,8 +242,8 @@ mod tests {
         assert!(pool.put("a", 1, now).is_none());
         assert!(pool.put("a", 2, now).is_none());
         assert_eq!(pool.take(&"b", now), None);
-        assert_eq!(pool.take(&"a", now), Some(2));
-        assert_eq!(pool.take(&"a", now), Some(1));
+        assert_eq!(pool.take(&"a", now), Some((2, Duration::ZERO)));
+        assert_eq!(pool.take(&"a", now), Some((1, Duration::ZERO)));
         assert_eq!(pool.take(&"a", now), None);
     }
 

@@ -146,6 +146,20 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
         "imap_folder_status_batch" => reply(
             imap::client::folder_status_batch(&call.imap().await?, &call.arg::<Vec<String>>("folders")?).await,
         ),
+        "imap_fetch_flags" => {
+            // Too big for a JavaScript number, so it travels as text.
+            let since = call.arg::<Option<String>>("since")?.and_then(|since| since.parse().ok());
+            reply(imap::client::fetch_flags(&call.imap().await?, &call.arg::<String>("folder")?, since).await)
+        }
+        "imap_fetch_since" => reply(
+            imap::client::fetch_since(
+                &call.imap().await?,
+                &call.arg::<String>("folder")?,
+                call.arg("from")?,
+                call.arg("limit")?,
+            )
+            .await,
+        ),
         "imap_fetch_messages" => reply(
             imap::client::fetch_messages(
                 &call.imap().await?,

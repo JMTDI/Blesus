@@ -8,7 +8,6 @@ import {
   deleteSentLogForFolderMatches,
   deleteSearchIndexEntry,
   pruneSearchIndex,
-  purgeDeletedMessages,
   mergeThreadsInDb,
   getAccount,
   getAccountSecrets,
@@ -61,9 +60,7 @@ import { flog } from "@/lib/logger";
 import { indexNewArrivals } from "@/lib/indexAllMail";
 import { downloadAhead } from "@/lib/downloadAhead";
 import { findNewCodes } from "@/lib/loginCodes";
-
-/** Folder id → `total:uidNext` when deletions were last looked for. */
-const expungeCheckedAt = new Map<number, string>();
+import { syncSoon } from "@/lib/folderSync";
 
 export interface FetchFolderOptions {
   /**
@@ -92,6 +89,8 @@ interface ThreadsState {
   loadingMore: boolean;
   hasMore: boolean;
   error: string | null;
+  /** Redraws the open folder from what's stored. */
+  reloadFolder: (accountId: number, folderId: number) => Promise<void>;
   /** Resolves false when the server refresh failed. */
   fetchFolder: (
     accountId: number,
@@ -825,6 +824,15 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       return { threads: apply(state.threads), rawThreads: apply(state.rawThreads) };
     }),
 
+  reloadFolder: async (accountId, folderId) => {
+    if (useAccountsStore.getState().activeFolderId !== folderId) return;
+    const pages = pageCountByFolder.get(`${accountId}:${folderId}`) ?? 1;
+    const all = await listMessagesForFolder(folderId, Math.max(1000, pages * PAGE_SIZE * 4));
+    if (useAccountsStore.getState().activeFolderId !== folderId) return;
+    const raw = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
+    set({ threads: keepOpened(applyMergeGroups(raw, get().mergeGroups, get().standaloneUids)), rawThreads: raw });
+  },
+
   fetchFolder: async (accountId, folderPath, folderId, options) => {
     const silent = options?.silent === true;
     const rulesOnly = options?.rulesOnly === true;
@@ -1044,34 +1052,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // has been persisted. This ensures thread.messages includes ALL known
       // members for each thread, not just the 50 that came back from IMAP.
       if (folderId > 0) {
-        // ── Expunge detection ───────────────────────────────────────────
-        // Fetch every UID the server currently holds for this folder and
-        // purge any local rows whose UID is no longer present. This catches
-        // messages deleted (and expunged) on another client between syncs.
-        // Runs async — the UI already shows the fresh IMAP page; the DB
-        // cleanup is a best-effort background operation.
-        // Listing every UID is slow on big folders, and nothing can have been
-        // expunged while both the total and UIDNEXT stand still.
-        ipc.imapFolderStatus(config, folderPath)
-          .then(async ({ total, uidNext }) => {
-            const mark = `${total}:${uidNext}`;
-            if (uidNext != null && expungeCheckedAt.get(folderId) === mark) return 0;
-            const serverUids = await ipc.imapFetchAllUids(config, folderPath);
-            const purged = await purgeDeletedMessages(folderId, folderPath, accountId, serverUids);
-            expungeCheckedAt.set(folderId, mark);
-            return purged;
-          })
-          .then((purged) => {
-            if (purged > 0 && !rulesOnly) {
-              // Re-read the DB so purged messages disappear from the thread list.
-              return listMessagesForFolder(folderId, dbReadLimit).then((all) => {
-                if (isStale()) return;
-                const rawPurge = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-                set({ threads: keepOpened(applyMergeGroups(rawPurge, get().mergeGroups, get().standaloneUids)), rawThreads: rawPurge });
-              });
-            }
-          })
-          .catch(() => {});
+        // Mail deleted or moved in another app. Left to the folder sync, which
+        // fetches where it moved to before removing it from here.
+        syncSoon(accountId);
 
         if (!rulesOnly) try {
           const all = await listMessagesForFolder(folderId, dbReadLimit);
@@ -3032,7 +3015,7 @@ export async function syncFolderToDb(
   }
 }
 
-function toMessageRow(s: MessageSummary, accountId: number, folderId: number): UpsertMessageInput {
+export function toMessageRow(s: MessageSummary, accountId: number, folderId: number): UpsertMessageInput {
   return {
     accountId,
     folderId,
@@ -3062,7 +3045,7 @@ function toMessageRow(s: MessageSummary, accountId: number, folderId: number): U
   };
 }
 
-function toSearchEntry(s: MessageSummary, accountId: number, folderPath: string): SearchIndexEntry {
+export function toSearchEntry(s: MessageSummary, accountId: number, folderPath: string): SearchIndexEntry {
   return {
     accountId,
     folderPath,
