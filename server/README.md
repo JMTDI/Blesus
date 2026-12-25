@@ -60,10 +60,11 @@ under Settings → General → Combined inbox. Password-locked inboxes are left 
 ## AI search
 
 Search for anything, or type a question, then tap **Ask AI**. A small model on
-the server reads the five emails that match best and answers, so no mail leaves
-the server. It can be wrong; the emails it read are listed under the answer. It
-answers one question at a time and takes a while on one processor core. It only
-sees mail that Blesus has already loaded.
+the server reads parts of the five emails that match best, including text read
+out of their attachments, and answers, so no mail leaves the server. It can be
+wrong; the emails it read are listed under the answer. It answers one question at
+a time and takes a while on one processor core. It only sees mail that Blesus has
+already loaded.
 
 ## Email links
 

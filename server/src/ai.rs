@@ -13,7 +13,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Reading is the slow part on a small machine, so the model gets little of it.
 const MAX_EMAILS: usize = 5;
-const MAX_TEXT: usize = 700;
+/// Across all the emails; the browser gives the likeliest answers more of it.
+const MAX_TOTAL: usize = 4300;
+const MAX_TEXT: usize = 1600;
 
 const INSTRUCTIONS: &str = "You answer questions about the user's email. Use only the emails given. \
     Answer in one or two short sentences. If the emails don't contain the answer, say you couldn't find it. \
@@ -96,19 +98,22 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 fn request(question: &Question) -> Value {
+    let mut left = MAX_TOTAL;
     let emails: Vec<String> = question
         .emails
         .iter()
         .take(MAX_EMAILS)
         .enumerate()
         .map(|(i, email)| {
+            let text = clip(&email.text, MAX_TEXT.min(left));
+            left -= text.chars().count();
             format!(
                 "[{}] From: {}\nDate: {}\nSubject: {}\n{}",
                 i + 1,
                 clip(&email.from, 100),
                 clip(&email.date, 40),
                 clip(&email.subject, 200),
-                clip(&email.text, MAX_TEXT)
+                text
             )
         })
         .collect();

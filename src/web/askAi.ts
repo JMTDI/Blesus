@@ -1,6 +1,6 @@
 // Finds the emails that bear on a question and streams the server's AI answer.
 
-import { findEmails, passage, questionTerms, type Found, type Select } from "@/lib/aiSearch";
+import { addressesAi, findEmails, type Found, type Select } from "@/lib/aiSearch";
 import { getDb } from "@/lib/db";
 import { htmlToText } from "@/lib/preview";
 import { useAccountsStore } from "@/stores/accounts";
@@ -15,9 +15,6 @@ export interface Source {
   subject: string;
 }
 
-/** What the server lets the model read of each email. */
-const TEXT = 700;
-
 /** Password-protected folders that haven't been unlocked. */
 function lockedFolders() {
   const { protectedFolderIds, unlockedFolderIds } = useUiStore.getState();
@@ -27,14 +24,12 @@ function lockedFolders() {
     .map((f) => ({ accountId: f.accountId, folderPath: f.path }));
 }
 
-/** For a match the search database has no text for yet. */
-async function download(email: Found, question: string): Promise<string> {
+/** The body of a match the search database has no text for yet. */
+async function download(email: Found): Promise<string> {
   const { accountId, folderPath, uid } = email;
   await useBodiesStore.getState().fetchBody(accountId, folderPath, uid).catch(() => {});
   const body = useBodiesStore.getState().bodies[bodyKey(accountId, folderPath, uid)];
-  const text = body && !body.unavailable ? body.text?.trim() || htmlToText(body.html ?? "") : "";
-  const terms = questionTerms(question);
-  return passage(text || email.snippet, terms, terms.map(() => 1), TEXT).text;
+  return body && !body.unavailable ? body.text?.trim() || htmlToText(body.html ?? "") : "";
 }
 
 const day = (date: Date) => date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -51,19 +46,22 @@ export async function askAi(
   const found = await findEmails(select, question, {
     now: Date.now() / 1000,
     excluded: lockedFolders(),
-    passageLength: TEXT,
   });
   if (found.length === 0) throw "There's no mail to search yet.";
-  onSources(found.map(({ accountId, folderPath, uid, from, subject }) => ({ accountId, folderPath, uid, from, subject })));
+  const read: Source[] = [];
   const emails = [];
   for (const email of found) {
-    emails.push({
-      from: email.from,
-      date: email.receivedAt ? day(new Date(email.receivedAt * 1000)) : "",
-      subject: email.subject,
-      text: email.passage || (await download(email, question)),
-    });
+    let text = email.passage;
+    if (email.withBody) {
+      const body = await download(email);
+      if (body) text = email.withBody(body);
+      if (addressesAi(text)) continue;
+    }
+    const { accountId, folderPath, uid, from, subject, receivedAt } = email;
+    read.push({ accountId, folderPath, uid, from, subject });
+    emails.push({ from, date: receivedAt ? day(new Date(receivedAt * 1000)) : "", subject, text });
   }
+  onSources(read);
   signal.throwIfAborted();
   const response = await fetch("/api/ai/ask", {
     method: "POST",

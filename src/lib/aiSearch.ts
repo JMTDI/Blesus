@@ -17,8 +17,10 @@ export interface Found {
   from: string;
   subject: string;
   receivedAt: number | null;
-  /** The part to show the AI; empty if the message hasn't been downloaded. */
+  /** The part to show the AI. */
   passage: string;
+  /** Set when the message isn't downloaded yet: the passage once its body is known. */
+  withBody?: (body: string) => string;
   snippet: string;
 }
 
@@ -28,8 +30,13 @@ export interface Options {
   /** Folders to leave out, such as locked ones. */
   excluded?: { accountId: number; folderPath: string }[];
   emails?: number;
-  passageLength?: number;
 }
+
+/**
+ * How much of each email the AI is shown, best match first. Reading is slow on
+ * a small machine, so the likeliest answers get most of it.
+ */
+const LENGTHS = [1600, 900, 600, 600, 600];
 
 const COMMON = new Set(
   (
@@ -91,21 +98,75 @@ function readable(text: string | null): string {
   return words.replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim();
 }
 
-/** Where words of each term start in the text. */
-function positions(text: string, terms: Term[]): { at: number; term: number }[] {
+interface Hit {
+  at: number;
+  end: number;
+  term: number;
+}
+
+/** Where words of each term are in the text. "$" stands for any sum of money. */
+function positions(text: string, terms: Term[]): Hit[] {
   const lower = text.toLowerCase();
-  const found: { at: number; term: number }[] = [];
+  const found: Hit[] = [];
   terms.forEach((words, term) => {
     for (const word of words) {
       // "wifi" also finds "Wi-Fi". Words are letters and digits, safe in a pattern.
-      const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${[...plain(word)].join("[-'’]?")}`, "gu");
-      for (const match of lower.matchAll(pattern)) found.push({ at: match.index, term });
+      const pattern =
+        word === "$"
+          ? /[$€£]\s?\d[\d.,]*/g
+          : new RegExp(`(?<![\\p{L}\\p{N}])${[...plain(word)].join("[-'’]?")}`, "gu");
+      for (const match of lower.matchAll(pattern)) {
+        found.push({ at: match.index, end: match.index + match[0].length, term });
+      }
     }
   });
   return found.sort((a, b) => a.at - b.at);
 }
 
-/** The stretch of the text with the most of what was asked, and how much that is. */
+/** The window of this length that holds the most of what was asked. */
+function bestWindow(hits: Hit[], weights: number[], length: number) {
+  let best = { start: 0, score: 0, terms: new Set<number>() };
+  // How often each term is in the window, kept up to date as it slides along so
+  // that a text stuffed with matches is still read once.
+  const inside = weights.map(() => 0);
+  let next = 0;
+  hits.forEach((hit, i) => {
+    const start = Math.max(0, hit.at - Math.floor(length / 5));
+    next = Math.max(next, i);
+    while (next < hits.length && hits[next]!.end <= start + length) inside[hits[next++]!.term]!++;
+    const score = inside.reduce((sum, count, term) => (count ? sum + weights[term]! : sum), 0);
+    if (score > best.score) {
+      best = { start, score, terms: new Set(inside.flatMap((count, term) => (count ? [term] : []))) };
+    }
+    if (next > i) inside[hit.term]!--;
+  });
+  return best;
+}
+
+/** A stretch of the text that doesn't cut a word, a sum or an emoji in two. */
+function cut(text: string, start: number, size: number): string {
+  let from = Math.max(0, Math.min(start, text.length - size));
+  let to = Math.min(text.length, from + size);
+  if (to < text.length) {
+    const space = text.lastIndexOf(" ", to);
+    if (space > from && space > to - 100) to = space;
+  }
+  if (from > 0) {
+    const space = text.indexOf(" ", from - 1);
+    if (space >= 0 && space < Math.min(to, from + 40)) from = space + 1;
+  }
+  // Text with no spaces can still be cut between the halves of an emoji.
+  const secondHalf = (i: number) => (text.charCodeAt(i) & 0xfc00) === 0xdc00;
+  if (secondHalf(from)) from++;
+  if (secondHalf(to)) to--;
+  return text.slice(from, to);
+}
+
+/**
+ * What to quote from a text, and how much of the question is found together in
+ * it. A long document can name its subject at the top and answer pages later,
+ * so this takes two places when one doesn't hold everything.
+ */
 export function passage(
   text: string,
   terms: Term[],
@@ -114,16 +175,31 @@ export function passage(
 ): { text: string; score: number } {
   const clean = readable(text);
   const hits = positions(clean, terms);
-  let best = { start: 0, score: 0 };
-  hits.forEach((hit, i) => {
-    const start = Math.max(0, hit.at - Math.floor(length / 5));
-    const within = new Set<number>();
-    for (let j = i; j < hits.length && hits[j]!.at < start + length; j++) within.add(hits[j]!.term);
-    const score = [...within].reduce((sum, term) => sum + weights[term]!, 0);
-    if (score > best.score) best = { start, score };
-  });
-  const start = Math.max(0, Math.min(best.start, clean.length - length));
-  return { text: clean.slice(start, start + length), score: best.score };
+  const whole = bestWindow(hits, weights, length);
+  if (clean.length > length && hits.some((hit) => !whole.terms.has(hit.term))) {
+    const half = Math.floor((length - 3) / 2);
+    const first = bestWindow(hits, weights, half);
+    const rest = weights.map((weight, term) => (first.terms.has(term) ? 0 : weight));
+    const second = bestWindow(hits, rest, half);
+    if (second.score > 0 && Math.abs(first.start - second.start) >= half) {
+      const [a, b] = [first.start, second.start].sort((x, y) => x - y);
+      return { text: `${cut(clean, a!, half)} … ${cut(clean, b!, half)}`, score: whole.score };
+    }
+  }
+  return { text: cut(clean, whole.start, length), score: whole.score };
+}
+
+/** The telling parts of an email and of what was read out of its attachments. */
+function quote(body: string, file: string, terms: Term[], weights: number[], length: number): string {
+  const attached = readable(file);
+  if (!attached) return passage(body, terms, weights, length).text;
+  const own = readable(body);
+  const label = " Attachment: ";
+  const room = length - label.length;
+  // The better match gets more, and a short one leaves its room to the other.
+  const better = passage(attached, terms, weights, room).score >= passage(own, terms, weights, room).score;
+  const forFile = Math.min(attached.length, Math.max(Math.round(room * (better ? 0.7 : 0.45)), room - own.length));
+  return passage(own, terms, weights, room - forFile).text + label + passage(attached, terms, weights, forFile).text;
 }
 
 interface Row {
@@ -142,11 +218,13 @@ interface Row {
 }
 
 const SHORTLIST = 60;
+/** Far longer than any real email; only stops a runaway one being sent over. */
+const READ = 100_000;
 const SKIPPED = ["trash", "deleted", "junk", "spam", "draft"];
 const DAY = 86_400;
 
 export async function findEmails(select: Select, question: string, options: Options): Promise<Found[]> {
-  const { now, excluded = [], emails = 5, passageLength = 700 } = options;
+  const { now, excluded = [], emails = 5 } = options;
   const query = parseSearchQuery(question);
   const words = query.text;
   const terms = questionTerms(words);
@@ -204,8 +282,8 @@ export async function findEmails(select: Select, question: string, options: Opti
     const { params, where } = statement();
     return select<Row[]>(
       `SELECT si.id AS id, si.account_id, si.folder_path, si.imap_uid, si.message_id_header,
-              si.subject, si.from_address, si.snippet, substr(si.text_body, 1, 12000) AS text_body,
-              substr(si.attachment_text, 1, 12000) AS attachment_text, si.received_at, m.is_bulk AS is_bulk
+              si.subject, si.from_address, si.snippet, substr(si.text_body, 1, ${READ}) AS text_body,
+              substr(si.attachment_text, 1, ${READ}) AS attachment_text, si.received_at, m.is_bulk AS is_bulk
          FROM search_index si ${joined}
         WHERE ${condition} AND ${where} ${order} LIMIT ${limit}`,
       params,
@@ -213,8 +291,8 @@ export async function findEmails(select: Select, question: string, options: Opti
   }
 
   const scored = (shortlist.length ? await rows(`si.id IN (${shortlist.join(",")})`) : []).map((row) => {
-    const body = passage(row.text_body ?? row.snippet ?? "", terms, weights, passageLength);
-    const attached = passage(row.attachment_text ?? "", terms, weights, passageLength);
+    const body = passage(row.text_body ?? row.snippet ?? "", terms, weights, LENGTHS[0]!);
+    const attached = passage(row.attachment_text ?? "", terms, weights, LENGTHS[0]!);
     const subject = positions(readable(row.subject), terms);
     const sender = positions(readable(row.from_address), terms);
     const everywhere = new Set(
@@ -233,9 +311,11 @@ export async function findEmails(select: Select, question: string, options: Opti
     // Mentioning everything asked matters most; long mailings mention anything.
     score *= coverage * coverage;
     if (row.is_bulk) score *= 0.7;
-    if ((row.text_body?.length ?? 0) > 8000) score *= 0.7;
+    // (The sums add the same weights in different orders, so allow for rounding.)
+    const together = Math.max(body.score, attached.score) >= weightOf([...everywhere].map((term) => ({ term }))) - 1e-9;
+    if (!together && (row.text_body?.length ?? 0) > 8000) score *= 0.7;
     score *= 1 + 0.25 * recency(row.received_at);
-    return { row, body, attached, coverage, score };
+    return { row, coverage, score };
   });
 
   const newestFirst = /\b(latest|last|newest|recent|recently|today|yesterday|this week)\b/i.test(words);
@@ -252,37 +332,44 @@ export async function findEmails(select: Select, question: string, options: Opti
   if (ranked.length === 0) {
     ranked = (await rows("1 = 1", "ORDER BY si.received_at DESC", 30)).map((row) => ({
       row,
-      body: passage(row.text_body ?? row.snippet ?? "", terms, weights, passageLength),
-      attached: { text: "", score: 0 },
       coverage: 0,
       score: 0,
     }));
   }
 
+  // "How much" is answered by words the question doesn't use.
+  const money = /\bhow much\b/i.test(words);
+  const quoteTerms = money ? [...terms, ["total", "amount", "due", "balance"], ["$"]] : terms;
+  const quoteWeights = money ? [...weights, 1, 1] : weights;
+
   const seen = new Set<string>();
-  return ranked
-    .filter(({ row }) => !addressesAi(`${row.subject}. ${row.text_body ?? row.snippet}`))
-    .filter(({ row }) => {
-      // The same message can be in several folders.
-      const id = row.message_id_header || `${row.subject}|${row.from_address}|${row.received_at}`;
-      return !seen.has(id) && seen.add(id);
-    })
-    .slice(0, emails)
-    .map(({ row, body, attached }) => {
-      let text = row.text_body?.trim() ? body.text : "";
-      // An answer that's in an attachment, an invoice's total say.
-      if (attached.score > 0 && attached.score >= body.score) {
-        text = `${body.text.slice(0, passageLength / 3)} Attachment: ${attached.text}`.slice(0, passageLength);
-      }
-      return {
-        accountId: row.account_id,
-        folderPath: row.folder_path,
-        uid: row.imap_uid,
-        from: row.from_address ?? "Unknown sender",
-        subject: row.subject || "(no subject)",
-        receivedAt: row.received_at,
-        snippet: row.snippet ?? "",
-        passage: text,
-      };
+  const found: Found[] = [];
+  for (const { row } of ranked) {
+    if (found.length >= emails) break;
+    // The same message can be in several folders.
+    const id = row.message_id_header || `${row.subject}|${row.from_address}|${row.received_at}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const from = row.from_address ?? "Unknown sender";
+    const subject = row.subject || "(no subject)";
+    const length = LENGTHS[found.length] ?? LENGTHS[LENGTHS.length - 1]!;
+    const shown = (body: string) => quote(body, row.attachment_text ?? "", quoteTerms, quoteWeights, length);
+    const downloaded = !!row.text_body?.trim();
+    const text = shown((downloaded ? row.text_body : row.snippet) ?? "");
+    // Checked as the model would read it, attachment and all.
+    if (addressesAi(`${readable(from)}. ${readable(subject)}. ${text}`)) continue;
+    found.push({
+      accountId: row.account_id,
+      folderPath: row.folder_path,
+      uid: row.imap_uid,
+      from,
+      subject,
+      receivedAt: row.received_at,
+      snippet: row.snippet ?? "",
+      passage: text,
+      withBody: downloaded ? undefined : shown,
     });
+  }
+  return found;
 }

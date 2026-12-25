@@ -1,19 +1,22 @@
 // Text derived from message bodies. No app imports, so it can be tested alone.
 
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(parseInt(n, 10)))
-    .replace(/&[a-z]{2,8};/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return (
+    html
+      // Both patterns stay quick on broken markup: anyone can send it, and a
+      // pattern that rescans from every "<" would freeze the tab.
+      .replace(/<(style|script)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
+      .replace(/<[^<>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(parseInt(n, 10)))
+      .replace(/&[a-z]{2,8};/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
 }
 
 const PREVIEW_LENGTH = 140;
