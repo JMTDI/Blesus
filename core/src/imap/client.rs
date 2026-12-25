@@ -985,7 +985,7 @@ async fn connect_starttls(config: &ImapConfig) -> Result<TlsSession> {
     finish_login(tls_stream, config).await
 }
 
-async fn open_tcp(config: &ImapConfig) -> Result<TcpStream> {
+pub(crate) async fn open_tcp(config: &ImapConfig) -> Result<TcpStream> {
     let tcp = timeout(
         CONNECT_TIMEOUT,
         TcpStream::connect((config.host.as_str(), config.port)),
@@ -999,7 +999,7 @@ async fn open_tcp(config: &ImapConfig) -> Result<TcpStream> {
     Ok(tcp)
 }
 
-async fn tls_handshake(host: &str, tcp: TcpStream) -> Result<TlsStream<TcpStream>> {
+pub(crate) async fn tls_handshake(host: &str, tcp: TcpStream) -> Result<TlsStream<TcpStream>> {
     let tls = TlsConnector::builder().build()?;
     let tls = tokio_native_tls::TlsConnector::from(tls);
     tls.connect(host, tcp)

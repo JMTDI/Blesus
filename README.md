@@ -71,6 +71,7 @@ no cloud, no tracking.**
 - **Actions**: move to folder, mark as read, star, trash
 - Multiple conditions ANDed; configurable execution order; enable/disable per rule; per-account or global scope
 - Auto-applies on every sync
+- **Server filters (Sieve)** — write, edit and switch on the Sieve scripts your mail server runs (ManageSieve), under Settings → Rules
 
 ### Folder Management
 - Create, rename, delete folders; **empty trash** operation

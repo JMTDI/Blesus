@@ -18,6 +18,9 @@ pub enum Error {
     #[error("smtp: {0}")]
     Smtp(String),
 
+    #[error("sieve: {0}")]
+    Sieve(String),
+
     #[error("resend: {0}")]
     Resend(String),
 

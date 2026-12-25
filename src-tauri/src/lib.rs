@@ -10,7 +10,7 @@ mod webview2_check;
 #[cfg(windows)]
 mod win_notify_setup;
 
-use blesus_core::{backup, carddav, db, error, imap, secrets, smtp};
+use blesus_core::{backup, carddav, db, error, imap, secrets, sieve, smtp};
 pub use blesus_core::{Error, Result};
 
 use std::path::PathBuf;
@@ -324,6 +324,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::imap_test_connection,
+            commands::sieve_list,
+            commands::sieve_get,
+            commands::sieve_put,
+            commands::sieve_activate,
+            commands::sieve_delete,
             commands::imap_list_folders,
             commands::imap_folder_status,
             commands::imap_folder_status_batch,

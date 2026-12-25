@@ -7,7 +7,7 @@ use blesus_core::imap::{self};
 use blesus_core::secrets::{self, Use};
 use blesus_core::smtp::types::{OutgoingMessage, SaveToSent, SmtpConfig, SmtpSecurity};
 use blesus_core::smtp::{lettre_transport, resend};
-use blesus_core::{backup, cache, carddav, unsubscribe};
+use blesus_core::{backup, cache, carddav, sieve, unsubscribe};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -129,6 +129,16 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
         "secrets_delete" => reply(secrets::delete_with(&space.secrets, &call.arg::<String>("key")?)),
 
         "imap_test_connection" => reply(imap::client::test_connection(&call.imap().await?).await),
+        // ManageSieve signs in to the mail server the way IMAP does.
+        "sieve_list" => reply(sieve::list(&call.imap().await?).await),
+        "sieve_get" => reply(sieve::get(&call.imap().await?, &call.arg::<String>("name")?).await),
+        "sieve_put" => reply(
+            sieve::put(&call.imap().await?, &call.arg::<String>("name")?, &call.arg::<String>("script")?).await,
+        ),
+        "sieve_activate" => {
+            reply(sieve::activate(&call.imap().await?, call.arg::<Option<String>>("name")?.as_deref()).await)
+        }
+        "sieve_delete" => reply(sieve::delete(&call.imap().await?, &call.arg::<String>("name")?).await),
         "imap_list_folders" => reply(imap::client::list_folders(&call.imap().await?).await),
         "imap_folder_status" => {
             reply(imap::client::folder_status(&call.imap().await?, &call.arg::<String>("folder")?).await)

@@ -59,6 +59,7 @@ import { sendTestNotification } from "@/lib/notifications";
 import { PushSettings } from "@/web/PushSettings";
 import type { RuleAction, RuleCondition, RuleField, RuleOp } from "@/lib/rules";
 import { AccountForm } from "@/components/settings/AccountForm";
+import { SieveSettings } from "@/components/settings/SieveSettings";
 import { AddressBook } from "@/components/settings/AddressBook";
 import { ExportAccountsModal } from "@/components/settings/ExportAccountsModal";
 import { ImportAccountsModal } from "@/components/settings/ImportAccountsModal";
@@ -1413,6 +1414,8 @@ function RulesSection() {
           ))
         )}
       </div>
+
+      <SieveSettings accounts={accounts} />
     </>
   );
 }

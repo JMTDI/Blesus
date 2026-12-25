@@ -5,6 +5,7 @@ use crate::file_access;
 use crate::imap::idle::IdleManager;
 use crate::imap::types::{FlagMode, Folder, FolderStatus, ImapConfig, MessageBody, MessageSummary};
 use crate::imap::{self};
+use crate::sieve;
 use crate::smtp::resend::ResendTemplateSummary;
 use crate::smtp::types::{OutgoingMessage, SaveToSent, SendResult, SmtpConfig};
 use crate::smtp::{lettre_transport, resend};
@@ -127,6 +128,31 @@ pub async fn window_set_unread_badge(app: tauri::AppHandle, count: u32) -> Resul
 #[tauri::command]
 pub async fn imap_test_connection(config: ImapConfig) -> Result<()> {
     imap::client::test_connection(&config).await
+}
+
+#[tauri::command]
+pub async fn sieve_list(config: ImapConfig) -> Result<Vec<sieve::Script>> {
+    sieve::list(&config).await
+}
+
+#[tauri::command]
+pub async fn sieve_get(config: ImapConfig, name: String) -> Result<String> {
+    sieve::get(&config, &name).await
+}
+
+#[tauri::command]
+pub async fn sieve_put(config: ImapConfig, name: String, script: String) -> Result<()> {
+    sieve::put(&config, &name, &script).await
+}
+
+#[tauri::command]
+pub async fn sieve_activate(config: ImapConfig, name: Option<String>) -> Result<()> {
+    sieve::activate(&config, name.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn sieve_delete(config: ImapConfig, name: String) -> Result<()> {
+    sieve::delete(&config, &name).await
 }
 
 #[tauri::command]

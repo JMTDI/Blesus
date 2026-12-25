@@ -197,6 +197,13 @@ export const ipc = {
 
   imapTestConnection: (config: ImapConfig) =>
     invoke<void>("imap_test_connection", { config }),
+  sieveList: (config: ImapConfig) => invoke<{ name: string; active: boolean }[]>("sieve_list", { config }),
+  sieveGet: (config: ImapConfig, name: string) => invoke<string>("sieve_get", { config, name }),
+  sievePut: (config: ImapConfig, name: string, script: string) =>
+    invoke<void>("sieve_put", { config, name, script }),
+  sieveActivate: (config: ImapConfig, name: string | null) => invoke<void>("sieve_activate", { config, name }),
+  sieveDelete: (config: ImapConfig, name: string) => invoke<void>("sieve_delete", { config, name }),
+
   imapListFolders: (config: ImapConfig) =>
     invoke<Folder[]>("imap_list_folders", { config }),
   imapFolderStatus: (config: ImapConfig, folder: string) =>

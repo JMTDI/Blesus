@@ -8,6 +8,7 @@ pub mod error;
 pub mod imap;
 pub mod parser;
 pub mod secrets;
+pub mod sieve;
 pub mod smtp;
 pub mod unsubscribe;
 
