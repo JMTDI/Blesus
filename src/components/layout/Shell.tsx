@@ -15,6 +15,7 @@ import { useAccountsStore } from "@/stores/accounts";
 import { useMediaPlayerStore } from "@/stores/mediaPlayer";
 import { useComposerStore } from "@/stores/composer";
 import { useBackButton, useIsPhone } from "@/lib/phone";
+import { useShowingAllInboxes } from "@/lib/allInboxes";
 import { cn } from "@/lib/cn";
 const AttachmentPreviewModal = lazy(async () => {
   const mod = await import("@/components/mail/AttachmentPreview");
@@ -185,6 +186,7 @@ export function Shell() {
   const folderAutoLockMinutes = useUiStore((s) => s.folderAutoLockMinutes);
   const checkAutoLock = useUiStore((s) => s.checkAutoLock);
   const starredView = useUiStore((s) => s.starredView);
+  const showAll = useShowingAllInboxes();
   const { activeFolderId } = useAccountsStore();
   const selectedThreadId = useUiStore((s) => s.selectedThreadId);
   const selectThread = useUiStore((s) => s.selectThread);
@@ -192,6 +194,7 @@ export function Shell() {
 
   const isFolderLocked =
     !starredView &&
+    !showAll &&
     activeFolderId != null &&
     protectedFolderIds.has(activeFolderId) &&
     !unlockedFolderIds.has(activeFolderId);

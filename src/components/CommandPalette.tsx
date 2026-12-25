@@ -127,6 +127,7 @@ function buildCommands(): Command[] {
       hint: owner?.email,
       run: goTo(() => {
         ui.setStarredView(false);
+        ui.setAllInboxes(false);
         useAccountsStore.getState().setActiveAccount(folder.accountId);
         useAccountsStore.getState().setActiveFolder(folder.id);
       }),

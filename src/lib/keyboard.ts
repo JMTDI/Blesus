@@ -7,6 +7,22 @@ import { useUiStore } from "@/stores/ui";
 import { ipc } from "@/lib/ipc";
 import { actionFor, chordOf } from "@/lib/shortcuts";
 import { undoLatest } from "@/lib/undo";
+import { showingAllInboxes } from "@/lib/allInboxes";
+
+/** Actions that move through or select in the message list. */
+const LIST_ACTIONS = new Set([
+  "next",
+  "previous",
+  "first",
+  "last",
+  "open",
+  "select",
+  "selectAll",
+  "selectNext",
+  "selectPrevious",
+  "nextTab",
+  "previousTab",
+]);
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -47,6 +63,9 @@ export function useKeyboardShortcuts(): void {
       if (composer.open) return;
       const ui = useUiStore.getState();
       if (ui.settingsOpen) return;
+      // The combined inbox has its own list, so moving through or selecting in
+      // the hidden folder's list would act on mail that isn't on screen.
+      if (showingAllInboxes() && LIST_ACTIONS.has(action)) return;
 
       // `threads` below is the VISIBLE, filtered list — the one the user
       // sees in the list pane. j/k/arrows, Shift-range, and "x" all navigate

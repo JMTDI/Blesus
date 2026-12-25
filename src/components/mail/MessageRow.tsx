@@ -21,6 +21,7 @@ function MessageRowImpl({
   onClick,
   onToggleCheck,
   onContextMenu,
+  account,
   onArchive,
   onTrash,
 }: {
@@ -30,6 +31,8 @@ function MessageRowImpl({
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onToggleCheck: () => void;
   onContextMenu: (event: React.MouseEvent<HTMLDivElement>) => void;
+  /** Labels the row and leaves only opening it, for the combined inbox. */
+  account?: { color: string; displayName: string };
   onArchive?: () => void;
   onTrash?: () => void;
 }) {
@@ -92,13 +95,14 @@ function MessageRowImpl({
           name={senderName}
           size={avatarSize}
           className={cn(
-            "group-hover:invisible",
-            (checked || selecting) && "invisible",
+            !account && "group-hover:invisible",
+            !account && (checked || selecting) && "invisible",
           )}
         />
         <div
           className={cn(
             "absolute inset-0 flex items-center justify-center",
+            account && "hidden",
             !checked && !selecting &&
               "opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100",
           )}
@@ -129,6 +133,12 @@ function MessageRowImpl({
             {displayCount > 1 && (
               <span className="text-[11px] text-muted tabular-nums shrink-0">
                 {displayCount}
+              </span>
+            )}
+            {account && (
+              <span className="flex items-center gap-1 shrink-0 max-w-[45%] text-[11px] text-muted">
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: account.color }} aria-hidden />
+                <span className="truncate">{account.displayName}</span>
               </span>
             )}
           </div>
@@ -174,6 +184,7 @@ function MessageRowImpl({
       </div>
 
       {/* Actions float over the date while the row is hovered */}
+      {!account && (
       <div
         className={cn(
           "absolute top-1/2 -translate-y-1/2 flex items-center gap-0.5 p-0.5",
@@ -208,6 +219,7 @@ function MessageRowImpl({
           </IconToggle>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -319,5 +331,6 @@ function IconToggle({
 export const MessageRow = memo(MessageRowImpl, (prev, next) =>
   prev.thread === next.thread &&
   prev.selected === next.selected &&
-  prev.checked === next.checked,
+  prev.checked === next.checked &&
+  prev.account === next.account,
 );

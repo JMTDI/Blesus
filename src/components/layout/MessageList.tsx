@@ -23,6 +23,9 @@ import { useThreadsStore } from "@/stores/threads";
 import { useUiStore, type ListFilter, type ListSort } from "@/stores/ui";
 import { CategoryTabs } from "@/components/mail/CategoryTabs";
 import { MessageRow } from "@/components/mail/MessageRow";
+import { useAllInboxes } from "@/components/layout/useAllInboxes";
+import { useShowingAllInboxes } from "@/lib/allInboxes";
+import { openMail } from "@/lib/openMail";
 import {
   RowContextMenu,
   type ContextMenuState,
@@ -43,6 +46,8 @@ export function MessageList() {
   const activeAccountId = useAccountsStore((s) => s.activeAccountId);
   const activeFolderId = useAccountsStore((s) => s.activeFolderId);
   const folders = useAccountsStore((s) => s.folders);
+  const accounts = useAccountsStore((s) => s.accounts);
+  const accountsById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
   const threads = useThreadsStore((s) => s.threads);
   const starredThreads = useThreadsStore((s) => s.starredThreads);
   const fetchAllStarred = useThreadsStore((s) => s.fetchAllStarred);
@@ -62,6 +67,10 @@ export function MessageList() {
   const selectThread = useUiStore((s) => s.selectThread);
   const activeCategory = useUiStore((s) => s.activeCategory);
   const starredView = useUiStore((s) => s.starredView);
+  const showAll = useShowingAllInboxes();
+  const all = useAllInboxes(showAll);
+  // Other views that mix folders: no pinned section.
+  const mixed = starredView || showAll;
   const selectedIds = useUiStore((s) => s.selectedIds);
   const toggleSelection = useUiStore((s) => s.toggleSelection);
   const selectRange = useUiStore((s) => s.selectRange);
@@ -381,7 +390,7 @@ export function MessageList() {
 
   const scopedThreads = useMemo(() => {
     // In starred view use the cross-account starredThreads list; otherwise use the folder threads.
-    let list = starredView ? starredThreads : threads;
+    let list = showAll ? all.threads : starredView ? starredThreads : threads;
     if (listFilter === "unread") list = list.filter((t) => t.hasUnread);
     else if (listFilter === "attachments")
       list = list.filter((t) => t.hasAttachments);
@@ -399,7 +408,7 @@ export function MessageList() {
         : b.lastMessageAt - a.lastMessageAt,
     );
     return sorted;
-  }, [threads, starredThreads, starredView, listFilter, listSort, listQuery]);
+  }, [threads, starredThreads, starredView, showAll, all.threads, listFilter, listSort, listQuery]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: 0, people: 0, newsletters: 0, notifications: 0 };
@@ -414,18 +423,19 @@ export function MessageList() {
   }, [scopedThreads]);
 
   const pinned = useMemo(
-    () => (starredView ? [] : scopedThreads.filter((t) => t.isPinned)),
-    [scopedThreads, starredView],
+    () => (mixed ? [] : scopedThreads.filter((t) => t.isPinned)),
+    [scopedThreads, mixed],
   );
   const visible = useMemo(
     () =>
       scopedThreads.filter((t) => {
-        if (!starredView && t.isPinned) return false;
-        if (activeCategory === "all") return true;
+        if (!mixed && t.isPinned) return false;
+        // The combined inbox has no category tabs.
+        if (showAll || activeCategory === "all") return true;
         if (activeCategory === "unread") return t.hasUnread;
         return t.category === activeCategory;
       }),
-    [scopedThreads, starredView, activeCategory],
+    [scopedThreads, mixed, showAll, activeCategory],
   );
 
   const orderedIds = useMemo(
@@ -470,10 +480,11 @@ export function MessageList() {
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   // Selected mail that a tab or filter then hides mustn't be acted on unseen.
-  useEffect(() => clearSelection(), [activeCategory, listFilter, listQuery, starredView, clearSelection]);
+  useEffect(() => clearSelection(), [activeCategory, listFilter, listQuery, starredView, showAll, clearSelection]);
 
-  // Search results have their own list, with nothing to select.
-  const canSelect = !listQuery && orderedIds.length > 0;
+  // Search results have their own list, with nothing to select. Neither does the
+  // combined inbox, where conversations of different accounts can share an id.
+  const canSelect = !showAll && !listQuery && orderedIds.length > 0;
   const allSelected = canSelect && orderedIds.every((id) => selectedSet.has(id));
 
   function toggleSelectAll() {
@@ -514,9 +525,16 @@ export function MessageList() {
   }
 
   function refresh() {
-    if (activeAccountId && activeFolder) {
+    if (showAll) void all.refresh();
+    else if (activeAccountId && activeFolder) {
       fetchFolder(activeAccountId, activeFolder.path, activeFolder.id);
     }
+  }
+
+  function openFromAll(thread: Thread) {
+    const folder = folders.find((f) => f.id === thread.folderId);
+    if (!folder) return;
+    openMail({ accountId: thread.accountId, folderPath: folder.path, uid: thread.id }, { stayInAllInboxes: true });
   }
 
   // Marks every UNREAD thread that's currently visible (respects category
@@ -535,17 +553,21 @@ export function MessageList() {
   // With nothing narrowing the list, "all" means the whole folder, including
   // mail that hasn't been loaded.
   const wholeFolder =
-    !starredView &&
+    !mixed &&
     !listQuery &&
     listFilter !== "attachments" &&
     (activeCategory === "all" || activeCategory === "unread") &&
     activeFolder != null &&
     activeFolder.id > 0;
-  const canMarkRead =
-    visibleUnreadIds.length > 0 || (wholeFolder && (activeFolder?.unreadCount ?? 0) > 0);
+  const unreadInboxes = showAll && !listQuery ? all.inboxes.filter((f) => (f.unreadCount ?? 0) > 0) : [];
+  const canMarkRead = showAll
+    ? unreadInboxes.length > 0 && listFilter !== "attachments"
+    : visibleUnreadIds.length > 0 || (wholeFolder && (activeFolder?.unreadCount ?? 0) > 0);
 
   function markAllVisibleAsRead() {
-    if (wholeFolder && activeFolder) void markFolderRead(activeFolder);
+    if (showAll) {
+      void Promise.all(unreadInboxes.map((folder) => markFolderRead(folder))).then(all.refresh);
+    } else if (wholeFolder && activeFolder) void markFolderRead(activeFolder);
     else if (visibleUnreadIds.length > 0) void markManyRead(visibleUnreadIds);
   }
 
@@ -560,12 +582,12 @@ export function MessageList() {
             instead. */}
         <div className="min-w-0 shrink phone:flex-1">
           <h1 className="text-[16px] font-semibold text-primary truncate">
-            {starredView ? "Starred" : activeFolder?.name ?? "Inbox"}
+            {showAll ? "All inboxes" : starredView ? "Starred" : activeFolder?.name ?? "Inbox"}
           </h1>
           <p className="text-[11.5px] text-muted tabular-nums truncate">
             {listQuery.trim()
               ? "Searching all mail"
-              : loading
+              : (showAll ? all.loading && all.threads.length === 0 : loading)
               ? "Loading…"
               : counts.all
                 ? `${counts.all} unread of ${scopedThreads.length}`
@@ -678,8 +700,8 @@ export function MessageList() {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <HeaderButton onClick={refresh} disabled={loading} title="Refresh">
-            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+          <HeaderButton onClick={refresh} disabled={showAll ? all.loading : loading} title="Refresh">
+            <RefreshCw size={14} className={(showAll ? all.loading : loading) ? "animate-spin" : ""} />
           </HeaderButton>
           <HeaderButton
             onClick={markAllVisibleAsRead}
@@ -687,7 +709,7 @@ export function MessageList() {
             title={
               !canMarkRead
                 ? "Nothing unread in view"
-                : wholeFolder
+                : wholeFolder || showAll
                   ? "Mark all as read"
                   : `Mark ${visibleUnreadIds.length} as read`
             }
@@ -734,7 +756,7 @@ export function MessageList() {
         </div>
       )}
 
-      <CategoryTabs counts={counts} />
+      {!showAll && <CategoryTabs counts={counts} />}
 
       <div className="flex-1 min-h-0 flex flex-col">
         {listQuery.trim() ? (
@@ -789,6 +811,32 @@ export function MessageList() {
                   {searchLoadingMore ? "Loading…" : "Load more results"}
                 </button>
               </div>
+            )}
+          </div>
+        ) : showAll ? (
+          <div className="flex-1 overflow-y-auto" aria-label="All inboxes">
+            {visible.map((thread, i) => {
+              const label = dateGroupLabel(thread.lastMessageAt);
+              const previous = visible[i - 1];
+              return (
+                <Fragment key={`${thread.accountId}:${thread.id}`}>
+                  {(!previous || dateGroupLabel(previous.lastMessageAt) !== label) && (
+                    <ListSectionHeader>{label}</ListSectionHeader>
+                  )}
+                  <MessageRow
+                    thread={thread}
+                    account={accountsById.get(thread.accountId)}
+                    selected={thread.id === selectedThreadId && thread.folderId === activeFolderId}
+                    checked={false}
+                    onClick={() => openFromAll(thread)}
+                    onToggleCheck={() => {}}
+                    onContextMenu={(e) => e.preventDefault()}
+                  />
+                </Fragment>
+              );
+            })}
+            {visible.length === 0 && !all.loading && (
+              <div className="px-4 py-6 text-[12.5px] text-muted text-center">No mail to show.</div>
             )}
           </div>
         ) : (

@@ -471,9 +471,13 @@ function AccountListItem({
         <div className="text-[11.5px] text-muted truncate">
           {sendOnly
             ? `${a.email} · ${a.smtp_mode === "resend" ? "Resend" : `SMTP ${a.smtp_host}:${a.smtp_port}`}`
-            : `${a.email} · IMAP ${a.imap_host}:${a.imap_port} · ${a.smtp_mode === "resend" ? "Resend" : `SMTP ${a.smtp_host}:${a.smtp_port}`}`}
+            : a.is_imap_only
+              ? `${a.email} · IMAP ${a.imap_host}:${a.imap_port}`
+              : `${a.email} · IMAP ${a.imap_host}:${a.imap_port} · ${a.smtp_mode === "resend" ? "Resend" : `SMTP ${a.smtp_host}:${a.smtp_port}`}`}
         </div>
       </div>
+      {/* A receive-only account can't be the one new mail is written from. */}
+      {!a.is_imap_only && (
       <button
         type="button"
         onClick={onSetDefault}
@@ -487,6 +491,7 @@ function AccountListItem({
       >
         <Star size={14} fill={isDefault ? "currentColor" : "none"} />
       </button>
+      )}
       <button
         type="button"
         onClick={onEdit}
@@ -628,6 +633,8 @@ function GeneralSection() {
   const downloadAhead = useUiStore((s) => s.downloadAhead);
   const setDownloadAhead = useUiStore((s) => s.setDownloadAhead);
   const copyCodes = useUiStore((s) => s.copyCodes);
+  const combinedInbox = useUiStore((s) => s.combinedInbox);
+  const setCombinedInbox = useUiStore((s) => s.setCombinedInbox);
   const setCopyCodes = useUiStore((s) => s.setCopyCodes);
   const checkUpdates = useUiStore((s) => s.checkUpdates);
   const setCheckUpdates = useUiStore((s) => s.setCheckUpdates);
@@ -741,6 +748,20 @@ function GeneralSection() {
         <SegmentedGroup<string>
           value={downloadAhead ? "on" : "off"}
           onChange={(v) => setDownloadAhead(v === "on")}
+          options={[
+            { value: "on", label: "On" },
+            { value: "off", label: "Off" },
+          ]}
+        />
+      </Row>
+
+      <Row
+        label="Combined inbox"
+        hint="With more than one account, adds All inboxes to the sidebar and opens there."
+      >
+        <SegmentedGroup<string>
+          value={combinedInbox ? "on" : "off"}
+          onChange={(v) => setCombinedInbox(v === "on")}
           options={[
             { value: "on", label: "On" },
             { value: "off", label: "Off" },

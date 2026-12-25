@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Inbox,
+  Layers,
   Send,
   FileText,
   Archive,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import { ipc } from "@/lib/ipc";
 import { useIsPhone } from "@/lib/phone";
+import { useCombinedInboxAvailable, useShowingAllInboxes } from "@/lib/allInboxes";
 import { useOfflineStore } from "@/lib/offline";
 import { formatChord, keysFor } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
@@ -84,6 +86,12 @@ export function Sidebar() {
   const openCompose = useComposerStore((s) => s.openCompose);
   const starredView = useUiStore((s) => s.starredView);
   const setStarredView = useUiStore((s) => s.setStarredView);
+  const setAllInboxes = useUiStore((s) => s.setAllInboxes);
+  const combinedAvailable = useCombinedInboxAvailable();
+  const showAll = useShowingAllInboxes();
+  const inboxUnread = useAccountsStore((s) =>
+    s.folders.reduce((sum, f) => sum + (f.specialUse === "inbox" ? f.unreadCount ?? 0 : 0), 0),
+  );
   const setListQuery = useUiStore((s) => s.setListQuery);
 
   const renameFolder = useAccountsStore((s) => s.renameFolder);
@@ -279,6 +287,7 @@ export function Sidebar() {
           setPasswordFolder(null);
           if (pendingNavFolderId !== null) {
             setStarredView(false);
+            setAllInboxes(false);
             setActiveFolder(pendingNavFolderId);
           }
           return;
@@ -292,6 +301,7 @@ export function Sidebar() {
         setPasswordFolder(null);
         if (pendingNavFolderId !== null) {
           setStarredView(false);
+          setAllInboxes(false);
           setActiveFolder(pendingNavFolderId);
         }
       }
@@ -341,6 +351,17 @@ export function Sidebar() {
           <>
             {!sidebarCollapsed && <SectionHeader>Mailboxes</SectionHeader>}
 
+            {combinedAvailable && (
+              <NavItem
+                icon={<Layers size={15} />}
+                label="All inboxes"
+                badge={inboxUnread || undefined}
+                active={showAll}
+                collapsed={sidebarCollapsed}
+                onClick={() => { setListQuery(""); setAllInboxes(true); }}
+              />
+            )}
+
             <NavItem
               icon={<Star size={15} fill={starredView ? "currentColor" : "none"} />}
               label="Starred"
@@ -371,7 +392,7 @@ export function Sidebar() {
                   icon={<Icon size={15} />}
                   label={folder.name}
                   badge={folder.specialUse === "drafts" ? (localDraftCount || undefined) : (folder.unreadCount || undefined)}
-                  active={folder.id === activeFolderId && !starredView}
+                  active={folder.id === activeFolderId && !starredView && !showAll}
                   collapsed={sidebarCollapsed}
                   lockIcon={isLocked}
                   onClick={() => {
@@ -381,6 +402,7 @@ export function Sidebar() {
                       openPasswordDialog(folder, "unlock");
                     } else {
                       setStarredView(false);
+                      setAllInboxes(false);
                       setActiveFolder(folder.id);
                     }
                   }}
@@ -826,7 +848,10 @@ function AccountRow({
       <button
         type="button"
         data-nav
-        onClick={() => setActiveAccount(account.id)}
+        onClick={() => {
+          useUiStore.getState().setAllInboxes(false);
+          setActiveAccount(account.id);
+        }}
         style={
           active
             ? {

@@ -8,7 +8,10 @@ import { useUiStore } from "@/stores/ui";
 const LOAD_TIMEOUT_MS = 8000;
 let cancelPending: (() => void) | undefined;
 
-export function openMail({ accountId, folderPath, uid }: MailTarget): void {
+export function openMail(
+  { accountId, folderPath, uid }: MailTarget,
+  { stayInAllInboxes = false } = {},
+): void {
   const accounts = useAccountsStore.getState();
   const folder = accounts.folders.find((f) => f.accountId === accountId && f.path === folderPath);
   if (!folder) return;
@@ -16,6 +19,7 @@ export function openMail({ accountId, folderPath, uid }: MailTarget): void {
   const ui = useUiStore.getState();
   ui.closeSettings();
   ui.setStarredView(false);
+  if (!stayInAllInboxes) ui.setAllInboxes(false);
   ui.setListQuery("");
   ui.setActiveCategory("all");
   ui.selectThread(null);

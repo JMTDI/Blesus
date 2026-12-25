@@ -51,6 +51,12 @@ docker compose run --rm --no-deps -T blesus tar -C /data -cz . > blesus-backup.t
 docker compose start blesus
 ```
 
+## All inboxes
+
+With more than one account, Blesus opens on **All inboxes**, a combined list
+labelled by account. Open a message to reply, archive or delete it. Turn it off
+under Settings → General → Combined inbox. Password-locked inboxes are left out.
+
 ## AI search
 
 Search for anything, or type a question, then tap **Ask AI**. A small model on

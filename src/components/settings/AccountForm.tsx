@@ -61,6 +61,8 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
   );
   const [isSendOnly, setIsSendOnly] = useState(Boolean(editing?.is_send_only));
   const [isImapOnly, setIsImapOnly] = useState(Boolean(editing?.is_imap_only));
+  // Nothing about sending applies to an account that only receives.
+  const receiveOnly = !isSendOnly && isImapOnly;
 
   const [smtpHost, setSmtpHost] = useState(editing?.smtp_host ?? "");
   const [smtpPort, setSmtpPort] = useState(editing?.smtp_port ?? 465);
@@ -221,7 +223,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
     }
     // When editing, a blank password means "keep the stored one" — only
     // require it for new accounts.
-    if (!isSendOnly) {
+    if (!isSendOnly && !receiveOnly) {
       if (!isEdit && sendingMode === "smtp" && (!smtpHost || !smtpPassword)) {
         setSaveError("SMTP host and password are required.");
         return;
@@ -247,7 +249,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
       setSaveError("Enter the IMAP password again to use a different server.");
       return;
     }
-    if (editing && sendingMode === "smtp" && saved.smtp && !smtpPassword && moved(editing.smtp_host, smtpHost)) {
+    if (editing && !receiveOnly && sendingMode === "smtp" && saved.smtp && !smtpPassword && moved(editing.smtp_host, smtpHost)) {
       setSaveError("Enter the SMTP password again to use a different server.");
       return;
     }
@@ -266,8 +268,10 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
             password: imapPassword,
           },
       sendingMode,
+      // A receive-only account keeps sending settings it already had, so
+      // turning the switch off again brings them back; a new one has none.
       smtp:
-        sendingMode === "smtp"
+        sendingMode === "smtp" && (!receiveOnly || saved.smtp)
           ? {
               host: smtpHost,
               port: smtpPort,
@@ -277,7 +281,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
             }
           : undefined,
       resend:
-        sendingMode === "resend"
+        sendingMode === "resend" && (!receiveOnly || saved.resend)
           ? { apiKey: resendApiKey, fromAddress: resendFrom || email }
           : undefined,
       isSendOnly,
@@ -481,6 +485,8 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
       </section>
       )}
 
+      {!receiveOnly && (
+      <>
       <section className="flex flex-col gap-4">
         <SectionTitle>Outgoing mail</SectionTitle>
         <ModeSegmented
@@ -612,6 +618,8 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
           />
         </Field>
       </section>
+      </>
+      )}
 
       {saveError && (
         <div className="rounded-lg border border-[color:var(--color-danger)] bg-[color:rgba(229,72,77,0.08)] text-[12.5px] text-[color:var(--color-danger)] px-3 py-2">

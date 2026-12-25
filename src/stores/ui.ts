@@ -10,6 +10,7 @@ const KEY_ACCENT = "accent_color";
 const KEY_DOWNLOAD_AHEAD = "download_mail_ahead";
 const KEY_SHORTCUTS = "keyboard_shortcuts";
 const KEY_COPY_CODES = "copy_verification_codes";
+const KEY_COMBINED_INBOX = "combined_inbox";
 const KEY_CHECK_UPDATES = "check_for_updates";
 const KEY_SIDEBAR = "sidebar_collapsed";
 const KEY_LIST_WIDTH = "message_list_width";
@@ -52,6 +53,9 @@ interface UiState {
   downloadAhead: boolean;
   setDownloadAhead: (on: boolean) => void;
   copyCodes: boolean;
+  /** Offer every inbox together when there's more than one account. */
+  combinedInbox: boolean;
+  setCombinedInbox: (on: boolean) => void;
   setCopyCodes: (on: boolean) => void;
   checkUpdates: boolean;
   setCheckUpdates: (on: boolean) => void;
@@ -67,6 +71,8 @@ interface UiState {
   settingsInitialSection: string | null;
   messageListWidth: number;
   starredView: boolean;
+  /** Showing every inbox together; see lib/allInboxes.ts. */
+  allInboxes: boolean;
   selectedIds: number[];
   selectionAnchorId: number | null;
   syncIntervalMs: number;
@@ -118,6 +124,7 @@ interface UiState {
   closeSettings: () => void;
   setMessageListWidth: (width: number) => void;
   setStarredView: (on: boolean) => void;
+  setAllInboxes: (on: boolean) => void;
   toggleSelection: (id: number) => void;
   selectRange: (toId: number, orderedIds: number[]) => void;
   selectAll: (ids: number[]) => void;
@@ -179,6 +186,11 @@ export const useUiStore = create<UiState>((set) => ({
     set({ downloadAhead: on });
   },
   copyCodes: true,
+  combinedInbox: true,
+  setCombinedInbox: (on) => {
+    persist(KEY_COMBINED_INBOX, on ? "1" : "0");
+    set(on ? { combinedInbox: true } : { combinedInbox: false, allInboxes: false });
+  },
   setCopyCodes: (on) => {
     persist(KEY_COPY_CODES, on ? "1" : "0");
     set({ copyCodes: on });
@@ -207,6 +219,7 @@ export const useUiStore = create<UiState>((set) => ({
   settingsInitialSection: null,
   messageListWidth: LIST_WIDTH_DEFAULT,
   starredView: false,
+  allInboxes: false,
   selectedIds: [],
   selectionAnchorId: null,
   syncIntervalMs: 60_000,
@@ -308,7 +321,9 @@ export const useUiStore = create<UiState>((set) => ({
     persistListWidth(clamped);
     set({ messageListWidth: clamped });
   },
-  setStarredView: (on) => set({ starredView: on }),
+  setStarredView: (on) => set(on ? { starredView: true, allInboxes: false } : { starredView: false }),
+  setAllInboxes: (on) =>
+    set(on ? { allInboxes: true, starredView: false, selectedThreadId: null, selectedIds: [] } : { allInboxes: false }),
   toggleSelection: (id) =>
     set((s) => {
       const has = s.selectedIds.includes(id);
@@ -475,6 +490,7 @@ export async function initializeUi(): Promise<void> {
       KEY_DOWNLOAD_AHEAD,
       KEY_SHORTCUTS,
       KEY_COPY_CODES,
+      KEY_COMBINED_INBOX,
       KEY_CHECK_UPDATES,
       KEY_SIDEBAR,
       KEY_LIST_WIDTH,
@@ -568,6 +584,7 @@ export async function initializeUi(): Promise<void> {
     downloadAhead: stored[KEY_DOWNLOAD_AHEAD] !== "0",
     shortcuts: parseShortcuts(stored[KEY_SHORTCUTS] ?? null),
     copyCodes: stored[KEY_COPY_CODES] !== "0",
+    combinedInbox: stored[KEY_COMBINED_INBOX] !== "0",
     checkUpdates: stored[KEY_CHECK_UPDATES] !== "0",
     readingPane,
     density,

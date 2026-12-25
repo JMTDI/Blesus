@@ -2885,6 +2885,26 @@ function threadUids(thread: Thread): number[] {
   return uids.length > 0 ? uids : [thread.id];
 }
 
+/** The conversations of several inboxes, from what's saved locally, newest first. */
+export async function loadInboxThreads(
+  inboxes: { id: number; accountId: number }[],
+  perInbox: number,
+): Promise<Thread[]> {
+  const { mergeGroups, standaloneUids } = useThreadsStore.getState();
+  const lists = await Promise.all(
+    inboxes.map(async (folder) => {
+      const rows = await listMessagesForFolder(folder.id, perInbox);
+      const isolated = new Set(standaloneUids[String(folder.accountId)] ?? []);
+      return applyMergeGroups(
+        groupMessagesIntoThreads(rows, folder.accountId, folder.id, isolated),
+        mergeGroups,
+        standaloneUids,
+      );
+    }),
+  );
+  return lists.flat().sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+}
+
 /** Moves several conversations at once, with one Undo for all of them. */
 async function moveMany(ids: number[], kind: "archive" | "trash"): Promise<void> {
   const idSet = new Set(ids);

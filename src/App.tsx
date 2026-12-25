@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Shell } from "@/components/layout/Shell";
 import { useAccountsStore } from "@/stores/accounts";
@@ -37,6 +37,16 @@ export default function App() {
     console.log(`[autoMarkRead] selectedThreadId=${selectedThreadId}`);
     void useThreadsStore.getState().markRead(selectedThreadId).catch(() => {});
   }, [selectedThreadId]);
+
+  // With more than one account, the app opens on all the inboxes together.
+  const inboxAccounts = useAccountsStore((s) => s.accounts.filter((a) => !a.isSendOnly).length);
+  const startedRef = useRef(false);
+  useEffect(() => {
+    if (startedRef.current || inboxAccounts === 0) return;
+    startedRef.current = true;
+    const ui = useUiStore.getState();
+    if (inboxAccounts > 1 && ui.combinedInbox) ui.setAllInboxes(true);
+  }, [inboxAccounts]);
 
   // ── Notification clicks ─────────────────────────────────────────────────
   useEffect(() => {
