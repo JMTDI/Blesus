@@ -56,6 +56,7 @@ import {
 } from "@/lib/db";
 import { getSettings, setSetting } from "@/lib/settings";
 import { sendTestNotification } from "@/lib/notifications";
+import { PushSettings } from "@/web/PushSettings";
 import type { RuleAction, RuleCondition, RuleField, RuleOp } from "@/lib/rules";
 import { AccountForm } from "@/components/settings/AccountForm";
 import { AddressBook } from "@/components/settings/AddressBook";
@@ -701,6 +702,14 @@ function GeneralSection() {
         />
       </Row>
 
+      {__WEB__ ? (
+        <Row
+          label="Notifications"
+          hint="Every new email on this device, also while Blesus is closed. Quiet hours don't apply to these."
+        >
+          <PushSettings />
+        </Row>
+      ) : (
       <Row
         label="Desktop notifications"
         hint="Toast alerts in the Windows Action Center when new mail arrives and this window is not focused."
@@ -730,6 +739,7 @@ function GeneralSection() {
           </button>
         </div>
       </Row>
+      )}
 
       <Row
         label="Quiet hours"

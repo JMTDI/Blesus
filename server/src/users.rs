@@ -1,6 +1,6 @@
 //! The server's own database: users, their sessions, invites and settings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -19,6 +19,16 @@ use crate::totp;
 pub const SESSION_DAYS: i64 = 30;
 pub const MIN_PASSWORD: usize = 10;
 const DEFAULT_QUOTA_MB: i64 = 2048;
+const MOST_DEVICES: i64 = 20;
+
+/// A device to notify, as its browser described it.
+#[derive(Debug, Clone)]
+pub struct Subscription {
+    pub user_id: i64,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct User {
@@ -190,7 +200,24 @@ impl Users {
                created_at INTEGER NOT NULL,
                expires_at INTEGER NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             -- Devices that asked for notifications. One goes when the sign-in
+             -- it was made with does.
+             CREATE TABLE IF NOT EXISTS push_subscriptions (
+               endpoint TEXT PRIMARY KEY,
+               user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               session TEXT NOT NULL REFERENCES sessions(token) ON DELETE CASCADE,
+               p256dh TEXT NOT NULL,
+               auth TEXT NOT NULL,
+               created_at INTEGER NOT NULL
+             );
+             -- Where new mail starts, for each inbox being watched.
+             CREATE TABLE IF NOT EXISTS mail_seen (
+               user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               account_id INTEGER NOT NULL,
+               uid_next INTEGER NOT NULL,
+               PRIMARY KEY (user_id, account_id)
+             );",
         )
         .map_err(text)?;
         Ok(Self(Mutex::new(conn)))
@@ -469,6 +496,77 @@ impl Users {
             })
             .map_err(text)?;
         rows.collect::<rusqlite::Result<_>>().map_err(text)
+    }
+
+    pub fn subscribe(&self, to: &Subscription, session: &str) -> Result<(), String> {
+        let db = self.db();
+        db.execute(
+            "INSERT OR REPLACE INTO push_subscriptions VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![to.endpoint, to.user_id, digest(session), to.p256dh, to.auth, now()],
+        )
+        .map_err(text)?;
+        db.execute(
+            "DELETE FROM push_subscriptions WHERE user_id = ?1 AND endpoint NOT IN
+               (SELECT endpoint FROM push_subscriptions WHERE user_id = ?1
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
+            params![to.user_id, MOST_DEVICES],
+        )
+        .map_err(text)?;
+        Ok(())
+    }
+
+    pub fn unsubscribe(&self, user_id: i64, endpoint: &str) -> Result<(), String> {
+        self.db()
+            .execute("DELETE FROM push_subscriptions WHERE user_id = ?1 AND endpoint = ?2", params![user_id, endpoint])
+            .map_err(text)?;
+        Ok(())
+    }
+
+    /// Devices whose sign-in still stands.
+    pub fn subscriptions(&self) -> Result<Vec<Subscription>, String> {
+        let db = self.db();
+        let mut statement = db
+            .prepare(
+                "SELECT p.user_id, p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
+                   JOIN sessions s ON s.token = p.session
+                  WHERE s.expires_at >= ?1",
+            )
+            .map_err(text)?;
+        let rows = statement
+            .query_map([now()], |r| {
+                Ok(Subscription { user_id: r.get(0)?, endpoint: r.get(1)?, p256dh: r.get(2)?, auth: r.get(3)? })
+            })
+            .map_err(text)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(text)
+    }
+
+    pub fn seen(&self, user_id: i64, account_id: i64) -> Option<u32> {
+        self.db()
+            .query_row(
+                "SELECT uid_next FROM mail_seen WHERE user_id = ?1 AND account_id = ?2",
+                [user_id, account_id],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    pub fn set_seen(&self, user_id: i64, account_id: i64, uid_next: u32) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT OR REPLACE INTO mail_seen VALUES (?1, ?2, ?3)",
+                params![user_id, account_id, uid_next],
+            )
+            .map_err(text)?;
+        Ok(())
+    }
+
+    /// Stops keeping track for everyone not in `watched`.
+    pub fn forget_seen(&self, watched: &HashSet<i64>) -> Result<(), String> {
+        let ids: Vec<String> = watched.iter().map(i64::to_string).collect();
+        self.db()
+            .execute(&format!("DELETE FROM mail_seen WHERE user_id NOT IN ({})", ids.join(",")), [])
+            .map_err(text)?;
+        Ok(())
     }
 
     /// Returns the code to put in the invite link. It works once.

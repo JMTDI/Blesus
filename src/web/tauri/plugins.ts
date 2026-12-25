@@ -2,6 +2,7 @@
 // pointed here by vite.web.config.ts.
 
 import icon from "../../../src-tauri/icons/128x128.png";
+import { pushOn } from "../push";
 
 // @tauri-apps/api/path
 export async function tempDir(): Promise<string> {
@@ -24,6 +25,8 @@ export async function requestPermission(): Promise<string> {
 }
 
 export function sendNotification({ title, body }: { title: string; body?: string }): void {
+  // The server's push already tells this device.
+  if (pushOn()) return;
   try {
     new Notification(title, { body, icon });
   } catch {

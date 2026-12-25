@@ -6,6 +6,7 @@
 mod ai;
 mod invoke;
 mod net;
+mod push;
 mod space;
 mod sql;
 mod totp;
@@ -39,6 +40,7 @@ pub struct App {
     started: Instant,
     /// Set when a model runs beside the server.
     ai: Option<ai::Ai>,
+    push: push::Push,
 }
 
 impl App {
@@ -117,6 +119,7 @@ async fn start() -> Result<(), String> {
     let app = Arc::new(App {
         users,
         key: server_key(&data.join("secret.key"))?,
+        push: push::Push::open(&data.join("push.key"), &public_url)?,
         data,
         spaces: Mutex::new(HashMap::new()),
         limiter: Limiter::default(),
@@ -135,6 +138,7 @@ async fn start() -> Result<(), String> {
     let listen = env("BLESUS_LISTEN", "127.0.0.1:8080");
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen}: {e}"))?;
     log::info!("Blesus server listening on {listen}");
+    tokio::spawn(push::watch(app.clone()));
     let service = web::router(app, &web).into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, service)
         .with_graceful_shutdown(async {

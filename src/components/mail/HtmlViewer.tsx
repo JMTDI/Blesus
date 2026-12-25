@@ -8,6 +8,7 @@ import { Copy, Download, ExternalLink, ImageOff } from "lucide-react";
 import { useUiStore } from "@/stores/ui";
 import { isPhone } from "@/lib/phone";
 import { parseMailto } from "@/lib/mailto";
+import { makeLinksNative, NATIVE_LINKS, NATIVE_SANDBOX } from "@/web/nativeLinks";
 import { useComposerStore } from "@/stores/composer";
 import { flog } from "@/lib/logger";
 import { BLOCK_REMOTE_META, isRemoteReference, stripRemoteStyleUrls } from "@/lib/remoteContent";
@@ -463,6 +464,7 @@ export function HtmlViewer({ html, uid }: Props) {
   <body>${renderedHtml}</body>
 </html>`);
     doc.close();
+    if (NATIVE_LINKS) makeLinksNative(doc);
 
     // Boxes that bring their own background need text that shows up on it.
     if (isDark) {
@@ -503,7 +505,7 @@ export function HtmlViewer({ html, uid }: Props) {
       }
       if (!node || node.nodeType !== 1) return;
       const anchor = node as HTMLAnchorElement;
-      const href = anchor.getAttribute("href") ?? "";
+      const href = (NATIVE_LINKS && anchor.getAttribute("data-mailto")) || anchor.getAttribute("href") || "";
       if (!href) return;
       const lower = href.toLowerCase();
       const mailto = parseMailto(href);
@@ -635,7 +637,7 @@ export function HtmlViewer({ html, uid }: Props) {
         <iframe
           key={`${uid}:${allowed}`}
           ref={iframeRef}
-          sandbox="allow-same-origin"
+          sandbox={NATIVE_LINKS ? NATIVE_SANDBOX : "allow-same-origin"}
           className="w-full border-0 bg-raised"
           title="Email content"
         />

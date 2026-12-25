@@ -21,8 +21,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::space::{self, Space};
-use crate::users::{Login, User, MIN_PASSWORD, SESSION_DAYS};
-use crate::{ai, invoke, App};
+use crate::users::{Login, Subscription, User, MIN_PASSWORD, SESSION_DAYS};
+use crate::{ai, invoke, push, App};
 
 /// Uploads and cached attachments travel in request bodies.
 const BODY_LIMIT: usize = 100 * 1024 * 1024;
@@ -243,6 +243,58 @@ async fn ask(
 ) -> Result<Response, Error> {
     let ai = app.ai.as_ref().ok_or_else(|| Error(StatusCode::NOT_FOUND, "There's no AI on this server.".into()))?;
     ai.answer(question).await.map_err(|(status, message)| Error(status, message))
+}
+
+async fn push_key(State(app): State<Shared>, Signed(..): Signed) -> Json<Value> {
+    Json(json!({ "key": app.push.public }))
+}
+
+#[derive(Deserialize)]
+struct Device {
+    endpoint: String,
+    p256dh: String,
+    auth: String,
+}
+
+async fn push_subscribe(
+    State(app): State<Shared>,
+    Signed(user, token): Signed,
+    Json(device): Json<Device>,
+) -> Reply {
+    if device.endpoint.len() > 2000 || !push::allowed_endpoint(&device.endpoint, app.allow_private) {
+        return Err("That browser's notification service isn't supported.".to_string().into());
+    }
+    let subscription =
+        Subscription { user_id: user.id, endpoint: device.endpoint, p256dh: device.p256dh, auth: device.auth };
+    push::Push::check(&subscription)?;
+    app.users.subscribe(&subscription, &token)?;
+    done()
+}
+
+#[derive(Deserialize)]
+struct Endpoint {
+    endpoint: String,
+}
+
+async fn push_unsubscribe(State(app): State<Shared>, Signed(user, _): Signed, Json(body): Json<Endpoint>) -> Reply {
+    app.users.unsubscribe(user.id, &body.endpoint)?;
+    done()
+}
+
+/// Lets someone check that a notification reaches this device.
+async fn push_test(State(app): State<Shared>, Signed(user, _): Signed, Json(body): Json<Endpoint>) -> Reply {
+    let devices: Vec<Subscription> = app
+        .users
+        .subscriptions()?
+        .into_iter()
+        .filter(|s| s.user_id == user.id && s.endpoint == body.endpoint)
+        .collect();
+    if devices.is_empty() {
+        return Err("Turn notifications on first.".to_string().into());
+    }
+    let message = json!({ "title": "Blesus", "body": "Notifications are working.", "tag": "test" });
+    push::send_all(&app, &devices, &message).await?;
+    done()
 }
 
 fn require_password(app: &App, user: &User, password: &str) -> Result<(), Error> {
@@ -575,6 +627,10 @@ pub fn router(app: Shared, web: &FsPath) -> Router {
         .route("/me/sessions", get(sessions))
         .route("/me/sessions/end-others", post(end_other_sessions))
         .route("/ai/ask", post(ask))
+        .route("/push/key", get(push_key))
+        .route("/push/subscribe", post(push_subscribe))
+        .route("/push/unsubscribe", post(push_unsubscribe))
+        .route("/push/test", post(push_test))
         .route("/invoke/:command", post(run))
         .route("/events", get(events))
         .route("/files/*name", put(upload).get(download))

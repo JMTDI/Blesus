@@ -72,7 +72,18 @@ already loaded.
 
 Under your name, **Use Blesus for email links** makes `mailto:` links on other
 websites open Blesus. Chrome, Edge and Firefox on a computer support this;
-phones don't.
+phones don't, and iPhones only allow real apps to be the mail app. Links inside
+an email work everywhere.
+
+## Notifications
+
+Turn them on per device under Settings → General → Notifications. On an iPhone
+or iPad (iOS 16.4 or newer), first add Blesus to the Home Screen and open it from
+there. While someone has them on, the server checks their inboxes about every 30
+seconds and sends each new email's sender and subject, encrypted for that device,
+through the browser maker's push service. A password-locked inbox only says that
+something arrived. Signing out stops them. The signing key is `push.key` in the
+data directory; devices have to turn notifications on again if it's lost.
 
 ## Phones
 

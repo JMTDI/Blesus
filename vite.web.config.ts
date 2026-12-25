@@ -19,6 +19,8 @@ const icons = [
 const homeScreen = (): Plugin => ({
   name: "blesus-home-screen",
   generateBundle() {
+    // At the root, so it covers the whole site; it shows notifications.
+    this.emitFile({ type: "asset", fileName: "sw.js", source: readFileSync(path.resolve(__dirname, "src/web/sw.js")) });
     for (const { name, file } of icons) {
       const source = readFileSync(path.resolve(__dirname, "src-tauri/icons", file));
       this.emitFile({ type: "asset", fileName: name, source });
