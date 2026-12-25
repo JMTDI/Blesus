@@ -136,7 +136,13 @@ export async function registerBiometrics(): Promise<string> {
         { type: "public-key", alg: -7 },
         { type: "public-key", alg: -257 },
       ],
-      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" },
+      // The device's own sensor, not a security key or another phone, and not a
+      // passkey that's offered for signing in where the device allows that.
+      authenticatorSelection: {
+        authenticatorAttachment: "platform",
+        userVerification: "required",
+        residentKey: "discouraged",
+      },
       timeout: 60_000,
     },
   })) as PublicKeyCredential | null;
@@ -160,7 +166,8 @@ export async function checkBiometrics(credential: string): Promise<boolean> {
       signal: asking.signal,
       publicKey: {
         challenge: random(32),
-        allowCredentials: [{ type: "public-key", id: decode(credential) }],
+        // Straight to Face ID or Touch ID, with no choice of other devices.
+        allowCredentials: [{ type: "public-key", id: decode(credential), transports: ["internal"] }],
         userVerification: "required",
         timeout: 60_000,
       },

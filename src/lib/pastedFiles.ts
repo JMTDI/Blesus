@@ -16,6 +16,9 @@ export function pastedFiles(data: Pasted): File[] {
   return onlyNames || !data.getData("text/html") ? files : [];
 }
 
+/** Pictures every mail program can show go in the text; anything else is attached. */
+export const isInlinePicture = (file: { type: string }) => /^image\/(png|jpeg|gif|webp|bmp)$/i.test(file.type);
+
 /** A name for the attachment. Screenshots all arrive called "image.png". */
 export function attachmentName(file: { name: string; type: string }, taken: string[]): string {
   const generic = !file.name || /^image\.\w+$/i.test(file.name);

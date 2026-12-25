@@ -1,7 +1,10 @@
-import { X, Minus, Square, Menu } from "lucide-react";
+import { X, Minus, Square, Menu, Lock } from "lucide-react";
 import { UserMenu } from "@/web/UserMenu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/cn";
+import { lock, useLockStore } from "@/lib/appLock";
+import { useUiStore } from "@/stores/ui";
+import { toast } from "@/stores/toasts";
 
 export function TitleBar({ onMenu }: { onMenu?: () => void }) {
   const win = getCurrentWindow();
@@ -27,6 +30,7 @@ export function TitleBar({ onMenu }: { onMenu?: () => void }) {
         <span className="text-primary text-[13px] font-semibold tracking-tight">
           Blesus
         </span>
+        {__WEB__ && <LockButton />}
       </div>
 
       <div className="flex-1" />
@@ -98,6 +102,27 @@ function WindowButton({
       >
         {children}
       </span>
+    </button>
+  );
+}
+
+/** Locks at once; before a PIN exists, goes to where one is set up. */
+function LockButton() {
+  const set = useLockStore((s) => s.config !== null);
+  const openSettingsAt = useUiStore((s) => s.openSettingsAt);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (set) return lock();
+        openSettingsAt("general");
+        toast.info("Set up a PIN under App lock first.");
+      }}
+      title={set ? "Lock Blesus" : "Set up app lock"}
+      aria-label={set ? "Lock Blesus" : "Set up app lock"}
+      className="no-drag flex h-8 w-8 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-primary"
+    >
+      <Lock size={15} />
     </button>
   );
 }

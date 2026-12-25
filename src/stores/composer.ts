@@ -489,13 +489,11 @@ function buildForwardQuote(
   const sender = escapeHtml(thread.participants[0] ?? "Unknown");
   const date = escapeHtml(formatDate(thread.lastMessageAt));
   const subject = escapeHtml(thread.subject);
-  const quoted = originalHtml
+  const bodyHtml = originalHtml
     ? originalHtml
     : originalText
       ? `<p>${escapeHtml(originalText).replace(/\n/g, "<br>")}</p>`
       : `<p>${escapeHtml(thread.snippet)}</p>`;
-  // The editor drops pictures it isn't told to keep; these travel inside the email.
-  const bodyHtml = quoted.replace(/<img\b(?=[^>]*\ssrc\s*=\s*["']?data:image\/)/gi, "<img data-inline-image ");
 
   return [
     "<p></p>",

@@ -1,15 +1,86 @@
+use std::collections::HashMap;
+
 use base64::{engine::general_purpose, Engine as _};
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::{Message, MessageParser, MimeHeaders};
 
 use crate::error::{Error, Result};
 use crate::imap::types::{Attachment, MessageBody, UnsubscribeInfo};
+
+/// A `data:` address for a part that holds a picture. Some senders label their
+/// pictures as plain data, so the first bytes are looked at too.
+fn picture(part: &mail_parser::MessagePart<'_>) -> Option<String> {
+    let contents = part.contents();
+    let labelled = part
+        .content_type()
+        .filter(|ct| ct.ctype().eq_ignore_ascii_case("image"))
+        .and_then(|ct| ct.subtype())
+        .map(str::to_ascii_lowercase);
+    let kind = labelled.or_else(|| {
+        let found = match contents {
+            [0x89, b'P', b'N', b'G', ..] => "png",
+            [0xff, 0xd8, 0xff, ..] => "jpeg",
+            [b'G', b'I', b'F', b'8', ..] => "gif",
+            [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
+            _ => return None,
+        };
+        Some(found.to_string())
+    })?;
+    (!contents.is_empty()).then(|| format!("data:image/{kind};base64,{}", general_purpose::STANDARD.encode(contents)))
+}
+
+/// The message as one page. Apple Mail and others send text, picture, more
+/// text as separate parts, which all belong to it in that order.
+fn page(parsed: &Message<'_>) -> Option<String> {
+    let mut page = String::new();
+    for (position, &id) in parsed.html_body.iter().enumerate() {
+        if let Some(text) = parsed.body_html(position) {
+            page.push_str(&text);
+        } else if let Some(source) = parsed.parts.get(id).and_then(picture) {
+            page.push_str(&format!("<img src=\"{source}\" style=\"max-width:100%\">"));
+        }
+    }
+    (!page.is_empty()).then_some(page)
+}
+
+fn percent_decoded(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let code = match (first, tail) {
+            (b'%', [a, b, ..]) => std::str::from_utf8(&[*a, *b]).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()),
+            _ => None,
+        };
+        bytes.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Puts the pictures a page refers to by `cid:` into the page itself.
+fn embed(html: &str, pictures: &HashMap<String, String>) -> String {
+    let lower = html.to_ascii_lowercase();
+    let (mut out, mut done) = (String::with_capacity(html.len()), 0);
+    for (at, _) in lower.match_indices("cid:") {
+        if at < done {
+            continue;
+        }
+        let rest = &html[at + 4..];
+        let end = rest.find(['"', '\'', '>', ')', ' ', '\t', '\r', '\n']).unwrap_or(rest.len());
+        if let Some(source) = pictures.get(&percent_decoded(&rest[..end])) {
+            out.push_str(&html[done..at]);
+            out.push_str(source);
+            done = at + 4 + end;
+        }
+    }
+    out.push_str(&html[done..]);
+    out
+}
 
 pub fn parse_raw(bytes: &[u8], uid: u32) -> Result<MessageBody> {
     let parsed = MessageParser::default()
         .parse(bytes)
         .ok_or_else(|| Error::Parse("mail-parser returned None".into()))?;
 
-    let mut html = parsed.body_html(0).map(|b| b.into_owned());
     let text = parsed.body_text(0).map(|b| b.into_owned());
 
     let mut attachments = Vec::new();
@@ -30,39 +101,23 @@ pub fn parse_raw(bytes: &[u8], uid: u32) -> Result<MessageBody> {
         });
     }
 
+    // Pictures referred to by Content-ID become part of the HTML, so that it
+    // shows whole in the viewer and composer (no broken <img src="cid:…">).
+    let pictures: HashMap<String, String> = parsed
+        .parts
+        .iter()
+        .filter_map(|part| {
+            let id = part.content_id()?.trim_matches(|c: char| c == '<' || c == '>');
+            (!id.is_empty()).then_some(())?;
+            Some((id.to_string(), picture(part)?))
+        })
+        .collect();
+    let html = page(&parsed).map(|html| embed(&html, &pictures));
+
     // `header_raw` returns the unparsed header value — important here because
     // mail-parser may try to structure List-Unsubscribe as addresses or as a
     // URI list, and `.as_text()` would return None in that case. The raw
     // bytes are what we need to parse against RFC 2369 / 8058 ourselves.
-    // Resolve inline CID image references to base64 data URIs so the HTML is
-    // self-contained in the viewer and composer (no broken <img src="cid:…">).
-    if let Some(ref mut html_str) = html {
-        for part in parsed.parts.iter() {
-            let ct = match part.content_type() {
-                Some(ct) if ct.ctype() == "image" => ct,
-                _ => continue,
-            };
-            let cid_raw = match part.content_id() {
-                Some(id) => id,
-                None => continue,
-            };
-            // Content-ID may be wrapped in angle brackets: <id@domain>
-            let cid = cid_raw.trim_matches(|c: char| c == '<' || c == '>');
-            if cid.is_empty() {
-                continue;
-            }
-            let contents = part.contents();
-            if contents.is_empty() {
-                continue;
-            }
-            let subtype = ct.subtype().unwrap_or("jpeg");
-            let mime_type = format!("image/{}", subtype);
-            let b64 = general_purpose::STANDARD.encode(contents);
-            let data_uri = format!("data:{};base64,{}", mime_type, b64);
-            *html_str = html_str.replace(&format!("cid:{}", cid), &data_uri);
-        }
-    }
-
     let lu = parsed.header_raw("List-Unsubscribe").unwrap_or("");
     let lup = parsed.header_raw("List-Unsubscribe-Post").unwrap_or("");
     let unsubscribe = extract_unsubscribe(lu, lup);
@@ -156,4 +211,79 @@ pub fn extract_attachment(bytes: &[u8], index: u32) -> Result<Vec<u8>> {
         .attachment(index as usize)
         .ok_or_else(|| Error::Parse(format!("attachment index {index} out of range")))?;
     Ok(part.contents().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-pixel PNG, base64.
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    fn part(headers: &str, content: &str) -> String {
+        format!("{headers}\r\n\r\n{content}\r\n")
+    }
+
+    fn multipart(kind: &str, boundary: &str, parts: &[String]) -> String {
+        let body: String = parts.iter().map(|p| format!("--{boundary}\r\n{p}")).collect();
+        format!("Content-Type: multipart/{kind}; boundary={boundary}\r\n\r\n{body}--{boundary}--\r\n")
+    }
+
+    fn text(kind: &str, content: &str) -> String {
+        part(&format!("Content-Type: text/{kind}; charset=utf-8"), content)
+    }
+
+    fn image(kind: &str, extra: &str) -> String {
+        part(&format!("Content-Type: {kind}\r\nContent-Transfer-Encoding: base64{extra}"), PIXEL)
+    }
+
+    /// How many pictures the parsed message shows within its text.
+    fn pictures(mime: String) -> usize {
+        let message = format!("From: a@b.example\r\nSubject: x\r\nMIME-Version: 1.0\r\n{mime}");
+        let html = parse_raw(message.as_bytes(), 1).unwrap().html.unwrap_or_default();
+        html.matches("data:image/png;base64,iVBOR").count()
+    }
+
+    #[test]
+    fn pictures_sent_inside_a_message_are_shown_in_it() {
+        let gmail = multipart("related", "r", &[
+            text("html", "<p>Hi</p><img src=\"cid:ii_abc\">"),
+            image("image/png", "\r\nContent-ID: <ii_abc>"),
+        ]);
+        assert_eq!(pictures(gmail), 1, "referred to by cid");
+
+        let untyped = multipart("related", "r", &[
+            text("html", "<img src=\"cid:image001.png@01DB\">"),
+            image("application/octet-stream; name=image001.png", "\r\nContent-ID: <image001.png@01DB>"),
+        ]);
+        assert_eq!(pictures(untyped), 1, "not labelled as a picture");
+
+        let encoded = multipart("related", "r", &[
+            text("html", "<img src=\"CID:part1%40mail\">"),
+            image("image/png", "\r\nContent-ID: <part1@mail>"),
+        ]);
+        assert_eq!(pictures(encoded), 1, "written another way");
+
+        // iPhone and Apple Mail: text, picture, text, with nothing referring to it.
+        let apple = multipart("mixed", "m", &[
+            text("html", "<p>Before</p>"),
+            image("image/png; name=IMG_1.png", "\r\nContent-Disposition: inline; filename=IMG_1.png"),
+            text("html", "<p>After</p>"),
+        ]);
+        let shown = parse_raw(format!("MIME-Version: 1.0\r\n{apple}").as_bytes(), 1).unwrap().html.unwrap();
+        let at = |needle: &str| shown.find(needle).unwrap_or_else(|| panic!("{needle} missing from {shown}"));
+        assert!(at("Before") < at("data:image/png") && at("data:image/png") < at("After"), "{shown}");
+
+        let plain = multipart("mixed", "m", &[
+            text("plain", "Look at this <b>:\r\nsee"),
+            image("image/png", "\r\nContent-Disposition: inline"),
+        ]);
+        assert_eq!(pictures(plain), 1, "plain text with a picture");
+
+        let attached = multipart("mixed", "m", &[
+            text("html", "<p>See attached</p>"),
+            image("image/png", "\r\nContent-Disposition: attachment; filename=scan.png"),
+        ]);
+        assert_eq!(pictures(attached), 0, "an attachment stays an attachment");
+    }
 }

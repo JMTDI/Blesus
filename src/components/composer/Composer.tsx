@@ -6,8 +6,8 @@ import { Mark, Node, mergeAttributes } from "@tiptap/core";
 import Underline from "@tiptap/extension-underline";
 import LinkExtension from "@tiptap/extension-link";
 
-// Inline image node — inserted via the toolbar "Insert image" button as a
-// base64 data-URI so the image travels with the email body.
+// Inline image node — pasted or inserted pictures, and those inside quoted
+// mail, as base64 data-URIs so the image travels with the email body.
 const InlineImageNode = Node.create({
   name: "inlineImage",
   inline: true,
@@ -17,10 +17,15 @@ const InlineImageNode = Node.create({
     return {
       src: { default: null },
       alt: { default: "" },
+      // Keeps signature logos and the like at the size their sender chose.
+      width: {
+        default: null,
+        parseHTML: (el: HTMLElement) => el.getAttribute("width") || parseInt(el.style.width, 10) || null,
+      },
     };
   },
   parseHTML() {
-    return [{ tag: "img[data-inline-image]" }];
+    return [{ tag: "img[data-inline-image]" }, { tag: 'img[src^="data:image/"]' }];
   },
   renderHTML({ HTMLAttributes }) {
     return [
@@ -168,7 +173,7 @@ import type { EmojiClickData } from "emoji-picker-react";
 import { createPortal } from "react-dom";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { attachmentName, pastedFiles } from "@/lib/pastedFiles";
+import { attachmentName, isInlinePicture, pastedFiles } from "@/lib/pastedFiles";
 import { tempDir } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
@@ -543,6 +548,7 @@ export function Composer() {
   const [adding, setAdding] = useState(0);
   const composition = useRef(0);
   const pastedNames = useRef<string[]>([]);
+  const draggingWithin = useRef(false);
   const [previewFile, setPreviewFile] = useState<PendingAttachment | null>(null);
   const [rawBodyHtml, setRawBodyHtml] = useState<string | null>(null);
   const [rawBodyKey, setRawBodyKey] = useState(0);
@@ -873,6 +879,74 @@ export function Composer() {
     () => parseRecipients(to).length > 0 && !sending && !attaching,
     [to, sending, attaching],
   );
+
+  function takeFiles(files: File[], spot: Range | number | null) {
+    const pictures = files.filter(isInlinePicture);
+    const others = files.filter((file) => !isInlinePicture(file));
+    if (pictures.length > 0) void insertPictures(pictures, spot);
+    if (others.length > 0) void attachFiles(others);
+  }
+
+  /** Where a picture should go: in the quoted preview, or in the editor. */
+  function spotFor(drop?: { clientX: number; clientY: number }): Range | number | null {
+    const raw = rawBodyRef.current;
+    const selection = window.getSelection();
+    const picked = drop
+      ? (document.caretRangeFromPoint?.(drop.clientX, drop.clientY) ?? null)
+      : selection?.rangeCount
+        ? selection.getRangeAt(0).cloneRange()
+        : null;
+    if (raw && picked && raw.contains(picked.startContainer)) return picked;
+    if (raw && hideEditor) {
+      const end = document.createRange();
+      end.selectNodeContents(raw);
+      end.collapse(false);
+      return end;
+    }
+    return drop ? (editor?.view.posAtCoords({ left: drop.clientX, top: drop.clientY })?.pos ?? null) : null;
+  }
+
+  async function insertPictures(files: File[], spot: Range | number | null) {
+    const mine = composition.current;
+    const current = () => mine === composition.current && useComposerStore.getState().open;
+    let at = spot;
+    setAdding((n) => n + 1);
+    setError(null);
+    try {
+      for (const file of files) {
+        const src = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        if (!current() || !editor) return;
+        const alt = attachmentName(file, []);
+        const raw = rawBodyRef.current;
+        if (at instanceof Range && raw?.contains(at.startContainer)) {
+          const image = document.createElement("img");
+          image.src = src;
+          image.alt = alt;
+          image.style.maxWidth = "100%";
+          at.deleteContents();
+          at.insertNode(image);
+          at.setStartAfter(image);
+          at.collapse(true);
+          raw.dispatchEvent(new Event("input", { bubbles: true }));
+        } else {
+          const picture = { type: "inlineImage", attrs: { src, alt } };
+          if (typeof at === "number") editor.chain().focus().insertContentAt(at, picture).run();
+          else editor.chain().focus().insertContent(picture).run();
+          // The cursor is now after it, which is where the next one goes.
+          at = null;
+        }
+      }
+    } catch (e) {
+      if (current()) setError(`Couldn't add that picture: ${String(e)}`);
+    } finally {
+      setAdding((n) => n - 1);
+    }
+  }
 
   async function attachFiles(files: File[]) {
     const mine = composition.current;
@@ -1279,23 +1353,28 @@ export function Composer() {
           "flex flex-col",
         )}
         onClick={(e) => e.stopPropagation()}
-        // Ahead of the editor, which would drop the file or show it in the text.
+        // Ahead of the editor, which would drop the file or show it its own way.
         onPasteCapture={(e) => {
           const files = pastedFiles(e.clipboardData);
           if (files.length === 0) return;
           e.preventDefault();
           e.stopPropagation();
-          void attachFiles(files);
+          takeFiles(files, spotFor());
         }}
+        // A picture dragged about within the email is only being moved.
+        onDragStartCapture={() => (draggingWithin.current = true)}
+        onDragEndCapture={() => (draggingWithin.current = false)}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("Files")) e.preventDefault();
         }}
         onDropCapture={(e) => {
+          const within = draggingWithin.current;
+          draggingWithin.current = false;
           // Left to itself, the browser would leave Blesus to open the file.
-          if (e.dataTransfer.files.length === 0) return;
+          if (within || e.dataTransfer.files.length === 0) return;
           e.preventDefault();
           e.stopPropagation();
-          void attachFiles(Array.from(e.dataTransfer.files));
+          takeFiles(Array.from(e.dataTransfer.files), spotFor(e));
         }}
       >
         <header className="flex items-center justify-between px-4 py-2.5 border-b border-soft shrink-0 bg-sunken">

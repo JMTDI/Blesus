@@ -233,5 +233,11 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../../migrations/34_account_enabled.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 35,
+            description: "fetch again the emails whose pictures were missing",
+            sql: include_str!("../../migrations/35_pictures_in_messages.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
