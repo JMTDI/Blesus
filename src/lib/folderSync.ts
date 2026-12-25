@@ -197,9 +197,16 @@ async function updateCounts(
   });
 }
 
+let starredRedraw: number | undefined;
+
 /** The Starred list mixes folders, so it's redrawn after any change. */
 function showStarred(): void {
-  if (useUiStore.getState().starredView) void useThreadsStore.getState().fetchAllStarred(true);
+  // At most twice a second, however fast changes come in.
+  if (starredRedraw !== undefined) return;
+  starredRedraw = window.setTimeout(() => {
+    starredRedraw = undefined;
+    if (useUiStore.getState().starredView) void useThreadsStore.getState().fetchAllStarred(true);
+  }, 500);
 }
 
 async function pass(accountId: number): Promise<void> {
@@ -378,6 +385,7 @@ async function onStored({ accountId, folder: path, unread }: StoredEvent): Promi
   if (!folder) return;
   if (unread != null) await updateCounts(accountId, [{ folder, status: { unseen: unread } }]);
   if (folder.id === activeFolderId) showStored(folder.id);
+  else showStarred();
 }
 
 const accountIds = () =>
@@ -390,6 +398,8 @@ export function startFolderSync(): () => void {
   function syncAll() {
     if (document.visibilityState !== "visible" || !navigator.onLine || busy()) return;
     for (const id of accountIds()) void syncAccount(id);
+    // News from the server may have been missed while asleep.
+    showStarred();
   }
 
   function tick() {

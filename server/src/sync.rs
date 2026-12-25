@@ -113,13 +113,15 @@ struct Look {
     /// New emails the server sent.
     added: u32,
     changed: bool,
+    /// Its stored mail was thrown away: the numbers now name other emails.
+    cleared: bool,
 }
 
 /// Why bulk downloading stopped.
 #[derive(PartialEq)]
 enum Stopped {
     Done,
-    /// There's news, or it's time for another pass.
+    /// There's news, more to download, or it's time for another pass.
     Interrupted,
 }
 
@@ -136,6 +138,8 @@ struct Sync {
     slow: HashMap<(i64, i64), Instant>,
     /// Counts passes, to take turns.
     turn: usize,
+    /// Older mail was stored whose bodies are still to come.
+    more: bool,
 }
 
 impl Sync {
@@ -284,6 +288,7 @@ impl Sync {
                 progress: Progress::default(),
                 added: 0,
                 changed: false,
+                cleared: false,
             };
             let outcome = match arrivals(&target, &mut look, uid_validity).await {
                 // Saved at once, so a failure further on doesn't repeat this.
@@ -294,6 +299,9 @@ impl Sync {
                 Err(e) => Err(e),
             };
             let ok = outcome.is_ok();
+            if look.cleared {
+                self.asked.retain(|&(u, f, _)| (u, f) != (user, folder.id));
+            }
             self.note(format!("user {user}, account {id}, folder {}", folder.path), outcome);
             if ok {
                 looks.push(look);
@@ -422,7 +430,12 @@ impl Sync {
                 }
             }
         }
-        Stopped::Done
+        // Older mail just stored has no bodies yet: don't wait out the pass for them.
+        if std::mem::take(&mut self.more) {
+            Stopped::Interrupted
+        } else {
+            Stopped::Done
+        }
     }
 
     async fn bodies(
@@ -481,6 +494,7 @@ impl Sync {
             target.sql(move |db| store::save_progress(db, folder, &saved)).await?;
             if added > 0 {
                 target.announce(mailbox, None);
+                self.more |= mailbox.bodies;
             }
             if waiting {
                 break;
@@ -503,6 +517,7 @@ async fn arrivals(target: &Target, look: &mut Look, uid_validity: u32) -> Result
         progress = Progress { uid_validity, ..Progress::default() };
     }
     look.changed |= cleared;
+    look.cleared = cleared;
     let status = &look.status;
 
     if status.total == 0 {
