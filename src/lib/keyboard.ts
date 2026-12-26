@@ -8,14 +8,10 @@ import { ipc } from "@/lib/ipc";
 import { actionFor, chordOf } from "@/lib/shortcuts";
 import { undoLatest } from "@/lib/undo";
 import { showingAllInboxes } from "@/lib/allInboxes";
+import { moveInList } from "@/lib/listMove";
 
-/** Actions that move through or select in the message list. */
-const LIST_ACTIONS = new Set([
-  "next",
-  "previous",
-  "first",
-  "last",
-  "open",
+/** Actions on the folder list's checkboxes and tabs, which All inboxes doesn't have. */
+const FOLDER_ACTIONS = new Set([
   "select",
   "selectAll",
   "selectNext",
@@ -63,14 +59,12 @@ export function useKeyboardShortcuts(): void {
       if (composer.open) return;
       const ui = useUiStore.getState();
       if (ui.settingsOpen) return;
-      // The combined inbox has its own list, so moving through or selecting in
-      // the hidden folder's list would act on mail that isn't on screen.
-      if (showingAllInboxes() && LIST_ACTIONS.has(action)) return;
+      // Ticking in the hidden folder's list would act on mail that isn't on
+      // screen. Search results have nothing to tick either.
+      if (showingAllInboxes() && FOLDER_ACTIONS.has(action)) return;
+      if (ui.listQuery.trim() && action.startsWith("select")) return;
 
-      // `threads` below is the VISIBLE, filtered list — the one the user
-      // sees in the list pane. j/k/arrows, Shift-range, and "x" all navigate
-      // this. Using the raw collection would let navigation jump to rows
-      // hidden by the current category tab or starred filter.
+      // `threads` below is the folder's list, for "x".
       const rawThreads = useThreadsStore.getState().threads;
       const scoped = ui.starredView
         ? rawThreads.filter((t) => t.isPinned)
@@ -98,31 +92,18 @@ export function useKeyboardShortcuts(): void {
       );
 
       const hasSelection = ui.selectedIds.length > 0;
-      /** Selects a conversation and keeps it in view. */
-      const goTo = (id: number) => {
-        ui.selectThread(id);
-        ui.revealThread(id);
-      };
 
       switch (action) {
         // --- Selection navigation -----------------------------------------
+        // The list moves through its own rows, whichever it's showing.
         case "selectNext":
-        case "selectPrevious": {
-          if (threads.length === 0) return;
-          e.preventDefault();
-          const anchor = ui.selectionAnchorId ?? selectedId ?? threads[0]?.id ?? null;
-          if (anchor == null) return;
-          const idx = threads.findIndex((t) => t.id === anchor);
-          const next =
-            action === "selectNext"
-              ? threads[Math.min((idx < 0 ? -1 : idx) + 1, threads.length - 1)]
-              : threads[Math.max((idx < 0 ? 0 : idx) - 1, 0)];
-          if (!next) return;
-          ui.selectRange(
-            next.id,
-            threads.map((t) => t.id),
-          );
-          ui.revealThread(next.id);
+        case "selectPrevious":
+        case "next":
+        case "previous":
+        case "first":
+        case "last":
+        case "open": {
+          if (moveInList(action, e.repeat)) e.preventDefault();
           return;
         }
 
@@ -142,45 +123,8 @@ export function useKeyboardShortcuts(): void {
           return;
         }
 
-        // --- Single navigation -------------------------------------------
-        case "next": {
-          if (threads.length === 0) return;
-          e.preventDefault();
-          const idx = selected ? threads.findIndex((t) => t.id === selected.id) : -1;
-          const next = threads[Math.min(idx + 1, threads.length - 1)] ?? threads[0];
-          if (next) goTo(next.id);
-          return;
-        }
-        case "previous": {
-          if (threads.length === 0) return;
-          e.preventDefault();
-          const idx = selected ? threads.findIndex((t) => t.id === selected.id) : 0;
-          const prev = threads[Math.max(idx - 1, 0)] ?? threads[0];
-          if (prev) goTo(prev.id);
-          return;
-        }
-        case "first": {
-          if (threads.length === 0) return;
-          e.preventDefault();
-          const first = threads[0];
-          if (first) goTo(first.id);
-          return;
-        }
-        case "last": {
-          if (threads.length === 0) return;
-          e.preventDefault();
-          const last = threads[threads.length - 1];
-          if (last) goTo(last.id);
-          return;
-        }
-        case "open": {
-          if (selected || threads.length === 0) return;
-          e.preventDefault();
-          const first = threads[0];
-          if (first) goTo(first.id);
-          return;
-        }
         case "back": {
+          moveInList("back");
           if (hasSelection) {
             e.preventDefault();
             ui.clearSelection();

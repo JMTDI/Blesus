@@ -73,6 +73,7 @@ function MessageRowImpl({
 
   return (
     <div
+      data-selected={selected || undefined}
       onContextMenu={onContextMenu}
       onMouseEnter={prefetch}
       onMouseLeave={cancelPrefetch}

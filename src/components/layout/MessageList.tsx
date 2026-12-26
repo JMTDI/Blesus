@@ -25,6 +25,7 @@ import { CategoryTabs } from "@/components/mail/CategoryTabs";
 import { MessageRow } from "@/components/mail/MessageRow";
 import { useAllInboxes } from "@/components/layout/useAllInboxes";
 import { useShowingAllInboxes } from "@/lib/allInboxes";
+import { LIST_MOVE, type ListMove } from "@/lib/listMove";
 import { SignInNotice } from "@/components/layout/SignInNotice";
 import { forgetKeptSearch, keepsSearch, openMail } from "@/lib/openMail";
 import {
@@ -550,6 +551,130 @@ export function MessageList() {
     openMail({ accountId: thread.accountId, folderPath: folder.path, uid: thread.id }, { stayInAllInboxes: true });
   }
 
+  // ── Arrow keys ──────────────────────────────────────────────────────────
+  // They step through the rows on screen, whichever list that is.
+  const searching = listQuery.trim() !== "";
+  const view = searching
+    ? `search:${listQuery}`
+    : showAll
+      ? `all:${listFilter}:${listSort}`
+      : `${activeFolderId}:${starredView}:${activeCategory}:${listFilter}:${listSort}`;
+
+  // In search and All inboxes the open email is tracked by its row: opening one
+  // can switch folders, and different accounts reuse the same ids.
+  const [cursor, setCursor] = useState<{ key: string; reveal: boolean } | null>(null);
+  const pendingOpen = useRef<number | undefined>(undefined);
+  const lastRow = useRef<{ view: string; key: string; index: number } | null>(null);
+  const plainList = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setCursor(null);
+    return () => window.clearTimeout(pendingOpen.current);
+  }, [view]);
+
+  useEffect(() => {
+    if (cursor?.reveal) plainList.current?.querySelector("[data-selected]")?.scrollIntoView({ block: "nearest" });
+  }, [cursor]);
+
+  const hitKey = (hit: SearchHit) => `${hit.accountId}:${hit.folderPath}:${hit.imapUid}`;
+  const threadKey = (thread: Thread) => `${thread.accountId}:${thread.folderId}:${thread.id}`;
+  const isHitCurrent = (hit: SearchHit) =>
+    cursor
+      ? cursor.key === hitKey(hit)
+      : selectedThreadId === hit.imapUid && hit.accountId === activeAccountId && hit.folderPath === activeFolder?.path;
+  const isFromAllCurrent = (thread: Thread) =>
+    cursor ? cursor.key === threadKey(thread) : thread.id === selectedThreadId && thread.folderId === activeFolderId;
+
+  function shownRows(): { key: string; current: boolean; open: () => void }[] {
+    if (searching) {
+      return shownHits.map((hit) => ({ key: hitKey(hit), current: isHitCurrent(hit), open: () => openHit(hit) }));
+    }
+    if (showAll) {
+      return visible.map((thread) => ({
+        key: threadKey(thread),
+        current: isFromAllCurrent(thread),
+        open: () => openFromAll(thread),
+      }));
+    }
+    return [...pinned, ...visible].map((thread) => ({
+      key: String(thread.id),
+      current: thread.id === selectedThreadId,
+      open: () => {
+        selectThread(thread.id);
+        useUiStore.getState().revealThread(thread.id);
+      },
+    }));
+  }
+
+  // Remembered so the arrows can carry on from here if this email leaves the list.
+  useEffect(() => {
+    const rows = shownRows();
+    const index = rows.findIndex((r) => r.current);
+    if (index >= 0) lastRow.current = { view, key: rows[index]!.key, index };
+  });
+
+  function clickRow(key: string, open: () => void) {
+    window.clearTimeout(pendingOpen.current);
+    setCursor({ key, reveal: false });
+    open();
+  }
+
+  /** True if the key was used. */
+  function move({ action, repeat }: ListMove): boolean {
+    if (action === "back") {
+      window.clearTimeout(pendingOpen.current);
+      setCursor(null);
+      return false;
+    }
+    if (action === "selectNext" || action === "selectPrevious") {
+      const anchor = useUiStore.getState().selectionAnchorId ?? selectedThreadId ?? orderedIds[0];
+      if (anchor == null || orderedIds.length === 0) return false;
+      const from = orderedIds.indexOf(anchor);
+      const to = action === "selectNext"
+        ? Math.min(from + 1, orderedIds.length - 1)
+        : Math.max(from - 1, 0);
+      selectRange(orderedIds[to]!, orderedIds);
+      useUiStore.getState().revealThread(orderedIds[to]!);
+      return true;
+    }
+
+    const rows = shownRows();
+    const index = rows.findIndex((r) => r.current);
+    if (rows.length === 0 || (action === "open" && (index >= 0 || selectedThreadId != null))) return false;
+    const last = lastRow.current?.view === view ? lastRow.current : null;
+    // Deleted, or read under the Unread filter: the next one has taken its place.
+    const gone = index < 0 && last != null && !rows.some((r) => r.key === last.key);
+    let to = index + (action === "previous" ? -1 : 1);
+    if (gone) to = last.index - (action === "previous" ? 1 : 0);
+    if (action === "first" || action === "open") to = 0;
+    if (action === "last") to = rows.length - 1;
+    const row = rows[Math.min(Math.max(to, 0), rows.length - 1)]!;
+
+    window.clearTimeout(pendingOpen.current);
+    if (!searching && !showAll) {
+      row.open();
+      return true;
+    }
+    setCursor({ key: row.key, reveal: true });
+    if (repeat) {
+      // Key held down: open only where it stops. Nothing is open meanwhile, so
+      // Delete can't act on an email that's no longer highlighted.
+      selectThread(null);
+      pendingOpen.current = window.setTimeout(row.open, 150);
+    } else row.open();
+    return true;
+  }
+
+  const moveRef = useRef(move);
+  moveRef.current = move;
+  useEffect(() => {
+    const onMove = (e: Event) => {
+      if (moveRef.current((e as CustomEvent<ListMove>).detail)) e.preventDefault();
+    };
+    window.addEventListener(LIST_MOVE, onMove);
+    return () => window.removeEventListener(LIST_MOVE, onMove);
+  }, []);
+
   // Marks every UNREAD thread that's currently visible (respects category
   // tab, starred view, and the Filters dropdown). Threads hidden by the
   // current filter are left alone.
@@ -677,6 +802,11 @@ export function MessageList() {
                 e.preventDefault();
                 setListQuery("");
                 searchRef.current?.blur();
+              } else if (e.key === "ArrowDown" && shownHits.length > 0) {
+                // From the box straight into the results.
+                e.preventDefault();
+                searchRef.current?.blur();
+                move({ action: "next", repeat: false });
               }
             }}
             placeholder="Search mailbox…"
@@ -776,7 +906,7 @@ export function MessageList() {
       <div className="flex-1 min-h-0 flex flex-col">
         {listQuery.trim() ? (
           // ── Search results ────────────────────────────────────────────────
-          <div className="flex-1 overflow-y-auto">
+          <div ref={plainList} className="flex-1 overflow-y-auto">
             {__WEB__ && (
               <AskAi
                 question={listQuery.trim()}
@@ -812,8 +942,8 @@ export function MessageList() {
                       )}
                       <SearchHitRow
                         hit={hit}
-                        selected={selectedThreadId === hit.imapUid}
-                        onClick={() => openHit(hit)}
+                        selected={isHitCurrent(hit)}
+                        onClick={() => clickRow(hitKey(hit), () => openHit(hit))}
                         onToggleStar={() => handleStarHit(hit)}
                       />
                     </Fragment>
@@ -840,7 +970,7 @@ export function MessageList() {
             )}
           </div>
         ) : showAll ? (
-          <div className="flex-1 overflow-y-auto" aria-label="All inboxes">
+          <div ref={plainList} className="flex-1 overflow-y-auto" aria-label="All inboxes">
             {visible.map((thread, i) => {
               const label = dateGroupLabel(thread.lastMessageAt);
               const previous = visible[i - 1];
@@ -852,9 +982,9 @@ export function MessageList() {
                   <MessageRow
                     thread={thread}
                     account={accountsById.get(thread.accountId)}
-                    selected={thread.id === selectedThreadId && thread.folderId === activeFolderId}
+                    selected={isFromAllCurrent(thread)}
                     checked={false}
-                    onClick={() => openFromAll(thread)}
+                    onClick={() => clickRow(threadKey(thread), () => openFromAll(thread))}
                     onToggleCheck={() => {}}
                     onContextMenu={(e) => e.preventDefault()}
                   />
@@ -1329,6 +1459,7 @@ function SearchHitRow({
   const starred = !!(hit.isStarred);
   return (
     <div
+      data-selected={selected || undefined}
       style={selected ? { background: "var(--bg-selected)" } : undefined}
       className="flex items-center w-full border-b border-soft/50 hover:bg-hover transition-colors"
     >
