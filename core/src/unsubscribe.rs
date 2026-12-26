@@ -9,7 +9,7 @@ pub async fn one_click(url: &str) -> Result<()> {
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err(Error::Config("one-click unsubscribe needs an https link".into()));
     }
-    let client = reqwest::Client::builder()
+    let client = crate::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let response = client

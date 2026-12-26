@@ -38,7 +38,7 @@ pub async fn send(request: Request) -> Result<Response> {
 
     // A redirect elsewhere would not be given the password anyway.
     let same_server = server.clone();
-    let client = reqwest::Client::builder()
+    let client = crate::net::http_client()
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() < 5 && origin(attempt.url().as_str()).as_ref() == Some(&same_server) {
                 attempt.follow()

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Batch, Connection};
 use serde_json::{Map, Value};
@@ -34,7 +35,23 @@ fn authorize(context: AuthContext<'_>) -> Authorization {
         AuthAction::Function { function_name } if function_name.eq_ignore_ascii_case("load_extension") => {
             Authorization::Deny
         }
+        // Temporary tables live in memory, outside any quota.
+        AuthAction::CreateTempTable { .. } => Authorization::Deny,
         _ => Authorization::Allow,
+    }
+}
+
+/// Far more than any screen asks for; the rest of the server needs the memory.
+const MOST_RESULT: usize = 256 * 1024 * 1024;
+const LONGEST_VALUE: i32 = 100 * 1024 * 1024;
+
+/// Roughly the memory a value takes once it is part of an answer.
+fn weight(value: ValueRef<'_>) -> usize {
+    match value {
+        ValueRef::Text(t) => 32 + t.len(),
+        // Each byte becomes a number of its own.
+        ValueRef::Blob(b) => 32 + 32 * b.len(),
+        _ => 32,
     }
 }
 
@@ -83,6 +100,7 @@ impl Database {
 
         let deadline = Arc::new(AtomicU64::new(u64::MAX));
         let limit = deadline.clone();
+        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, LONGEST_VALUE);
         conn.progress_handler(10_000, Some(move || now_ms() > limit.load(Ordering::Relaxed)));
         conn.authorizer(Some(authorize));
         Ok(Self { conn, deadline })
@@ -102,10 +120,19 @@ impl Database {
             let names: Vec<String> = statement.column_names().iter().map(|n| n.to_string()).collect();
             let mut rows = statement.raw_query();
             let mut out = Vec::new();
+            let mut size = 0;
             while let Some(row) = rows.next()? {
                 let mut object = Map::new();
                 for (i, name) in names.iter().enumerate() {
-                    object.insert(name.clone(), column(row.get_ref(i)?));
+                    let value = row.get_ref(i)?;
+                    size += weight(value);
+                    if size > MOST_RESULT {
+                        return Err(rusqlite::Error::SqliteFailure(
+                            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_TOOBIG),
+                            Some("the answer is too large".into()),
+                        ));
+                    }
+                    object.insert(name.clone(), column(value));
                 }
                 out.push(Value::Object(object));
             }
@@ -158,6 +185,7 @@ mod tests {
             "VACUUM INTO '/tmp/blesus-copy.db'",
             "PRAGMA writable_schema = 1",
             "SELECT load_extension('x')",
+            "CREATE TEMP TABLE t (x)",
         ] {
             assert!(db.execute(query, &[]).is_err(), "{query}");
         }

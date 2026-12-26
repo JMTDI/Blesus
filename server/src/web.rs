@@ -184,7 +184,11 @@ async fn signup(State(app): State<Shared>, client: Client, Json(body): Json<Sign
 }
 
 fn wait_check(app: &App, keys: &[String]) -> Result<(), Error> {
-    match app.limiter.wait(keys) {
+    too_soon(app.limiter.wait(keys))
+}
+
+fn too_soon(wait: Option<u64>) -> Result<(), Error> {
+    match wait {
         Some(seconds) => Err(Error(
             StatusCode::TOO_MANY_REQUESTS,
             format!("Too many tries. Wait {seconds} seconds."),
@@ -205,23 +209,25 @@ async fn login(State(app): State<Shared>, client: Client, Json(body): Json<Crede
         format!("ip:{}", client.ip),
         format!("user:{}:{}", client.ip, body.username.to_lowercase()),
     ];
-    wait_check(&app, &keys)?;
+    too_soon(app.limiter.attempt(&keys))?;
+    let turn = app.hashing.acquire().await.map_err(|e| e.to_string())?;
     let worker = app.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         worker.users.login(&body.username, &body.password, body.code.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?;
+    drop(turn);
     match outcome {
         Login::Ok(user) => {
             app.limiter.succeeded(&keys);
             signed_in(&app, &user, &client)
         }
-        Login::NeedsCode => Ok(Json(json!({ "needsCode": true })).into_response()),
-        Login::Failed => {
-            app.limiter.failed(&keys);
-            Err(denied("Wrong username, password or code."))
+        Login::NeedsCode => {
+            app.limiter.forgive(&keys);
+            Ok(Json(json!({ "needsCode": true })).into_response())
         }
+        Login::Failed => Err(denied("Wrong username, password or code.")),
     }
 }
 
@@ -298,8 +304,22 @@ async fn push_test(State(app): State<Shared>, Signed(user, _): Signed, Json(body
     done()
 }
 
+/// For a signed-in user doing something that asks for the password again. A
+/// borrowed session mustn't be able to guess it.
+pub fn password_again(app: &App, user: &User, password: &str) -> Result<bool, String> {
+    let keys = [format!("again:{}", user.id)];
+    if let Some(seconds) = app.limiter.attempt(&keys) {
+        return Err(format!("Too many tries. Wait {seconds} seconds."));
+    }
+    let right = app.users.check_password(user.id, password);
+    if right {
+        app.limiter.succeeded(&keys);
+    }
+    Ok(right)
+}
+
 fn require_password(app: &App, user: &User, password: &str) -> Result<(), Error> {
-    if app.users.check_password(user.id, password) {
+    if password_again(app, user, password)? {
         Ok(())
     } else {
         Err(Error(StatusCode::BAD_REQUEST, "That password isn't right.".into()))
@@ -465,9 +485,14 @@ struct NewUser {
     password: String,
     #[serde(default)]
     is_admin: bool,
+    #[serde(default)]
+    admin_password: String,
 }
 
-async fn admin_create(State(app): State<Shared>, _: Admin, Json(body): Json<NewUser>) -> Reply {
+async fn admin_create(State(app): State<Shared>, Admin(admin): Admin, Json(body): Json<NewUser>) -> Reply {
+    if body.is_admin {
+        require_password(&app, &admin, &body.admin_password)?;
+    }
     Ok(Json(json!(app.users.create(&body.username, &body.password, body.is_admin)?)))
 }
 
@@ -480,16 +505,21 @@ struct UserChange {
     quota_mb: Option<i64>,
     reset_totp: Option<bool>,
     sign_out: Option<bool>,
+    /// The admin's own, for changes that hand over an account.
+    admin_password: Option<String>,
 }
 
 async fn admin_change(
     State(app): State<Shared>,
-    _: Admin,
+    Admin(admin): Admin,
     Path(id): Path<i64>,
     Json(change): Json<UserChange>,
 ) -> Reply {
     if app.users.get(id).is_none() {
         return Err("No such user.".to_string().into());
+    }
+    if change.password.is_some() || change.reset_totp == Some(true) || change.is_admin == Some(true) {
+        require_password(&app, &admin, change.admin_password.as_deref().unwrap_or_default())?;
     }
     if let Some(is_admin) = change.is_admin {
         app.users.set_admin(id, is_admin)?;
@@ -599,13 +629,19 @@ async fn security_headers(request: Request, next: Next) -> Response {
     let mut set = |name: &'static str, value: &'static str| {
         headers.insert(name, HeaderValue::from_static(value));
     };
+    // The delivery network is only for the text reader's engine and languages:
+    // anyone can publish to the rest of it.
     set(
         "content-security-policy",
-        "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' https://cdn.jsdelivr.net; \
+        "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' \
+         https://cdn.jsdelivr.net/npm/tesseract.js-core@v7.0.0/; \
          worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; \
-         connect-src 'self' data: blob: https://cdn.jsdelivr.net; img-src 'self' data: blob: https: http:; \
+         connect-src 'self' data: blob: https://cdn.jsdelivr.net/npm/tesseract.js-core@v7.0.0/ \
+         https://cdn.jsdelivr.net/npm/@tesseract.js-data/; img-src 'self' data: blob: https: http:; \
          media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     );
+    // Browsers ignore this over plain http.
+    set("strict-transport-security", "max-age=31536000");
     set("x-content-type-options", "nosniff");
     set("referrer-policy", "no-referrer");
     set("x-frame-options", "DENY");

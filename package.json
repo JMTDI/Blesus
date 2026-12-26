@@ -50,7 +50,7 @@
     "react-image-crop": "^11.0.10",
     "react-virtuoso": "^4.18.7",
     "tesseract.js": "^7.0.0",
-    "xlsx": "^0.18.5",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zustand": "^5.0.11"
   },
   "devDependencies": {

@@ -115,12 +115,19 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
                 .map(|(changed, id)| json!([changed, id]))
         }
 
-        "secrets_save" => reply(secrets::save_with(
-            &space.secrets,
-            &call.arg::<String>("key")?,
-            &call.arg::<String>("value")?,
-            call.arg::<Option<String>>("host")?.as_deref(),
-        )),
+        "secrets_save" => {
+            let value: String = call.arg("value")?;
+            if value.len() > 4096 {
+                return Err("config: that password is too long".into());
+            }
+            space.has_room(0)?;
+            reply(secrets::save_with(
+                &space.secrets,
+                &call.arg::<String>("key")?,
+                &value,
+                call.arg::<Option<String>>("host")?.as_deref(),
+            ))
+        }
         "secrets_exists" => {
             let key: String = call.arg("key")?;
             secrets::check_key(&key).map_err(|e| e.to_string())?;
@@ -208,16 +215,20 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
             if let Some(parent) = destination.parent() {
                 tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
             }
-            reply(
-                imap::client::save_attachment(
-                    &call.imap().await?,
-                    &call.arg::<String>("folder")?,
-                    call.arg("uid")?,
-                    call.arg("index")?,
-                    &destination.to_string_lossy(),
-                )
-                .await,
+            let saved = imap::client::save_attachment(
+                &call.imap().await?,
+                &call.arg::<String>("folder")?,
+                call.arg("uid")?,
+                call.arg("index")?,
+                &destination.to_string_lossy(),
             )
+            .await;
+            // How big it is is only known once it's here.
+            if let Err(full) = space.has_room(0) {
+                let _ = tokio::fs::remove_file(&destination).await;
+                return Err(full);
+            }
+            reply(saved)
         }
         "imap_load_attachment_b64" => reply(
             imap::client::load_attachment_b64(
@@ -342,7 +353,11 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
                 // There's no system dialog here, so the account password stands
                 // in for "yes, put my mail passwords in this file".
                 let confirm: Option<String> = call.arg("confirm")?;
-                if !confirm.is_some_and(|c| app.users.check_password(user.id, &c)) {
+                let confirmed = match confirm {
+                    Some(password) => crate::web::password_again(app, user, &password)?,
+                    None => false,
+                };
+                if !confirmed {
                     return Err("confirm-password".into());
                 }
                 secrets::fill_with(&space.secrets, &mut bundle).map_err(|e| e.to_string())?;
@@ -353,7 +368,9 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
             .map(Value::String),
         "backup_write_file" => {
             let path = space.upload_path(&call.arg::<String>("path")?)?;
-            std::fs::write(path, call.arg::<String>("contents")?).map_err(|e| e.to_string())?;
+            let contents: String = call.arg("contents")?;
+            space.has_room(contents.len() as u64)?;
+            std::fs::write(path, contents).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "backup_read_file" => {

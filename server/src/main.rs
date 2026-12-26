@@ -33,6 +33,9 @@ pub struct App {
     key: [u8; 32],
     spaces: Mutex<HashMap<i64, Arc<OnceCell<Arc<Space>>>>>,
     limiter: Limiter,
+    /// Each password check takes a good deal of memory, so only a couple run at
+    /// once however many sign-ins arrive.
+    hashing: tokio::sync::Semaphore,
     /// Proves whoever creates the first admin can read the server's log.
     setup_code: Mutex<Option<String>>,
     behind_proxy: bool,
@@ -126,6 +129,7 @@ async fn start() -> Result<(), String> {
         data,
         spaces: Mutex::new(HashMap::new()),
         limiter: Limiter::default(),
+        hashing: tokio::sync::Semaphore::new(2),
         setup_code: Mutex::new(setup_code),
         behind_proxy: flag("BLESUS_BEHIND_PROXY"),
         secure_cookie: public_url.starts_with("https://"),
@@ -136,6 +140,7 @@ async fn start() -> Result<(), String> {
     });
 
     let web = PathBuf::from(env("BLESUS_WEB", "dist-web"));
+    blesus_core::net::set_public_only(!app.allow_private);
     if !web.join("web.html").is_file() {
         return Err(format!("no web files in {} (set BLESUS_WEB)", web.display()));
     }

@@ -36,6 +36,7 @@ export function Admin() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [makeAdmin, setMakeAdmin] = useState(false);
+  const [mine, setMine] = useState("");
 
   const load = useCallback(async () => {
     const [users, settings, pending, server] = await Promise.all([
@@ -65,12 +66,12 @@ export function Admin() {
   }
 
   const change = (id: number, body: object, done = "Saved.") =>
-    act(() => request("POST", `/admin/users/${id}`, body), done);
+    act(() => request("POST", `/admin/users/${id}`, { ...body, adminPassword: mine }), done);
 
   function addUser(event: FormEvent) {
     event.preventDefault();
     void act(async () => {
-      await request("POST", "/admin/users", { username, password, isAdmin: makeAdmin });
+      await request("POST", "/admin/users", { username, password, isAdmin: makeAdmin, adminPassword: mine });
       setUsername("");
       setPassword("");
       setMakeAdmin(false);
@@ -178,6 +179,9 @@ export function Admin() {
       </Card>
 
       <Card title="Accounts">
+        <Field label="Your password (to reset a password or two-step, or make an admin)">
+          <Input type="password" value={mine} onChange={(e) => setMine(e.target.value)} autoComplete="current-password" />
+        </Field>
         {rows.map(({ user, usedBytes }) => (
           <div key={user.id} className="flex flex-col gap-2 border-b border-soft pb-3 last:border-0 last:pb-0">
             <p className="text-[13px] text-primary">

@@ -14,7 +14,8 @@ fn picture(part: &mail_parser::MessagePart<'_>) -> Option<String> {
         .content_type()
         .filter(|ct| ct.ctype().eq_ignore_ascii_case("image"))
         .and_then(|ct| ct.subtype())
-        .map(str::to_ascii_lowercase);
+        .map(str::to_ascii_lowercase)
+        .filter(|sub| sub.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b)));
     let kind = labelled.or_else(|| {
         let found = match contents {
             [0x89, b'P', b'N', b'G', ..] => "png",
@@ -56,24 +57,51 @@ fn percent_decoded(text: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Longer than any real Content-ID, even percent-encoded.
+const LONGEST_ID: usize = 1000;
+/// How much the pictures may add to a page. One email can name the same
+/// picture thousands of times.
+const MOST_EMBEDDED: usize = 40 * 1024 * 1024;
+
 /// Puts the pictures a page refers to by `cid:` into the page itself.
 fn embed(html: &str, pictures: &HashMap<String, String>) -> String {
     let lower = html.to_ascii_lowercase();
     let (mut out, mut done) = (String::with_capacity(html.len()), 0);
+    let mut room = MOST_EMBEDDED;
+    // Where the next name ends. Found once however many "cid:" come before it,
+    // or a page full of them is read over and over.
+    let ends = |b: &u8| b"\"'>) \t\r\n".contains(b);
+    let mut stop = 0;
     for (at, _) in lower.match_indices("cid:") {
         if at < done {
             continue;
         }
-        let rest = &html[at + 4..];
-        let end = rest.find(['"', '\'', '>', ')', ' ', '\t', '\r', '\n']).unwrap_or(rest.len());
-        if let Some(source) = pictures.get(&percent_decoded(&rest[..end])) {
+        let from = at + 4;
+        if stop < from {
+            stop = html.as_bytes()[from..].iter().position(ends).map_or(html.len(), |found| from + found);
+        }
+        if stop - from > LONGEST_ID {
+            continue;
+        }
+        if let Some(source) = pictures.get(&percent_decoded(&html[from..stop])).filter(|source| source.len() <= room) {
+            room -= source.len();
             out.push_str(&html[done..at]);
             out.push_str(source);
-            done = at + 4 + end;
+            done = stop;
         }
     }
     out.push_str(&html[done..]);
     out
+}
+
+/// A part's type goes into pages the app builds, so only a plain one is kept.
+fn plain_type(kind: String) -> String {
+    let word = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b));
+    match kind.split_once('/') {
+        Some((main, sub)) if word(main) && word(sub) => kind,
+        None if word(&kind) => kind,
+        _ => "application/octet-stream".to_string(),
+    }
 }
 
 pub fn parse_raw(bytes: &[u8], uid: u32) -> Result<MessageBody> {
@@ -96,7 +124,7 @@ pub fn parse_raw(bytes: &[u8], uid: u32) -> Result<MessageBody> {
         attachments.push(Attachment {
             index: idx as u32,
             filename,
-            content_type,
+            content_type: plain_type(content_type),
             size: part.contents().len() as u64,
         });
     }
@@ -242,6 +270,16 @@ mod tests {
         let message = format!("From: a@b.example\r\nSubject: x\r\nMIME-Version: 1.0\r\n{mime}");
         let html = parse_raw(message.as_bytes(), 1).unwrap().html.unwrap_or_default();
         html.matches("data:image/png;base64,iVBOR").count()
+    }
+
+    #[test]
+    fn a_hostile_page_cannot_grow_without_end() {
+        let pictures = HashMap::from([("a".to_string(), "x".repeat(1024 * 1024))]);
+        assert!(embed(&"<img src=cid:a>".repeat(5000), &pictures).len() <= MOST_EMBEDDED + 100_000);
+        // Read once each, not to the end of the page every time.
+        let flood = "cid:".repeat(1_000_000);
+        assert_eq!(embed(&flood, &pictures), flood);
+        assert_eq!(plain_type("image/png\"><script".into()), "application/octet-stream");
     }
 
     #[test]

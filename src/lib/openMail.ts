@@ -1,5 +1,6 @@
 // Shows the email a notification or search result is about.
 
+import { useLockStore } from "@/lib/appLock";
 import type { MailTarget } from "@/lib/ipc";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
@@ -18,9 +19,19 @@ export const forgetKeptSearch = () => {
 };
 
 export function openMail(
-  { accountId, folderPath, uid }: MailTarget,
+  target: MailTarget,
   { stayInAllInboxes = false, keepSearch = false } = {},
 ): void {
+  // A notification tapped while locked: opening would also mark it read.
+  if (useLockStore.getState().locked) {
+    const wait = useLockStore.subscribe((lock) => {
+      if (lock.locked) return;
+      wait();
+      openMail(target, { stayInAllInboxes, keepSearch });
+    });
+    return;
+  }
+  const { accountId, folderPath, uid } = target;
   const accounts = useAccountsStore.getState();
   const folder = accounts.folders.find((f) => f.accountId === accountId && f.path === folderPath);
   if (!folder) return;

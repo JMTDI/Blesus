@@ -35,6 +35,7 @@ import { writeFile } from "@tauri-apps/plugin-fs";
 import { tempDir } from "@tauri-apps/api/path";
 import { cn } from "@/lib/cn";
 import { BLOCK_REMOTE_META } from "@/lib/remoteContent";
+import { printPage } from "@/lib/printPage";
 import { ipc, type Attachment, type OutgoingAttachment } from "@/lib/ipc";
 import { useComposerStore } from "@/stores/composer";
 import { toast } from "@/stores/toasts";
@@ -89,25 +90,14 @@ export function ImageViewer({
   }, []);
 
   function handlePrint() {
-    const iframe = document.createElement("iframe");
-    iframe.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:0;height:0;border:0";
-    document.body.appendChild(iframe);
-    const doc = iframe.contentDocument ?? iframe.contentWindow?.document;
-    if (!doc) return;
-    doc.open();
-    doc.write(
+    printPage(
       `<!DOCTYPE html><html><head><style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { display: flex; align-items: center; justify-content: center; min-height: 100vh; background: #fff; }
         img { max-width: 100%; max-height: 100vh; object-fit: contain; }
         @page { margin: 0.5cm; }
-      </style></head><body><img src="${src}" /></body></html>`,
+      </style></head><body><img src="${src.replace(/"/g, "&quot;")}" /></body></html>`,
     );
-    doc.close();
-    iframe.contentWindow?.addEventListener("load", () => {
-      iframe.contentWindow?.print();
-      setTimeout(() => document.body.removeChild(iframe), 2000);
-    });
   }
 
   return (
@@ -1202,6 +1192,7 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
       const iframe = document.createElement("iframe");
       // Give the iframe a real width matching the widest page so image layout resolves correctly.
       iframe.style.cssText = `position:fixed;top:-9999px;left:-9999px;width:${maxW}px;height:1px;border:0;visibility:hidden`;
+      iframe.setAttribute("sandbox", "allow-same-origin allow-modals");
       iframe.srcdoc = html;
 
       const cleanup = () => {
@@ -1909,27 +1900,16 @@ function DocxViewer({ b64Data, filename, onDownload }: { b64Data: string; filena
         <div className="w-px h-4 bg-soft mx-1 shrink-0" />
         <button
           type="button"
-          onClick={() => {
-            const iframe = document.createElement("iframe");
-            iframe.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:0;height:0;border:0";
-            document.body.appendChild(iframe);
-            const doc = iframe.contentDocument ?? iframe.contentWindow?.document;
-            if (!doc) return;
-            doc.open();
-            doc.write(`<!DOCTYPE html><html><head><style>
+          onClick={() =>
+            printPage(`<!DOCTYPE html><html><head><style>
               body { font-family: sans-serif; font-size: 11pt; margin: 2cm; color: #000; }
               h1,h2,h3,h4,h5,h6 { margin: 0.5em 0; }
               p { margin: 0.4em 0; line-height: 1.5; }
               table { border-collapse: collapse; }
               td, th { border: 1px solid #ccc; padding: 4px 8px; }
               @page { margin: 2cm; }
-            </style></head><body>${html}</body></html>`);
-            doc.close();
-            iframe.contentWindow?.addEventListener("load", () => {
-              iframe.contentWindow?.print();
-              setTimeout(() => document.body.removeChild(iframe), 2000);
-            });
-          }}
+            </style></head><body>${DOMPurify.sanitize(html)}</body></html>`)
+          }
           title="Print document"
           className="flex items-center justify-center h-7 w-7 rounded-md hover:bg-hover transition-colors text-muted hover:text-primary"
         >
@@ -1937,28 +1917,32 @@ function DocxViewer({ b64Data, filename, onDownload }: { b64Data: string; filena
         </button>
       </div>
       {/* Document body */}
-      <div
-        className="flex-1 overflow-auto p-8"
-        style={{ background: "var(--bg-base)" }}
-      >
-        <div
-          className="mx-auto bg-white text-black shadow-lg rounded"
-          style={{
-            maxWidth: 800,
-            padding: "3cm 2.5cm",
-            transformOrigin: "top center",
-            transform: `scale(${zoom})`,
-            minHeight: "29.7cm",
-            fontFamily: "Georgia, serif",
-            fontSize: 11,
-            lineHeight: 1.6,
-          }}
-          // sanitized with DOMPurify since attachments are untrusted
-          // eslint-disable-next-line react/no-danger
-          dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }}
+      <div className="flex-1 min-h-0">
+        <PreviewFrame
+          title="Document"
+          html={`<div class="page">${html}</div>`}
+          css={`
+            body { margin: 0; padding: 2rem 1rem; background: #6b6b6b; }
+            .page { max-width: 800px; min-height: 29.7cm; margin: 0 auto; padding: min(3cm, 8vw) min(2.5cm, 6vw);
+              background: #fff; color: #000; font: 11px/1.6 Georgia, serif; zoom: ${zoom}; }
+            img { max-width: 100%; }
+          `}
         />
       </div>
     </div>
+  );
+}
+
+/** Shows a page made from an attachment without letting it into the app's own:
+ * no scripts, and nothing loaded from elsewhere. */
+function PreviewFrame({ html, css, title }: { html: string; css: string; title: string }) {
+  return (
+    <iframe
+      sandbox=""
+      title={title}
+      className="w-full h-full border-0"
+      srcDoc={`<!DOCTYPE html><html><head>${BLOCK_REMOTE_META}<style>${css}</style></head><body>${DOMPurify.sanitize(html)}</body></html>`}
+    />
   );
 }
 
@@ -2071,22 +2055,17 @@ function SpreadsheetViewer({ b64Data }: { b64Data: string }) {
           ))}
         </div>
       )}
-      <div className="flex-1 overflow-auto" style={{ background: "var(--bg-base)" }}>
-        <style>{`
-          #sheet-table { border-collapse: collapse; font-size: 12px; white-space: nowrap; }
-          #sheet-table td, #sheet-table th {
-            border: 1px solid var(--border-soft);
-            padding: 3px 8px;
-            color: var(--color-primary);
-          }
-          #sheet-table tr:first-child td, #sheet-table th {
-            background: var(--bg-sunken);
-            font-weight: 600;
-          }
-        `}</style>
-        {/* sanitized with DOMPurify since attachments are untrusted */}
-        {/* eslint-disable-next-line react/no-danger */}
-        <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(sheets[activeSheet]?.html ?? "") }} className="p-4" />
+      <div className="flex-1 min-h-0">
+        <PreviewFrame
+          title="Spreadsheet"
+          html={sheets[activeSheet]?.html ?? ""}
+          css={`
+            body { margin: 0; padding: 1rem; background: #fff; color: #111; font-family: sans-serif; }
+            table { border-collapse: collapse; font-size: 12px; white-space: nowrap; }
+            td, th { border: 1px solid #ccc; padding: 3px 8px; }
+            tr:first-child td, th { background: #eee; font-weight: 600; }
+          `}
+        />
       </div>
     </div>
   );
@@ -2767,20 +2746,12 @@ export function ImageGalleryModal() {
         printSrc = canvas.toDataURL("image/png");
       }
     }
-    const html = `<!DOCTYPE html><html><head><style>
+    printPage(`<!DOCTYPE html><html><head><style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
       body { display: flex; align-items: center; justify-content: center; min-height: 100vh; background: #fff; }
       img { max-width: 100%; max-height: 100vh; object-fit: contain; }
       @page { margin: 0.5cm; }
-    </style></head><body><img src="${printSrc}" /></body></html>`;
-    const iframe = document.createElement("iframe");
-    iframe.style.cssText = "position:fixed;top:-9999px;left:-9999px;width:0;height:0;border:0";
-    iframe.srcdoc = html;
-    iframe.addEventListener("load", () => {
-      iframe.contentWindow?.print();
-      setTimeout(() => { if (document.body.contains(iframe)) document.body.removeChild(iframe); }, 3000);
-    }, { once: true });
-    document.body.appendChild(iframe);
+    </style></head><body><img src="${printSrc.replace(/"/g, "&quot;")}" /></body></html>`);
   }
 
   return (

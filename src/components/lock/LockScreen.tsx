@@ -22,6 +22,27 @@ export function LockScreen() {
   const [busy, setBusy] = useState(false);
   const asked = useRef(false);
   const credential = config?.credential;
+  const screen = useRef<HTMLDivElement>(null);
+
+  // Some views are drawn straight into the page, outside what App makes inert,
+  // where the keyboard could still reach them.
+  useEffect(() => {
+    const shut: HTMLElement[] = [];
+    const shutOutside = () => {
+      for (const element of Array.from(document.body.children)) {
+        if (!(element instanceof HTMLElement) || element.contains(screen.current) || element.inert) continue;
+        element.inert = true;
+        shut.push(element);
+      }
+    };
+    shutOutside();
+    const watching = new MutationObserver(shutOutside);
+    watching.observe(document.body, { childList: true });
+    return () => {
+      watching.disconnect();
+      for (const element of shut) element.inert = false;
+    };
+  }, []);
 
   async function recognise() {
     if (credential && (await checkBiometrics(credential))) unlock();
@@ -61,6 +82,7 @@ export function LockScreen() {
 
   return (
     <div
+      ref={screen}
       data-lock-screen
       role="dialog"
       aria-modal="true"

@@ -110,6 +110,10 @@ const QUIET: Duration = Duration::from_secs(3600);
 impl Limiter {
     pub fn wait(&self, keys: &[String]) -> Option<u64> {
         let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::left(&map, keys)
+    }
+
+    fn left(map: &HashMap<String, (u32, Instant)>, keys: &[String]) -> Option<u64> {
         keys.iter()
             .filter_map(|key| map.get(key))
             .filter_map(|(_, until)| until.checked_duration_since(Instant::now()))
@@ -118,8 +122,34 @@ impl Limiter {
     }
 
     pub fn failed(&self, keys: &[String]) {
-        let now = Instant::now();
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::count(&mut map, keys);
+    }
+
+    /// Counts a try before its password is looked at, or says how long to wait.
+    /// Counting afterwards would let any number sent at once all be checked.
+    pub fn attempt(&self, keys: &[String]) -> Option<u64> {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = Self::left(&map, keys);
+        if wait.is_none() {
+            Self::count(&mut map, keys);
+        }
+        wait
+    }
+
+    /// Takes back a try that turned out not to be a wrong one.
+    pub fn forgive(&self, keys: &[String]) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for key in keys {
+            if let Some(entry) = map.get_mut(key) {
+                entry.0 = entry.0.saturating_sub(1);
+                entry.1 = Instant::now();
+            }
+        }
+    }
+
+    fn count(map: &mut HashMap<String, (u32, Instant)>, keys: &[String]) {
+        let now = Instant::now();
         if map.len() > 10_000 {
             map.retain(|_, (_, until)| *until > now);
         }
@@ -670,6 +700,13 @@ mod tests {
         assert!(!users.first_notice(sam.id, "<a@example.com>"));
         assert!(users.first_notice(sam.id, "<b@example.com>"));
         assert!(users.first_notice(kim.id, "<a@example.com>"));
+    }
+
+    #[test]
+    fn tries_sent_all_at_once_are_still_limited() {
+        let limiter = Limiter::default();
+        let keys = ["ip:2".to_string()];
+        assert_eq!((0..60).filter(|_| limiter.attempt(&keys).is_none()).count(), 5);
     }
 
     #[test]

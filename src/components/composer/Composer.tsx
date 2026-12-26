@@ -24,8 +24,10 @@ const InlineImageNode = Node.create({
       },
     };
   },
+  // Only pictures carried inside the email: anything else would be fetched
+  // just by replying, telling its sender.
   parseHTML() {
-    return [{ tag: "img[data-inline-image]" }, { tag: 'img[src^="data:image/"]' }];
+    return [{ tag: 'img[src^="data:image/"]' }];
   },
   renderHTML({ HTMLAttributes }) {
     return [
@@ -52,7 +54,7 @@ const FlagEmojiNode = Node.create({
     };
   },
   parseHTML() {
-    return [{ tag: "img[data-flag]" }];
+    return [{ tag: 'img[data-flag][src^="/flag-emojis/"]' }, { tag: 'img[data-flag][src^="data:image/"]' }];
   },
   renderHTML({ HTMLAttributes }) {
     return [
@@ -173,6 +175,7 @@ import type { EmojiClickData } from "emoji-picker-react";
 import { createPortal } from "react-dom";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { containQuotedHtml, restoreRemoteImages } from "@/lib/quotedHtml";
 import { attachmentName, isInlinePicture, pastedFiles } from "@/lib/pastedFiles";
 import { tempDir } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/Button";
@@ -427,10 +430,13 @@ const RawBodyPreview = React.forwardRef<
     // the innerHTML would move the cursor to the start.
     if (lastUserHtmlRef.current !== null && html === lastUserHtmlRef.current) return;
     // Otherwise html came from outside (new email opened, or initial mount) — reinitialise.
-    const clean = DOMPurify.sanitize(html, {
-      FORBID_TAGS: ["script", "object", "embed"],
+    const remote = useUiStore.getState().remoteImages === "always";
+    const clean = DOMPurify.sanitize(containQuotedHtml(html, remote), {
+      FORBID_TAGS: ["script", "object", "embed", "style", "form", "input", "button", "textarea", "select", "link", "meta"],
       FORBID_ATTR: ["onerror", "onload", "onclick"],
+      // Only the one that remembers a picture set aside.
       ALLOW_DATA_ATTR: false,
+      ADD_ATTR: ["data-remote-src"],
       // Allow data: URIs in img src so embedded base64 images (from Send New
       // inline-image resolution) are not stripped before display.
       ADD_DATA_URI_TAGS: ["img"],
@@ -460,7 +466,8 @@ const RawBodyPreview = React.forwardRef<
         }
       }}
       className="outline-none px-7 py-3 text-[13px] leading-relaxed border-t border-soft"
-      style={{ wordWrap: "break-word", lineHeight: "1.6", minHeight: 60 }}
+      // Nothing placed by the email can reach outside this box.
+      style={{ wordWrap: "break-word", lineHeight: "1.6", minHeight: 60, contain: "content" }}
     />
   );
 });
@@ -1147,9 +1154,9 @@ export function Composer() {
     const editorHtml = editor.getHTML();
     // If there's a raw HTML body (from Send New), combine editor content with it.
     // If the editor is empty (just a blank <p></p>), use the raw HTML alone.
-    const html = rawBodyHtml
-      ? (editorHtml === "<p></p>" ? rawBodyHtml : `${editorHtml}${rawBodyHtml}`)
-      : editorHtml;
+    const html = restoreRemoteImages(
+      rawBodyHtml ? (editorHtml === "<p></p>" ? rawBodyHtml : `${editorHtml}${rawBodyHtml}`) : editorHtml,
+    );
     const text = editor.getText();
     const outgoingAttachments: OutgoingAttachment[] = attachments.map((a) => ({
       filename: a.filename,

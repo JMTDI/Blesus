@@ -79,7 +79,7 @@ interface UiState {
   notificationsEnabled: boolean;
   taskbarBadgeEnabled: boolean;
   remoteImages: RemoteImagesPolicy;
-  allowedImageUids: number[];
+  allowedImages: string[];
   launchAtLogin: boolean;
   closeToTray: boolean;
   undoSendSeconds: number;
@@ -133,7 +133,7 @@ interface UiState {
   setNotificationsEnabled: (on: boolean) => void;
   setTaskbarBadgeEnabled: (on: boolean) => void;
   setRemoteImages: (policy: RemoteImagesPolicy) => void;
-  allowImagesForUid: (uid: number) => void;
+  allowImages: (key: string) => void;
   setLaunchAtLogin: (on: boolean) => void;
   setCloseToTray: (on: boolean) => void;
   setUndoSendSeconds: (sec: number) => void;
@@ -226,7 +226,7 @@ export const useUiStore = create<UiState>((set) => ({
   notificationsEnabled: true,
   taskbarBadgeEnabled: true,
   remoteImages: "ask",
-  allowedImageUids: [],
+  allowedImages: [],
   launchAtLogin: false,
   closeToTray: true,
   undoSendSeconds: 5,
@@ -361,11 +361,11 @@ export const useUiStore = create<UiState>((set) => ({
     persist(KEY_REMOTE_IMAGES, policy);
     set({ remoteImages: policy });
   },
-  allowImagesForUid: (uid) =>
+  allowImages: (key) =>
     set((s) =>
-      s.allowedImageUids.includes(uid)
+      s.allowedImages.includes(key)
         ? s
-        : { allowedImageUids: [...s.allowedImageUids, uid] },
+        : { allowedImages: [...s.allowedImages, key] },
     ),
   setLaunchAtLogin: (on) => {
     persist(KEY_LAUNCH_AT_LOGIN, on ? "1" : "0");

@@ -57,6 +57,7 @@ import { copyAttachments } from "@/lib/copyAttachments";
 import { CodeButton } from "@/components/mail/CodeButton";
 import { htmlToText } from "@/lib/preview";
 import { findVerificationCode } from "@/lib/verificationCode";
+import { printPage } from "@/lib/printPage";
 import type { Thread } from "@/types";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the base subject for DB lookup.
@@ -1214,7 +1215,7 @@ function MessageBodyContent({
           uid={message.uid}
         />
       ) : body?.html ? (
-        <HtmlViewer html={body.html} uid={message.uid} />
+        <HtmlViewer html={body.html} uid={message.uid} scope={`${thread.accountId}:${message.folderPath}`} />
       ) : body?.text ? (
         <>
           <pre className="p-6 text-[13px] text-primary whitespace-pre-wrap font-sans leading-relaxed">
@@ -1359,18 +1360,20 @@ function MessageReplyBar({
 
   function triggerPrint(includeHeader: boolean) {
     const body = bodies[bodyKey(thread.accountId, message.folderPath, message.uid)];
-    const subject = message.subject || "(no subject)";
+    const escape = (value: string) =>
+      value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const subject = escape(message.subject || "(no subject)");
 
     let headerHtml = "";
     if (includeHeader) {
-      const fromLabel = message.from || "";
-      const toLabel = message.to || "";
+      const fromLabel = escape(message.from || "");
+      const toLabel = escape(message.to || "");
       const dateLabel = message.date ? new Date(message.date * 1000).toLocaleString() : "";
       headerHtml = `
         <div style="margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #ccc;font-family:sans-serif;font-size:13px;color:#333">
           <div><strong>From:</strong> ${fromLabel}</div>
           <div><strong>To:</strong> ${toLabel}</div>
-          ${message.cc ? `<div><strong>Cc:</strong> ${message.cc}</div>` : ""}
+          ${message.cc ? `<div><strong>Cc:</strong> ${escape(message.cc)}</div>` : ""}
           <div><strong>Subject:</strong> ${subject}</div>
           <div><strong>Date:</strong> ${dateLabel}</div>
         </div>`;
@@ -1380,10 +1383,9 @@ function MessageReplyBar({
     if (body?.html) {
       contentHtml = body.html;
     } else if (body?.text) {
-      const escaped = body.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      contentHtml = `<pre style="white-space:pre-wrap;font-family:sans-serif;font-size:13px">${escaped}</pre>`;
+      contentHtml = `<pre style="white-space:pre-wrap;font-family:sans-serif;font-size:13px">${escape(body.text)}</pre>`;
     } else {
-      contentHtml = `<p style="font-family:sans-serif;font-size:13px;color:#555">${message.snippet || "No content."}</p>`;
+      contentHtml = `<p style="font-family:sans-serif;font-size:13px;color:#555">${escape(message.snippet || "No content.")}</p>`;
     }
 
     const fullHtml = `<!DOCTYPE html>
@@ -1403,28 +1405,9 @@ function MessageReplyBar({
 </body>
 </html>`;
 
-    // Use a hidden iframe to trigger print — window.open() is blocked in Tauri
-    const iframe = document.createElement("iframe");
-    iframe.style.position = "fixed";
-    iframe.style.width = "0";
-    iframe.style.height = "0";
-    iframe.style.border = "none";
-    iframe.style.left = "-9999px";
-    iframe.style.top = "-9999px";
-    document.body.appendChild(iframe);
-
-    const iframeDoc = iframe.contentWindow?.document;
-    if (!iframeDoc) { document.body.removeChild(iframe); return; }
-
-    iframeDoc.open();
-    iframeDoc.write(fullHtml);
-    iframeDoc.close();
-
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
-
-    // Remove iframe after print dialog closes
-    setTimeout(() => { document.body.removeChild(iframe); }, 1000);
+    const { remoteImages, allowedImages } = useUiStore.getState();
+    const key = `${thread.accountId}:${message.folderPath}:${message.uid}`;
+    printPage(fullHtml, { remote: remoteImages === "always" || allowedImages.includes(key) });
   }
 
   const handlePrint = () => triggerPrint(true);

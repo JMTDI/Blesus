@@ -2,41 +2,7 @@
 //! choose which hosts it connects to, so without this one could reach the
 //! server's own network, including the cloud provider's metadata service.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || a == 0
-        // Carrier-grade NAT, which includes Tailscale.
-        || (a == 100 && (64..128).contains(&b))
-        || a >= 240)
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4() {
-        return public_v4(v4);
-    }
-    let first = ip.segments()[0];
-    !(ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        // Unique local and link local.
-        || (first & 0xfe00) == 0xfc00
-        || (first & 0xffc0) == 0xfe80)
-}
-
-pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => public_v4(v4),
-        IpAddr::V6(v6) => public_v6(v6),
-    }
-}
+use blesus_core::net::is_public;
 
 /// Fails unless every address `host` resolves to is public.
 pub async fn require_public(host: &str, allow_private: bool) -> Result<(), String> {

@@ -16,6 +16,8 @@ import { BLOCK_REMOTE_META, isRemoteReference, stripRemoteStyleUrls } from "@/li
 interface Props {
   html: string;
   uid: number;
+  /** The account and folder: the same uid turns up in others. */
+  scope: string;
 }
 
 // Strips remote resources from sanitized HTML. Returns the modified HTML plus a
@@ -319,11 +321,12 @@ async function downloadImage(src: string) {
   }
 }
 
-export function HtmlViewer({ html, uid }: Props) {
+export function HtmlViewer({ html, uid, scope }: Props) {
+  const imageKey = `${scope}:${uid}`;
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const remoteImages = useUiStore((s) => s.remoteImages);
-  const allowedImageUids = useUiStore((s) => s.allowedImageUids);
-  const allowImagesForUid = useUiStore((s) => s.allowImagesForUid);
+  const allowedImages = useUiStore((s) => s.allowedImages);
+  const allowImages = useUiStore((s) => s.allowImages);
   const openComposeWith = useComposerStore((s) => s.openComposeWith);
 
   const [showFull, setShowFull] = useState(false);
@@ -352,7 +355,7 @@ export function HtmlViewer({ html, uid }: Props) {
   }, [ctxLink]);
 
   const allowed =
-    remoteImages === "always" || allowedImageUids.includes(uid);
+    remoteImages === "always" || allowedImages.includes(imageKey);
 
   const { clean, blocked, trimmed, hasQuotes } = useMemo(() => {
     const sanitized = DOMPurify.sanitize(html, {
@@ -623,7 +626,7 @@ export function HtmlViewer({ html, uid }: Props) {
           </span>
           <button
             type="button"
-            onClick={() => allowImagesForUid(uid)}
+            onClick={() => allowImages(imageKey)}
             style={{ color: "var(--accent)" }}
             className="text-[12.5px] font-medium hover:underline"
           >

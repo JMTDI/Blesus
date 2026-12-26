@@ -39,6 +39,27 @@ export const useLockStore = create<{ config: LockConfig | null; locked: boolean 
   locked: initial !== null,
 }));
 
+/** Reads the lock again, after the browser's storage has changed hands. */
+export function reloadLock(): void {
+  const config = __WEB__ ? read() : null;
+  useLockStore.setState({ config, locked: config !== null });
+}
+
+/** Tells the other tabs to lock too. */
+const LOCK_NOW = "blesus.web.lockNow";
+
+if (__WEB__) {
+  window.addEventListener("storage", (event) => {
+    if (event.key === LOCK_NOW && useLockStore.getState().config) useLockStore.setState({ locked: true });
+    if (event.key !== KEY) return;
+    const config = read();
+    // Removed elsewhere, perhaps by signing out: a locked tab starts afresh
+    // rather than uncovering the mail it was holding.
+    if (!config && useLockStore.getState().locked) return location.reload();
+    useLockStore.setState({ config });
+  });
+}
+
 function keep(config: LockConfig | null): void {
   if (config) localStorage.setItem(KEY, JSON.stringify(config));
   else localStorage.removeItem(KEY);
@@ -83,9 +104,13 @@ export const waitLeft = () =>
 
 /** "out" means too many wrong tries: the caller signs the user out. */
 export async function checkPin(pin: string): Promise<PinResult> {
-  const config = useLockStore.getState().config;
+  // As stored: other tabs' wrong tries count too.
+  const config = read() ?? useLockStore.getState().config;
   if (!config) return "ok";
-  if (waitLeft() > 0) return "wait";
+  if (config.waitUntil > Date.now()) {
+    useLockStore.setState({ config });
+    return "wait";
+  }
   // Counted before looking, so reloading halfway can't buy a free guess.
   const fails = config.fails + 1;
   keep({ ...config, fails });
@@ -185,6 +210,13 @@ export function lock(): void {
   if (!useLockStore.getState().config) return;
   (document.activeElement as HTMLElement | null)?.blur();
   useLockStore.setState({ locked: true });
+}
+
+/** The lock button: every tab. A tab left idle locks only itself, or it would
+ * lock the one in use. */
+export function lockEverywhere(): void {
+  lock();
+  localStorage.setItem(LOCK_NOW, String(Date.now()));
 }
 
 export function unlock(): void {

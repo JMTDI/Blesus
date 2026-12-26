@@ -6,6 +6,7 @@ pub mod carddav;
 pub mod db;
 pub mod error;
 pub mod imap;
+pub mod net;
 pub mod parser;
 pub mod secrets;
 pub mod sieve;

@@ -1,6 +1,7 @@
 // Stands in for @tauri-apps/api/core: commands go to the server, except the
 // few that only make sense in the browser itself.
 
+import { useLockStore } from "@/lib/appLock";
 import type { MailTarget } from "@/lib/ipc";
 import { download, request } from "../api";
 import { pushOn } from "../push";
@@ -23,17 +24,23 @@ function notify({ title, body, code, open }: Mail): boolean {
   // The server's push already tells this device about new mail in an inbox.
   if (pushOn() && open.folderPath.toUpperCase() === "INBOX") return true;
   if (!("Notification" in window) || Notification.permission !== "granted") return false;
+  // Behind the lock, only that something arrived.
+  const locked = useLockStore.getState().locked;
   let note: Notification;
   try {
     // The tag keeps two open tabs from each showing one.
     const tag = open.uid ? `${open.accountId}:${open.uid}` : undefined;
-    note = new Notification(title, { body: code ? `${body} · click to copy` : body, icon, tag });
+    note = new Notification(locked ? "New email" : title, {
+      body: locked ? "Unlock Blesus to read it" : code ? `${body} · click to copy` : body,
+      icon,
+      tag,
+    });
   } catch {
     return false; // Android's browsers only allow these from a service worker.
   }
   note.onclick = () => {
     window.focus();
-    if (code) void navigator.clipboard.writeText(code).catch(() => {});
+    if (code && !useLockStore.getState().locked) void navigator.clipboard.writeText(code).catch(() => {});
     void emit("open-mail", open);
     note.close();
   };

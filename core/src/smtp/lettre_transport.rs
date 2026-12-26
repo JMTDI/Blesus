@@ -1,6 +1,10 @@
 use lettre::{
     message::{header::{ContentDisposition, ContentId, ContentType, HeaderName, HeaderValue, InReplyTo, References}, Attachment, Mailbox, Message, MessageBuilder, MultiPart, SinglePart},
-    transport::smtp::{authentication::Credentials, client::Tls, AsyncSmtpTransport},
+    transport::smtp::{
+        authentication::Credentials,
+        client::{Tls, TlsParameters},
+        AsyncSmtpTransport,
+    },
     AsyncTransport, Tokio1Executor,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -160,18 +164,23 @@ async fn build_transport(config: &SmtpConfig) -> Result<AsyncSmtpTransport<Tokio
         return Err(Error::Config("Choose SSL or STARTTLS to use the saved password.".into()));
     }
     let password = secrets::reveal(&config.password, secrets::Use::smtp(&config.host)).await?;
-    let builder = match config.security {
-        SmtpSecurity::Ssl => {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&config.host)
-                .map_err(|e| Error::Smtp(format!("relay: {e}")))?
-        }
-        SmtpSecurity::StartTls => {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.host)
-                .map_err(|e| Error::Smtp(format!("starttls relay: {e}")))?
-        }
-        SmtpSecurity::None => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.host)
-            .tls(Tls::None),
+    // On a server, the address that was checked. The certificate is still
+    // checked against the name.
+    let address = if crate::net::public_only() {
+        crate::net::resolve(&config.host, config.port)
+            .await
+            .map_err(|e| Error::Smtp(format!("connect: {e}")))?[0]
+            .ip()
+            .to_string()
+    } else {
+        config.host.clone()
     };
+    let tls = || TlsParameters::new(config.host.clone()).map_err(|e| Error::Smtp(format!("tls: {e}")));
+    let builder = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(address).tls(match config.security {
+        SmtpSecurity::Ssl => Tls::Wrapper(tls()?),
+        SmtpSecurity::StartTls => Tls::Required(tls()?),
+        SmtpSecurity::None => Tls::None,
+    });
 
     let creds = Credentials::new(config.username.clone(), password);
 

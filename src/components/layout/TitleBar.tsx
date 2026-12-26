@@ -2,7 +2,7 @@ import { X, Minus, Square, Menu, Lock } from "lucide-react";
 import { UserMenu } from "@/web/UserMenu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cn } from "@/lib/cn";
-import { lock, useLockStore } from "@/lib/appLock";
+import { lockEverywhere, useLockStore } from "@/lib/appLock";
 import { useUiStore } from "@/stores/ui";
 import { toast } from "@/stores/toasts";
 
@@ -114,7 +114,7 @@ function LockButton() {
     <button
       type="button"
       onClick={() => {
-        if (set) return lock();
+        if (set) return lockEverywhere();
         openSettingsAt("general");
         toast.info("Set up a PIN under App lock first.");
       }}

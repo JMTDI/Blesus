@@ -451,8 +451,7 @@ pub async fn search_by_subject(
     // RFC 3501 §6.4.4: SEARCH SUBJECT matches messages that contain `subject`
     // in the Subject header (case-insensitive by spec). We quote the term so
     // spaces / special chars are handled correctly.
-    let escaped = subject.replace('\\', "\\\\").replace('"', "\\\"");
-    let search_term = format!("SUBJECT \"{escaped}\"");
+    let search_term = subject_search(subject);
 
     let uids = session
         .uid_search(&search_term)
@@ -482,6 +481,28 @@ pub async fn search_by_subject(
 
     summaries.sort_by(|a, b| b.date.cmp(&a.date));
     Ok(summaries)
+}
+
+/// Text a sender chose, on one line. Encoded headers can hide line breaks,
+/// which in a command would start the next one.
+fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
+/// The subject comes from a received email, so it must stay inside the quotes.
+fn subject_search(subject: &str) -> String {
+    let escaped = one_line(subject).replace('\\', "\\\\").replace('"', "\\\"");
+    format!("SUBJECT \"{escaped}\"")
+}
+
+#[cfg(test)]
+mod subject_tests {
+    use super::*;
+
+    #[test]
+    fn a_subject_cannot_add_commands() {
+        assert_eq!(subject_search("x\r\na1 DELETE y\0\""), "SUBJECT \"x  a1 DELETE y \\\"\"");
+    }
 }
 
 /// Sorts a failed command into "the server refused" and everything else.
@@ -959,7 +980,7 @@ fn summary_from(fetch: &async_imap::types::Fetch) -> MessageSummary {
     let subject = parsed
         .as_ref()
         .and_then(|p| p.subject())
-        .map(String::from);
+        .map(one_line);
 
     let from = parsed
         .as_ref()
@@ -1117,10 +1138,9 @@ pub(crate) async fn connect_with(config: &ImapConfig, stall: Duration, respect_r
 }
 
 pub(crate) async fn open_tcp(config: &ImapConfig, stall: Duration) -> Result<Wire> {
-    let tcp = timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((config.host.as_str(), config.port)),
-    )
+    let tcp = timeout(CONNECT_TIMEOUT, async {
+        TcpStream::connect(crate::net::resolve(&config.host, config.port).await?.as_slice()).await
+    })
     .await
     .map_err(|_| Error::Imap(format!("connect timed out after {}s", CONNECT_TIMEOUT.as_secs())))?
     .map_err(|e| Error::Imap(format!("connect: {e}")))?;

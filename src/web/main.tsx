@@ -46,9 +46,14 @@ async function start() {
     }
   });
 
-  if (location.hash === "#account") return show(<Account />);
-  if (location.hash === "#admin" && me.user.is_admin) return show(<Admin />);
+  // First: the lock is read as its code loads, and must be this user's.
   separateStorage(me.user.id);
+  (await import("@/lib/appLock")).reloadLock();
+  const page = location.hash === "#account" ? <Account /> : location.hash === "#admin" && me.user.is_admin && <Admin />;
+  if (page) {
+    const { LockGate } = await import("./LockGate");
+    return show(<LockGate>{page}</LockGate>);
+  }
   await import("@/main");
   mailboxUp = true;
   composeRememberedMailto();
