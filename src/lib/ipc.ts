@@ -233,6 +233,8 @@ export const ipc = {
     listing(config, folder, "imap_search_by_subject", { subject }),
   imapFetchAllUids: (config: ImapConfig, folder: string) =>
     invoke<number[]>("imap_fetch_all_uids", { config, folder }),
+  imapThreadingHeaders: (config: ImapConfig, folder: string, uid: number) =>
+    invoke<{ messageId: string | null; references: string[] }>("imap_threading_headers", { config, folder, uid }),
   imapFetchMessageBody: (config: ImapConfig, folder: string, uid: number) =>
     invoke<MessageBody>("imap_fetch_message_body", { config, folder, uid }),
   imapFetchMessageBodiesBatch: (config: ImapConfig, folder: string, uids: number[]) =>

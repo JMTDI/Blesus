@@ -7,6 +7,7 @@ use lettre::{
     },
     AsyncTransport, Tokio1Executor,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::types::{
@@ -115,11 +116,14 @@ pub async fn send(
     save_to_sent: Option<&SaveToSent>,
 ) -> Result<SendResult> {
     let transport = build_transport(config).await?;
-    let message = build_message(outgoing)?;
-    // `formatted()` materialises the full RFC822 message once. We reuse the
-    // same bytes for the IMAP APPEND below, so the Sent copy is byte-identical
-    // to what went out via SMTP.
-    let raw = message.formatted();
+    let stamp = Stamp::new(&outgoing.from);
+    let message = build_with(outgoing, &stamp, false)?;
+    // Built before sending, so a problem here can't come after the mail has
+    // gone. The Sent copy alone keeps who was blind-copied.
+    let copy = match save_to_sent {
+        Some(_) => Some(build_with(outgoing, &stamp, true)?.formatted()),
+        None => None,
+    };
 
     let response = transport
         .send(message)
@@ -131,7 +135,7 @@ pub async fn send(
         .next()
         .map(str::to_string);
 
-    let imap_appended = if let Some(sent) = save_to_sent {
+    let imap_appended = if let (Some(sent), Some(raw)) = (save_to_sent, copy) {
         // Best effort — never fail the send because the Sent copy couldn't be
         // appended. The mail is already out the door by this point.
         match crate::imap::client::append_message(
@@ -187,7 +191,30 @@ async fn build_transport(config: &SmtpConfig) -> Result<AsyncSmtpTransport<Tokio
     Ok(builder.port(config.port).credentials(creds).build())
 }
 
-pub fn build_message(outgoing: &OutgoingMessage) -> Result<Message> {
+/// What the sent message and its saved copy share.
+struct Stamp {
+    id: String,
+    at: SystemTime,
+}
+
+impl Stamp {
+    fn new(from: &str) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let at = SystemTime::now();
+        let nanos = at.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let domain = from.parse::<Mailbox>().map(|m| m.email.domain().to_string()).unwrap_or_default();
+        let domain = if domain.is_empty() { "blesus.local".to_string() } else { domain };
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        Self { id: format!("<blesus.{nanos:x}.{n}@{domain}>"), at }
+    }
+}
+
+/// The copy of a message to keep, for senders that don't go through SMTP.
+pub fn build_sent_copy(outgoing: &OutgoingMessage) -> Result<Message> {
+    build_with(outgoing, &Stamp::new(&outgoing.from), true)
+}
+
+fn build_with(outgoing: &OutgoingMessage, stamp: &Stamp, keep_bcc: bool) -> Result<Message> {
     let from: Mailbox = outgoing
         .from
         .parse()
@@ -202,7 +229,14 @@ pub fn build_message(outgoing: &OutgoingMessage) -> Result<Message> {
         subject,
         encoded_subject,
     );
-    let mut builder: MessageBuilder = Message::builder().from(from).raw_header(subject_hv);
+    let mut builder: MessageBuilder = Message::builder()
+        .from(from)
+        .raw_header(subject_hv)
+        .message_id(Some(stamp.id.clone()))
+        .date(stamp.at);
+    if keep_bcc {
+        builder = builder.keep_bcc();
+    }
 
     for to in &outgoing.to {
         let addr: Mailbox = to
@@ -262,10 +296,10 @@ enum MessageBody {
 }
 
 /// A single inline image extracted from an HTML body's `data:` URI.
-struct InlineImage {
-    cid: String,
-    content_type: String,
-    bytes: Vec<u8>,
+pub(crate) struct InlineImage {
+    pub(crate) cid: String,
+    pub(crate) content_type: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Scan the HTML for `data:image/...;base64,...` URIs in img tags, extract
@@ -273,7 +307,7 @@ struct InlineImage {
 /// `src="data:..."` with `src="cid:<generated-id>"`. This is required for
 /// Gmail (and many other clients) to render inline photos — Gmail strips
 /// `data:` URIs in HTML email for security.
-fn extract_inline_images(html: &str) -> (String, Vec<InlineImage>) {
+pub(crate) fn extract_inline_images(html: &str) -> (String, Vec<InlineImage>) {
     let mut out = String::with_capacity(html.len());
     let mut images: Vec<InlineImage> = Vec::new();
     let mut counter: u64 = 0;
@@ -452,10 +486,47 @@ fn build_body(html: &Option<String>, text: &Option<String>) -> Result<MessageBod
     }
 }
 
+/// Senders often don't say what a file is, so the name is used.
+fn type_for(filename: &str) -> &'static str {
+    match filename.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "txt" | "log" | "md" => "text/plain",
+        "html" | "htm" => "text/html",
+        "csv" => "text/csv",
+        "ics" => "text/calendar",
+        "vcf" => "text/vcard",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        _ => "application/octet-stream",
+    }
+}
+
 fn build_attachment_part(a: &OutgoingAttachment) -> Result<SinglePart> {
     let bytes = std::fs::read(&a.path)?;
-    let ct_str = a.content_type.as_deref().unwrap_or("application/octet-stream");
+    let ct_str = a
+        .content_type
+        .as_deref()
+        .filter(|ct| !ct.is_empty() && *ct != "application/octet-stream")
+        .unwrap_or_else(|| type_for(&a.filename));
     let content_type = ContentType::parse(ct_str)
+        .or_else(|_| ContentType::parse("application/octet-stream"))
         .map_err(|e| Error::Smtp(format!("parse content-type {ct_str}: {e}")))?;
     Ok(Attachment::new(a.filename.clone()).body(bytes, content_type))
 }

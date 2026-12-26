@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X, Users } from "lucide-react";
 import { searchContacts, searchContactGroups, type ContactRow, type ContactGroupSearchResult } from "@/lib/db";
+import { splitAddresses } from "@/lib/recipients";
 
 type HitContact = { kind: "contact"; data: ContactRow };
 type HitGroup   = { kind: "group";   data: ContactGroupSearchResult };
@@ -12,37 +13,6 @@ interface Props {
   placeholder?: string;
   autoComplete?: string;
   spellCheck?: boolean;
-}
-
-/** Parse a comma/semicolon-separated address string into individual tokens,
- *  respecting quoted display names and angle-bracket addresses. */
-function parseAddressTokens(csv: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let inQuote = false;
-  let inAngle = false;
-  for (let i = 0; i < csv.length; i++) {
-    const ch = csv[i];
-    if (ch === '"') {
-      inQuote = !inQuote;
-      current += ch;
-    } else if (ch === "<" && !inQuote) {
-      inAngle = true;
-      current += ch;
-    } else if (ch === ">" && !inQuote) {
-      inAngle = false;
-      current += ch;
-    } else if ((ch === "," || ch === ";") && !inQuote && !inAngle) {
-      const t = current.trim();
-      if (t) tokens.push(t);
-      current = "";
-    } else {
-      current += ch;
-    }
-  }
-  const t = current.trim();
-  if (t) tokens.push(t);
-  return tokens;
 }
 
 /** Short display label for a chip — extracts display name or falls back to the full string. */
@@ -84,7 +54,7 @@ export function RecipientsField({
 
   // Split value into confirmed chips + the currently-being-typed token.
   const endsWithSep = /[,;]\s*$/.test(value);
-  const allTokens = parseAddressTokens(value);
+  const allTokens = splitAddresses(value);
   const confirmed = endsWithSep ? allTokens : allTokens.slice(0, -1);
   const typing = endsWithSep ? "" : (allTokens[allTokens.length - 1] ?? "");
   const query = typing.trim();
@@ -127,7 +97,7 @@ export function RecipientsField({
       newChips = [...confirmed, formatContact(hit.data)];
     } else {
       // Group: expand all members into individual chips.
-      newChips = [...confirmed, ...parseAddressTokens(hit.data.member_emails)];
+      newChips = [...confirmed, ...splitAddresses(hit.data.member_emails)];
     }
     onChange(buildValue(newChips, ""));
     setOpen(false);

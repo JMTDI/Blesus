@@ -13,6 +13,22 @@ type Args = Record<string, unknown>;
 const server = <T>(command: string, args: Args = {}) =>
   request<T>("POST", `/invoke/${encodeURIComponent(command)}`, args);
 
+// Screens often ask the database the same thing at once; one trip answers all.
+const asking = new Map<string, Promise<unknown>>();
+
+function query<T>(command: string, args: Args): Promise<T> {
+  if (command === "plugin:sql|execute") asking.clear();
+  if (command !== "plugin:sql|select") return server<T>(command, args);
+  const key = JSON.stringify([args.query, args.values]);
+  let answer = asking.get(key) as Promise<T> | undefined;
+  if (!answer) {
+    answer = server<T>(command, args).finally(() => asking.get(key) === answer && asking.delete(key));
+    asking.set(key, answer);
+  }
+  // A copy each, as if each had asked.
+  return answer.then((rows) => structuredClone(rows));
+}
+
 interface Mail {
   title: string;
   body: string;
@@ -92,7 +108,7 @@ export async function invoke<T>(command: string, args: Args = {}): Promise<T> {
         });
       }
   }
-  return server<T>(command, args);
+  return query<T>(command, args);
 }
 
 export function convertFileSrc(path: string): string {

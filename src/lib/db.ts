@@ -142,12 +142,19 @@ async function loadSecret(
       return blobValue;
     }
   }
-  const saved = await ipc.secretsExists(keychainKey).catch(() => false);
-  return saved ? savedSecret(keychainKey) : "";
+  if (!saved.has(keychainKey)) {
+    if (!(await ipc.secretsExists(keychainKey).catch(() => false))) return "";
+    saved.add(keychainKey);
+  }
+  return savedSecret(keychainKey);
 }
+
+/** Passwords known to be saved, so each use doesn't ask again. */
+const saved = new Set<string>();
 
 /** `host` is the server the password may be sent to; API keys have none. */
 async function writeSecret(keychainKey: string, value: string, host?: string | null): Promise<void> {
+  saved.clear();
   if (value === "") {
     await ipc.secretsDelete(keychainKey).catch(() => {});
     return;
@@ -468,6 +475,10 @@ export interface StoredDraft {
   body_is_raw: number; // 1 = verbatim email HTML (render in iframe), 0 = Tiptap HTML
   attachments_json: string | null;
   updated_at: number;
+  raw_html: string | null;
+  from_account_id: number | null;
+  reply_key: string | null;
+  context_json: string | null;
 }
 
 export interface DraftInput {
@@ -480,97 +491,98 @@ export interface DraftInput {
   subject: string;
   htmlBody: string;
   textBody: string;
-  bodyIsRaw?: boolean;
-  attachments?: Array<{ filename: string; path: string }>;
+  /** The quoted email that "Send New" keeps apart from what's typed. */
+  rawHtml: string | null;
+  attachments: Array<{ filename: string; path: string; contentType?: string }>;
+  fromAccountId: number | null;
+  replyKey: string | null;
+  context: string | null;
 }
 
 export async function getDraft(id: number): Promise<StoredDraft | null> {
   const db = await getDb();
-  const rows = await db.select<StoredDraft[]>(
-    `SELECT id, account_id, mode, reply_uid, to_addresses, cc_addresses,
-            bcc_addresses, subject, html_body, text_body, body_is_raw, attachments_json, updated_at
-       FROM drafts WHERE id = $1`,
-    [id],
-  );
+  const rows = await db.select<StoredDraft[]>(`SELECT ${DRAFT_COLUMNS} FROM drafts WHERE id = $1`, [id]);
   return rows[0] ?? null;
 }
 
+/** Drafts whose email is queued to go. They're shown as waiting, not as drafts. */
+const QUEUED = `SELECT draft_id FROM scheduled_sends
+  WHERE draft_id IS NOT NULL AND sent_at IS NULL AND failed = 0`;
+
+const DRAFT_COLUMNS = `id, account_id, mode, reply_uid, to_addresses, cc_addresses, bcc_addresses, subject,
+  html_body, text_body, body_is_raw, attachments_json, updated_at, raw_html, from_account_id, reply_key, context_json`;
+
+/** The draft of a reply to this message. Ones saved before the message was
+ * recorded are matched by number, which other folders reuse, so the subject
+ * has to agree too. */
 export async function findReplyDraft(
   accountId: number,
   mode: DraftMode,
-  replyUid: number | null,
+  replyKey: string,
+  replyUid: number,
+  subject: string,
 ): Promise<StoredDraft | null> {
   const db = await getDb();
-  const rows =
-    replyUid == null
-      ? await db.select<StoredDraft[]>(
-          `SELECT id, account_id, mode, reply_uid, to_addresses, cc_addresses,
-                  bcc_addresses, subject, html_body, text_body, body_is_raw, attachments_json, updated_at
-             FROM drafts
-            WHERE account_id = $1 AND mode = $2 AND reply_uid IS NULL
-            ORDER BY updated_at DESC LIMIT 1`,
-          [accountId, mode],
-        )
-      : await db.select<StoredDraft[]>(
-          `SELECT id, account_id, mode, reply_uid, to_addresses, cc_addresses,
-                  bcc_addresses, subject, html_body, text_body, body_is_raw, attachments_json, updated_at
-             FROM drafts
-            WHERE account_id = $1 AND mode = $2 AND reply_uid = $3
-            ORDER BY updated_at DESC LIMIT 1`,
-          [accountId, mode, replyUid],
-        );
-  return rows[0] ?? null;
+  const rows = await db.select<StoredDraft[]>(
+    `SELECT ${DRAFT_COLUMNS} FROM drafts
+      WHERE account_id = $1 AND mode = $2 AND (reply_key = $3 OR (reply_key IS NULL AND reply_uid = $4))
+        AND id NOT IN (${QUEUED})
+      ORDER BY updated_at DESC`,
+    [accountId, mode, replyKey, replyUid],
+  );
+  const base = normalizeSubject(subject);
+  return rows.find((draft) => draft.reply_key === replyKey || normalizeSubject(draft.subject) === base) ?? null;
 }
+
+const draftValues = (input: DraftInput) => [
+  input.to,
+  input.cc,
+  input.bcc,
+  input.subject,
+  input.htmlBody,
+  input.textBody,
+  input.rawHtml != null ? 1 : 0,
+  input.attachments.length > 0 ? JSON.stringify(input.attachments) : null,
+  input.rawHtml,
+  input.fromAccountId,
+  input.replyKey,
+  input.context,
+];
 
 export async function insertDraft(input: DraftInput): Promise<number> {
   const db = await getDb();
   const result = await db.execute(
     `INSERT INTO drafts (
        account_id, mode, reply_uid,
-       to_addresses, cc_addresses, bcc_addresses,
-       subject, html_body, text_body, body_is_raw, attachments_json, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, unixepoch())`,
-    [
-      input.accountId,
-      input.mode,
-      input.replyUid,
-     input.to ?? '',
-     input.cc ?? '',
-     input.bcc ?? '',
-     input.subject ?? '',
-     input.htmlBody ?? '',
-     input.textBody ?? '',
-      input.bodyIsRaw ? 1 : 0,
-      input.attachments && input.attachments.length > 0
-        ? JSON.stringify(input.attachments)
-        : null,
-    ],
+       to_addresses, cc_addresses, bcc_addresses, subject, html_body, text_body, body_is_raw,
+       attachments_json, raw_html, from_account_id, reply_key, context_json, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, unixepoch())`,
+    [input.accountId, input.mode, input.replyUid, ...draftValues(input)],
   );
   return Number(result.lastInsertId);
 }
 
-export async function updateDraft(id: number, input: DraftInput): Promise<void> {
+/** False if the draft is gone, sent or deleted elsewhere. */
+export async function updateDraft(id: number, input: DraftInput): Promise<boolean> {
   const db = await getDb();
-  await db.execute(
+  const result = await db.execute(
     `UPDATE drafts SET
-       to_addresses = $1, cc_addresses = $2, bcc_addresses = $3,
-       subject = $4, html_body = $5, text_body = $6, body_is_raw = $7,
-       attachments_json = $8, updated_at = unixepoch()
-     WHERE id = $9`,
-    [
-     input.to ?? '',
-     input.cc ?? '',
-     input.bcc ?? '',
-     input.subject ?? '',
-     input.htmlBody ?? '',
-     input.textBody ?? '',
-      input.bodyIsRaw ? 1 : 0,
-      input.attachments && input.attachments.length > 0
-        ? JSON.stringify(input.attachments)
-        : null,
-      id,
-    ],
+       to_addresses = $1, cc_addresses = $2, bcc_addresses = $3, subject = $4,
+       html_body = $5, text_body = $6, body_is_raw = $7, attachments_json = $8,
+       raw_html = $9, from_account_id = $10, reply_key = $11, context_json = $12, updated_at = unixepoch()
+     WHERE id = $13`,
+    [...draftValues(input), id],
   );
+  return result.rowsAffected > 0;
+}
+
+/** Adds files that finished copying after the composer had closed. */
+export async function addDraftAttachments(id: number, files: Array<{ filename: string; path: string }>): Promise<void> {
+  const draft = await getDraft(id);
+  if (!draft) return;
+  const all = [...(JSON.parse(draft.attachments_json ?? "[]") as Array<{ filename: string; path: string }>), ...files];
+  const db = await getDb();
+  await db.execute("UPDATE drafts SET attachments_json = $1 WHERE id = $2", [JSON.stringify(all), id]);
 }
 
 export async function deleteDraft(id: number): Promise<void> {
@@ -581,10 +593,8 @@ export async function deleteDraft(id: number): Promise<void> {
 export async function listDrafts(accountId: number): Promise<StoredDraft[]> {
   const db = await getDb();
   return db.select<StoredDraft[]>(
-    `SELECT id, account_id, mode, reply_uid, to_addresses, cc_addresses,
-            bcc_addresses, subject, html_body, text_body, body_is_raw, attachments_json, updated_at
-       FROM drafts WHERE account_id = $1
-       ORDER BY updated_at DESC`,
+    `SELECT ${DRAFT_COLUMNS} FROM drafts WHERE account_id = $1 AND id NOT IN (${QUEUED})
+      ORDER BY updated_at DESC`,
     [accountId],
   );
 }
@@ -1364,6 +1374,19 @@ export async function pruneSearchIndex(
       [accountId, folderPath, ...chunk],
     );
   }
+}
+
+/** Which of these already have their body and attachments in the index. */
+export async function listFullyIndexed(accountId: number, folderPath: string, uids: number[]): Promise<Set<number>> {
+  if (uids.length === 0) return new Set();
+  const db = await getDb();
+  const rows = await db.select<{ imap_uid: number }[]>(
+    `SELECT imap_uid FROM search_index
+      WHERE account_id = $1 AND folder_path = $2 AND attachments_indexed_at IS NOT NULL
+        AND imap_uid IN (${uids.map(Number).join(",")})`,
+    [accountId, folderPath],
+  );
+  return new Set(rows.map((row) => row.imap_uid));
 }
 
 export async function getSearchIndexBody(
@@ -2450,7 +2473,8 @@ export async function deleteRule(id: number): Promise<void> {
 
 export interface ScheduledSendInput {
   accountId: number;
-  payloadJson: string;
+  /** Everything needed to send it, kept so it needs nothing else later. */
+  jobJson: string;
   mode: string;
   replyUid: number | null;
   draftId: number | null;
@@ -2461,27 +2485,29 @@ export interface StoredScheduledSend {
   id: number;
   account_id: number;
   payload_json: string;
+  job_json: string | null;
   mode: string;
   reply_uid: number | null;
   draft_id: number | null;
   scheduled_at: number;
   created_at: number;
+  claimed_at: number | null;
+  failed: number;
+  last_error: string | null;
+  sent_at: number | null;
 }
 
 export async function insertScheduledSend(input: ScheduledSendInput): Promise<number> {
   const db = await getDb();
+  // Sending a draft again replaces what failed before.
+  if (input.draftId != null) {
+    await db.execute(`DELETE FROM scheduled_sends WHERE draft_id = $1 AND failed = 1`, [input.draftId]);
+  }
   const result = await db.execute(
     `INSERT INTO scheduled_sends (
-       account_id, payload_json, mode, reply_uid, draft_id, scheduled_at
-     ) VALUES ($1, $2, $3, $4, $5, $6)`,
-    [
-      input.accountId,
-      input.payloadJson,
-      input.mode,
-      input.replyUid,
-      input.draftId,
-      input.scheduledAt,
-    ],
+       account_id, payload_json, job_json, mode, reply_uid, draft_id, scheduled_at
+     ) VALUES ($1, '{}', $2, $3, $4, $5, $6)`,
+    [input.accountId, input.jobJson, input.mode, input.replyUid, input.draftId, input.scheduledAt],
   );
   return Number(result.lastInsertId);
 }
@@ -2489,14 +2515,77 @@ export async function insertScheduledSend(input: ScheduledSendInput): Promise<nu
 export async function listDueScheduledSends(now: number): Promise<StoredScheduledSend[]> {
   const db = await getDb();
   return db.select<StoredScheduledSend[]>(
-    `SELECT * FROM scheduled_sends WHERE scheduled_at <= $1 ORDER BY scheduled_at ASC`,
+    `SELECT * FROM scheduled_sends WHERE scheduled_at <= $1 AND failed = 0 AND sent_at IS NULL
+      ORDER BY scheduled_at ASC`,
     [now],
   );
 }
 
-export async function deleteScheduledSend(id: number): Promise<void> {
+export interface OutboxEntry {
+  id: number;
+  draft_id: number | null;
+  scheduled_at: number;
+  claimed_at: number | null;
+  failed: number;
+  last_error: string | null;
+  subject: string | null;
+  recipients: string | null;
+}
+
+/** What is still waiting to go, or couldn't. */
+export async function listOutbox(): Promise<OutboxEntry[]> {
   const db = await getDb();
-  await db.execute(`DELETE FROM scheduled_sends WHERE id = $1`, [id]);
+  return db.select<OutboxEntry[]>(
+    `SELECT id, draft_id, scheduled_at, claimed_at, failed, last_error,
+            json_extract(job_json, '$.log.subject') AS subject,
+            json_extract(job_json, '$.log.to') AS recipients
+       FROM scheduled_sends WHERE sent_at IS NULL ORDER BY scheduled_at ASC`,
+  );
+}
+
+export async function listSentSends(): Promise<StoredScheduledSend[]> {
+  const db = await getDb();
+  return db.select<StoredScheduledSend[]>(`SELECT * FROM scheduled_sends WHERE sent_at IS NOT NULL`);
+}
+
+/** False once it is being sent: too late to stop. */
+export async function cancelScheduledSend(id: number): Promise<boolean> {
+  const db = await getDb();
+  const result = await db.execute(
+    `DELETE FROM scheduled_sends WHERE id = $1 AND claimed_at IS NULL AND sent_at IS NULL`,
+    [id],
+  );
+  return result.rowsAffected === 1;
+}
+
+/** Sends it now, whether it was waiting or had failed. */
+export async function sendScheduledNow(id: number): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE scheduled_sends SET failed = 0, attempts = 0, last_error = NULL, scheduled_at = unixepoch()
+      WHERE id = $1 AND claimed_at IS NULL AND sent_at IS NULL`,
+    [id],
+  );
+}
+
+export async function failScheduledSend(id: number, error: string): Promise<void> {
+  const db = await getDb();
+  await db.execute(`UPDATE scheduled_sends SET failed = 1, claimed_at = NULL, last_error = $1 WHERE id = $2`, [
+    error,
+    id,
+  ]);
+}
+
+export async function setScheduledJob(id: number, jobJson: string): Promise<void> {
+  const db = await getDb();
+  await db.execute(`UPDATE scheduled_sends SET job_json = $1 WHERE id = $2`, [jobJson, id]);
+}
+
+/** True for whoever removed it, so it's only recorded once. */
+export async function deleteScheduledSend(id: number): Promise<boolean> {
+  const db = await getDb();
+  const result = await db.execute(`DELETE FROM scheduled_sends WHERE id = $1`, [id]);
+  return result.rowsAffected === 1;
 }
 
 /** A claim older than this was abandoned, e.g. by closing the window mid-send. */

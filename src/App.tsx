@@ -18,7 +18,7 @@ import {
   setMessageFlagList,
 } from "@/lib/db";
 import { getSnoozeUntil, isSnoozeFlag } from "@/lib/snooze";
-import { runScheduledSends } from "@/lib/scheduledSends";
+import { startOutbox } from "@/lib/outbox";
 import { flushPending } from "@/lib/offline";
 import type { MailTarget } from "@/lib/ipc";
 import { openMail } from "@/lib/openMail";
@@ -294,18 +294,8 @@ export default function App() {
     };
   }, []);
 
-  // ── Scheduled-sends worker ──────────────────────────────────────────────
-  // Once a minute, send whatever in scheduled_sends has come due. Failures
-  // stay queued and are retried on the next tick.
-  useEffect(() => {
-    const tick = () =>
-      void runScheduledSends().catch((err) =>
-        console.warn("scheduled sends worker tick failed", err),
-      );
-    const id = window.setInterval(tick, 60_000);
-    tick();
-    return () => window.clearInterval(id);
-  }, []);
+  // ── Outbox ──────────────────────────────────────────────────────────────
+  useEffect(() => startOutbox(), []);
 
   // ── App lock (web) ──────────────────────────────────────────────────────
   const locked = useLockStore((s) => s.locked);

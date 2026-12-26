@@ -6,6 +6,7 @@
 mod ai;
 mod invoke;
 mod net;
+mod outbox;
 mod push;
 mod space;
 mod sql;
@@ -47,6 +48,8 @@ pub struct App {
     push: push::Push,
     /// Brings the next sync pass forward.
     wake: Arc<Notify>,
+    /// Sends what's waiting now rather than at the next look.
+    outbox: Notify,
 }
 
 impl App {
@@ -63,6 +66,7 @@ impl App {
     async fn close_space(&self, user_id: i64) {
         let slot = self.spaces.lock().await.remove(&user_id);
         if let Some(space) = slot.as_ref().and_then(|slot| slot.get()) {
+            let _ = space.events.send((web::CLOSED.into(), serde_json::Value::Null));
             space.idle.stop_all().await;
         }
     }
@@ -137,6 +141,7 @@ async fn start() -> Result<(), String> {
         started: Instant::now(),
         ai: ai::Ai::new(std::env::var("BLESUS_AI_URL").ok()),
         wake: Arc::default(),
+        outbox: Notify::new(),
     });
 
     let web = PathBuf::from(env("BLESUS_WEB", "dist-web"));
@@ -148,6 +153,7 @@ async fn start() -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen}: {e}"))?;
     log::info!("Blesus server listening on {listen}");
     tokio::spawn(push::watch(app.clone()));
+    tokio::spawn(outbox::run(app.clone()));
     if env("BLESUS_SYNC", "") != "0" {
         tokio::spawn(sync::run(app.clone()));
     }

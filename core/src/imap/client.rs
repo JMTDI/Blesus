@@ -503,6 +503,15 @@ mod subject_tests {
     fn a_subject_cannot_add_commands() {
         assert_eq!(subject_search("x\r\na1 DELETE y\0\""), "SUBJECT \"x  a1 DELETE y \\\"\"");
     }
+
+    #[test]
+    fn a_comma_in_a_name_is_not_a_second_recipient() {
+        let raw = b"To: \"Doe, Jane\" <jane@example.com>\r\nReferences: <a@x> <b@x>\r\n\r\n";
+        let msg = mail_parser::MessageParser::default().parse(raw.as_slice()).unwrap();
+        let to = msg.to().and_then(|a| a.first()).unwrap();
+        assert_eq!(format_mp_addr(to), "\"Doe, Jane\" <jane@example.com>");
+        assert_eq!(header_ids(&msg, "References"), ["a@x", "b@x"]);
+    }
 }
 
 /// Sorts a failed command into "the server refused" and everything else.
@@ -682,6 +691,40 @@ async fn move_inner(
 
     session.release().await;
     Ok(())
+}
+
+/// What a reply needs from the message it answers, spelled as its sender did.
+/// The copies kept for threading are lowercased, and IDs are case-sensitive.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadingHeaders {
+    pub message_id: Option<String>,
+    pub references: Vec<String>,
+}
+
+pub async fn threading_headers(config: &ImapConfig, folder: &str, uid: u32) -> Result<ThreadingHeaders> {
+    timeout(STATUS_TIMEOUT, async {
+        let mut session = pool::mailbox(config, "threading_headers").await?;
+        session.select(folder).await.map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
+        let mut stream = session
+            .uid_fetch(uid.to_string(), "(UID RFC822.HEADER)")
+            .await
+            .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
+        let mut headers = ThreadingHeaders { message_id: None, references: Vec::new() };
+        while let Some(item) = stream.next().await {
+            let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
+            let Some(parsed) = fetch.header().and_then(|bytes| MessageParser::default().parse(bytes)) else {
+                continue;
+            };
+            headers.message_id = parsed.message_id().map(str::to_string);
+            headers.references = header_ids(&parsed, "References").into_iter().map(str::to_string).collect();
+        }
+        drop(stream);
+        session.release().await;
+        Ok(headers)
+    })
+    .await
+    .map_err(|_| Error::Imap("reading the message's headers timed out".into()))?
 }
 
 pub async fn fetch_message_body(
@@ -1038,8 +1081,13 @@ fn summary_from(fetch: &async_imap::types::Fetch) -> MessageSummary {
 
     let references = parsed
         .as_ref()
-        .and_then(|p| header_text(p, "References"))
-        .map(extract_references)
+        .map(|p| {
+            header_ids(p, "References")
+                .into_iter()
+                .map(normalise_message_id)
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
 
     MessageSummary {
@@ -1070,13 +1118,13 @@ fn normalise_message_id(raw: &str) -> String {
     trimmed.to_ascii_lowercase()
 }
 
-/// `References:` is whitespace-separated. We split on whitespace, then
-/// normalise each token. Empty tokens are skipped.
-fn extract_references(raw: &str) -> Vec<String> {
-    raw.split_whitespace()
-        .map(normalise_message_id)
-        .filter(|s| !s.is_empty())
-        .collect()
+/// The ids in a header that can list several; `as_text` gives only the last.
+fn header_ids<'a>(msg: &'a mail_parser::Message<'_>, name: &'a str) -> Vec<&'a str> {
+    match msg.header(name) {
+        Some(mail_parser::HeaderValue::Text(text)) => text.split_whitespace().collect(),
+        Some(mail_parser::HeaderValue::TextList(list)) => list.iter().map(|id| id.as_ref()).collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn header_text<'a>(msg: &'a mail_parser::Message<'_>, name: &'a str) -> Option<&'a str> {
@@ -1087,6 +1135,10 @@ fn format_mp_addr(a: &mail_parser::Addr<'_>) -> String {
     let name = a.name.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
     let address = a.address.as_deref().map(|s| s.trim());
     match (name, address) {
+        // Quoted, or the comma in "Doe, Jane" reads as a second recipient.
+        (Some(n), Some(addr)) if n.contains([',', ';', '<', '>', '"', '@']) => {
+            format!("\"{}\" <{addr}>", n.replace('\\', "\\\\").replace('"', "\\\""))
+        }
         (Some(n), Some(addr)) => format!("{n} <{addr}>"),
         (None, Some(addr)) => addr.to_string(),
         (Some(n), None) => n.to_string(),

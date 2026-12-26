@@ -213,6 +213,15 @@ pub async fn imap_fetch_message_body(
 }
 
 #[tauri::command]
+pub async fn imap_threading_headers(
+    config: ImapConfig,
+    folder: String,
+    uid: u32,
+) -> Result<imap::client::ThreadingHeaders> {
+    imap::client::threading_headers(&config, &folder, uid).await
+}
+
+#[tauri::command]
 pub async fn imap_fetch_bodies_ahead(
     config: ImapConfig,
     folder: String,

@@ -28,6 +28,8 @@ use crate::{ai, invoke, push, App};
 /// Uploads and cached attachments travel in request bodies.
 const BODY_LIMIT: usize = 100 * 1024 * 1024;
 const COOKIE: &str = "blesus_session";
+/// An event that ends the streams of a space being closed.
+pub const CLOSED: &str = "space-closed";
 
 type Shared = Arc<App>;
 
@@ -417,13 +419,16 @@ async fn events(
     let space = app.space(&user).await?;
     let receiver = space.events.subscribe();
     let guard = Listening(space, app.wake.clone());
-    let stream = BroadcastStream::new(receiver).filter_map(move |message| {
-        let _ = &guard;
-        let event = message.ok().and_then(|(name, payload)| {
-            Event::default().json_data(json!({ "event": name, "payload": payload })).ok()
+    let stream = BroadcastStream::new(receiver)
+        // The space was closed; the browser reconnects to the new one.
+        .take_while(|message| futures::future::ready(!matches!(message, Ok((name, _)) if name == CLOSED)))
+        .filter_map(move |message| {
+            let _ = &guard;
+            let event = message.ok().and_then(|(name, payload)| {
+                Event::default().json_data(json!({ "event": name, "payload": payload })).ok()
+            });
+            futures::future::ready(event.map(Ok))
         });
-        futures::future::ready(event.map(Ok))
-    });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
@@ -623,9 +628,15 @@ async fn same_origin(request: Request, next: Next) -> Response {
 }
 
 async fn security_headers(request: Request, next: Next) -> Response {
-    let api = request.uri().path().starts_with("/api/");
+    let path = request.uri().path().to_string();
+    let api = path.starts_with("/api/");
     let mut response = next.run(request).await;
+    // Their names change when they do, so a device need only fetch them once.
+    let fixed = path.starts_with("/assets/") && response.status() == StatusCode::OK;
     let headers = response.headers_mut();
+    if fixed {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    }
     let mut set = |name: &'static str, value: &'static str| {
         headers.insert(name, HeaderValue::from_static(value));
     };

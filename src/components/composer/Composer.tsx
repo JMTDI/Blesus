@@ -2,7 +2,8 @@ import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, use
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Paragraph } from "@tiptap/extension-paragraph";
-import { Mark, Node, mergeAttributes } from "@tiptap/core";
+import { getHTMLFromFragment, Mark, Node, mergeAttributes } from "@tiptap/core";
+import type { Node as ProseNode, Schema } from "@tiptap/pm/model";
 import Underline from "@tiptap/extension-underline";
 import LinkExtension from "@tiptap/extension-link";
 
@@ -180,29 +181,30 @@ import { attachmentName, isInlinePicture, pastedFiles } from "@/lib/pastedFiles"
 import { tempDir } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
-import { useComposerStore, signatureBlock, escapeHtml, type ComposerSnapshot } from "@/stores/composer";
+import { useComposerStore, savedDrafts, signatureBlock, escapeHtml } from "@/stores/composer";
 import { useBackButton, useIsPhone } from "@/lib/phone";
 import { SnippetMenu } from "@/components/composer/SnippetMenu";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import {
+  cancelScheduledSend,
   deleteDraft,
   findReplyDraft,
   getAccount,
   getAccountSecrets,
+  getDraft,
   getThreadingHeadersForUid,
   insertDraft,
-  insertScheduledSend,
   updateDraft,
   type DraftInput,
   type DraftMode,
 } from "@/lib/db";
-import { executeOutgoingSend, type SendPayload } from "@/lib/sender";
+import { buildSendJob, queueSend, refreshOutbox } from "@/lib/outbox";
+import { splitAddresses } from "@/lib/recipients";
 import { getSettings } from "@/lib/settings";
 import { RecipientsField } from "@/components/composer/RecipientsField";
 import {
   ipc,
-  type OutgoingAttachment,
   type ResendTemplateSummary,
 } from "@/lib/ipc";
 import { toast } from "@/stores/toasts";
@@ -227,6 +229,58 @@ interface PendingAttachment {
   id: string;
   filename: string;
   path: string;
+  contentType?: string;
+}
+
+/** A moment for the datetime field, in local time. */
+function localTime(at: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/** Eight in the morning, `days` from now. */
+function morning(days: number): Date {
+  const at = new Date();
+  at.setDate(at.getDate() + days);
+  at.setHours(8, 0, 0, 0);
+  return at;
+}
+
+function SendLaterDialog({ onPick, onClose }: { onPick: (at: Date) => void; onClose: () => void }) {
+  const [value, setValue] = useState(() => localTime(new Date(Date.now() + 60 * 60 * 1000)));
+  const chosen = new Date(value);
+  const valid = !Number.isNaN(chosen.getTime()) && chosen.getTime() > Date.now();
+  const nextMonday = (8 - new Date().getDay()) % 7 || 7;
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 no-drag" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-label="Send later"
+        className="flex w-full max-w-[320px] flex-col gap-3 rounded-xl border border-strong bg-raised p-4 shadow-lift"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-[13px] font-semibold text-primary">Send later</h3>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => onPick(new Date(Date.now() + 60 * 60 * 1000))}>In 1 hour</Button>
+          <Button size="sm" onClick={() => onPick(morning(1))}>Tomorrow 8:00</Button>
+          <Button size="sm" onClick={() => onPick(morning(nextMonday))}>Monday 8:00</Button>
+        </div>
+        <input
+          type="datetime-local"
+          aria-label="Send at"
+          value={value}
+          min={localTime(new Date())}
+          onChange={(e) => setValue(e.target.value)}
+          className="rounded-md border border-soft bg-sunken px-2 py-1.5 text-[13px] text-primary"
+        />
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!valid} onClick={() => onPick(chosen)}>Schedule</Button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Converts a Uint8Array to a base64 string safely (chunked to avoid stack overflow). */
@@ -239,33 +293,33 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Replace (or append) the signature paragraph in the editor for the given account. */
+/** Replace (or add) the account's signature, leaving any that is quoted. */
 function swapSignatureInEditor(
-  editor: ReturnType<typeof useEditor>,
+  editor: Editor,
   accounts: import("@/types").Account[],
   accountId: number,
 ): void {
-  if (!editor) return;
   const acc = accounts.find((a) => a.id === accountId);
   const newBlock = signatureBlock(acc?.signatureHtml ?? null);
-  const html = editor.getHTML();
-  // Match the signature paragraph regardless of attribute order in the tag.
-  const sigPattern = /<p\b[^>]*\bdata-role="signature"[^>]*>[\s\S]*?<\/p>/;
-  if (sigPattern.test(html)) {
-    // Replace existing signature (empty newBlock removes it).
-    const updated = html.replace(sigPattern, newBlock);
-    if (updated !== html) editor.commands.setContent(updated, { emitUpdate: false });
+  const before = editor.getHTML();
+  const doc = new DOMParser().parseFromString(before, "text/html");
+  // Ours comes ahead of anything quoted or forwarded.
+  const forwarded = Array.from(doc.body.children).find((e) => e.textContent?.includes("---------- Forwarded message"));
+  const own = Array.from(doc.querySelectorAll('p[data-role="signature"]')).find(
+    (p) =>
+      !p.closest("blockquote") &&
+      !(forwarded && forwarded.compareDocumentPosition(p) & globalThis.Node.DOCUMENT_POSITION_FOLLOWING),
+  );
+  const holder = doc.createElement("div");
+  holder.innerHTML = newBlock;
+  if (own) {
+    own.replaceWith(...holder.childNodes);
   } else if (newBlock) {
-    // No existing signature — insert before <blockquote (replies/forwards)
-    // or append at end (new compose).
-    const bqIdx = html.indexOf("<blockquote");
-    if (bqIdx > 0) {
-      const updated = html.slice(0, bqIdx) + newBlock + html.slice(bqIdx);
-      editor.commands.setContent(updated, { emitUpdate: false });
-    } else {
-      editor.commands.setContent(html + "<p></p>" + newBlock, { emitUpdate: false });
-    }
+    const quote = forwarded ?? doc.body.querySelector(":scope > blockquote");
+    if (quote) quote.before(...holder.childNodes);
+    else doc.body.append(doc.createElement("p"), ...holder.childNodes);
   }
+  if (doc.body.innerHTML !== before) editor.commands.setContent(doc.body.innerHTML, { emitUpdate: false });
 }
 
 const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "gif", "webp", "svg", "bmp", "ico", "avif", "tiff", "tif"]);
@@ -539,52 +593,52 @@ async function inlineFlagEmojis(html: string): Promise<string> {
 
 export function Composer() {
   const open = useComposerStore((s) => s.open);
-  const mode = useComposerStore((s) => s.mode);
-  const inReplyToThread = useComposerStore((s) => s.inReplyToThread);
-  const prefillTo = useComposerStore((s) => s.prefillTo);
-  const prefillCc = useComposerStore((s) => s.prefillCc);
-  const prefillBcc = useComposerStore((s) => s.prefillBcc);
-  const prefillSubject = useComposerStore((s) => s.prefillSubject);
-  const prefillBodyHtml = useComposerStore((s) => s.prefillBodyHtml);
-  const prefillAttachments = useComposerStore((s) => s.prefillAttachments);
-  const prefillRawBodyHtml = useComposerStore((s) => s.prefillRawBodyHtml);
-  const prefillHideEditor = useComposerStore((s) => s.prefillHideEditor);
-  const preferredFromAccountId = useComposerStore((s) => s.preferredFromAccountId);
-  const prefillDraftId = useComposerStore((s) => s.prefillDraftId);
+  const shown = useComposerStore((s) => s.composition);
+  // A window per email, so nothing is shared with the one before.
+  return open ? <ComposerWindow key={shown} shown={shown} /> : null;
+}
+
+function ComposerWindow({ shown }: { shown: number }) {
+  const [start] = useState(() => useComposerStore.getState());
+  const { mode, inReplyToThread, prefillDraftId, prefillSubject } = start;
+  const open = true;
   const pendingAppendBump = useComposerStore((s) => s.pendingAppendBump);
   const close = useComposerStore((s) => s.close);
+  const bumpDraftKey = useComposerStore((s) => s.bumpDraftKey);
 
   const activeAccountId = useAccountsStore((s) => s.activeAccountId);
-  const accounts = useAccountsStore((s) => s.accounts).filter((a) => !a.isImapOnly);
+  const allAccounts = useAccountsStore((s) => s.accounts);
+  const accounts = useMemo(() => allAccounts.filter((a) => !a.isImapOnly), [allAccounts]);
   const activeAccount = accounts.find((a) => a.id === activeAccountId);
 
-  const [to, setTo] = useState("");
-  const [cc, setCc] = useState("");
-  const [bcc, setBcc] = useState("");
-  const [showCcBcc, setShowCcBcc] = useState(false);
-  const [subject, setSubject] = useState("");
+  const [to, setTo] = useState(start.prefillTo);
+  const [cc, setCc] = useState(start.prefillCc);
+  const [bcc, setBcc] = useState(start.prefillBcc);
+  const [showCcBcc, setShowCcBcc] = useState(Boolean(start.prefillCc) || Boolean(start.prefillBcc));
+  const [subject, setSubject] = useState(prefillSubject);
   const [fromAccountId, setFromAccountId] = useState<number | null>(null);
   const [minimized, setMinimized] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>(() =>
+    start.prefillAttachments.map((a, i) => ({ id: `${Date.now()}-${i}-${a.path}`, ...a })),
+  );
   // Pasted or dropped files that are still being added.
   const [adding, setAdding] = useState(0);
   const composition = useRef(0);
   const pastedNames = useRef<string[]>([]);
   const draggingWithin = useRef(false);
   const [previewFile, setPreviewFile] = useState<PendingAttachment | null>(null);
-  const [rawBodyHtml, setRawBodyHtml] = useState<string | null>(null);
-  const [rawBodyKey, setRawBodyKey] = useState(0);
-  const [hideEditor, setHideEditor] = useState(false);
+  const [rawBodyHtml, setRawBodyHtml] = useState<string | null>(start.prefillRawBodyHtml);
+  const hideEditor = start.prefillHideEditor;
+  const [scheduling, setScheduling] = useState(false);
   // Ref to the contentEditable raw body div so the toolbar can apply
   // execCommand formatting to its current selection.
   const rawBodyRef = useRef<HTMLDivElement | null>(null);
   const subjectInputRef = useRef<HTMLDivElement>(null);
   const subjectFromDiv = useRef(false);
-  const [draftId, setDraftId] = useState<number | null>(null);
-  const [draftReady, setDraftReady] = useState(false);
+  const [ready, setReady] = useState(false);
   const effectiveFromAccountId = fromAccountId ?? activeAccount?.id ?? accounts[0]?.id ?? null;
   // Not always the inbox being viewed: a send-only account has no inbox.
   const fromAccount = accounts.find((a) => a.id === effectiveFromAccountId);
@@ -592,25 +646,23 @@ export function Composer() {
   const [toolbarActive, setToolbarActive] = useState({ bold: false, italic: false, underline: false, strike: false, bulletList: false, orderedList: false });
   const [templates, setTemplates] = useState<ResendTemplateSummary[]>([]);
   const [templatesOpen, setTemplatesOpen] = useState(false);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Always-current snapshot of form state so handleClose never reads a stale closure.
-  const draftSaveRef = useRef<{
-    to: string; cc: string; bcc: string; subject: string;
-    mode: DraftMode; replyUid: number | null; draftId: number | null; sending: boolean;
-    rawBodyHtml: string | null; attachments: PendingAttachment[];
-  }>({ to: "", cc: "", bcc: "", subject: "", mode: "new", replyUid: null, draftId: null, sending: false, rawBodyHtml: null, attachments: [] });
-  useEffect(() => {
-    draftSaveRef.current = {
-      to, cc, bcc, subject,
-      mode: mode as DraftMode,
-      replyUid: inReplyToThread?.id ?? null,
-      draftId,
-      sending,
-      rawBodyHtml,
-      attachments,
-    };
-  });
+  // Replies belong to the account that got the email, new ones to the one open.
+  const [draftAccountId] = useState(() => inReplyToThread?.accountId ?? useAccountsStore.getState().activeAccountId);
+  const [folderPath] = useState(
+    () => useAccountsStore.getState().folders.find((f) => f.id === inReplyToThread?.folderId)?.path ?? "",
+  );
+  const replyKey = inReplyToThread ? `${inReplyToThread.accountId}/${folderPath}/${inReplyToThread.id}` : null;
+  const draftId = useRef<number | null>(prefillDraftId);
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  /** The draft as it was when last saved or opened. */
+  const baseline = useRef("");
+  /** Set once this window's email is dealt with, so closing saves nothing. */
+  const finished = useRef(false);
+  // Kept apart from the editor, which is gone by the time a closing window saves.
+  const written = useRef<{ doc: ProseNode; schema: Schema } | null>(null);
+  const latest = useRef({ to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready });
+  latest.current = { to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready };
 
   // Sync subject state → contenteditable div when changed from outside
   // (e.g. composer opens with a pre-filled subject). Skip when the change
@@ -630,13 +682,14 @@ export function Composer() {
   const editor = useEditor(
     {
       extensions: [StarterKit.configure({ paragraph: false }), SignatureParagraph, TextStyleMark, Underline, FlagEmojiNode, InlineImageNode, LinkExtension.configure({ openOnClick: false, HTMLAttributes: { rel: "noopener noreferrer", target: "_blank" } })],
-      content: "<p></p>",
+      content: start.prefillBodyHtml || "<p></p>",
       editorProps: {
         attributes: {
           class: "blesus-editor outline-none min-h-[220px] px-4 py-3 text-[13px] leading-normal",
         },
       },
       onTransaction: ({ editor: e }) => {
+        written.current = { doc: e.state.doc, schema: e.schema };
         setToolbarActive({
           bold: e.isActive("bold"),
           italic: e.isActive("italic"),
@@ -650,150 +703,113 @@ export function Composer() {
     [],
   );
 
-  // When the user changes the "send via" dropdown, swap the signature.
-  // Uses data-role="signature" (preserved by SignatureParagraph) so TipTap's
-  // HTML normalisation (e.g. <b>→<strong>) doesn't break the match.
-  useEffect(() => {
-    if (!editor || fromAccountId == null) return;
-    swapSignatureInEditor(editor, accounts, fromAccountId);
-  }, [fromAccountId, editor, accounts]);
+  const bodyHtml = () => {
+    const now = written.current;
+    return now ? getHTMLFromFragment(now.doc.content, now.schema) : start.prefillBodyHtml;
+  };
+  const bodyText = () => {
+    const now = written.current;
+    return now ? now.doc.textBetween(0, now.doc.content.size, "\n\n") : "";
+  };
 
-  useEffect(() => {
-    if (!open) {
-      // Eagerly clear raw body state when the composer closes so stale HTML
-      // never bleeds into the next Send New session (defence-in-depth alongside
-      // the rawBodyKey remount mechanism).
-      setRawBodyHtml(null);
-      setHideEditor(false);
-      return;
-    }
-    setTo(prefillTo);
-    setCc(prefillCc);
-    setBcc(prefillBcc);
-    setShowCcBcc(Boolean(prefillCc) || Boolean(prefillBcc));
-    setSubject(prefillSubject);
-    setError(null);
-    setMinimized(false);
-    setMaximized(false);
-
-    // Set editor content first so the inline swapSig calls below (which run
-    // after setContent) always operate on the freshly-loaded body.
-    if (editor) {
-      editor.commands.setContent(prefillBodyHtml || "<p></p>", { emitUpdate: false });
-      setTimeout(() => editor.commands.focus("start"), 30);
-    }
-
-    // Helper: resolve an account id, set it, and immediately fix the signature.
-    // Called inline so the swap always runs even when fromAccountId doesn't
-    // change between opens (in which case the useEffect above never fires).
-    const resolveFrom = (id: number | null) => {
-      setFromAccountId(id);
-      const accs = useAccountsStore.getState().accounts.filter((a) => !a.isImapOnly);
-      if (id != null && editor) swapSignatureInEditor(editor, accs, id);
+  function draftInput(): DraftInput {
+    const s = latest.current;
+    return {
+      accountId: draftAccountId ?? s.from ?? 0,
+      mode: mode as DraftMode,
+      replyUid: inReplyToThread?.id ?? null,
+      to: s.to,
+      cc: s.cc,
+      bcc: s.bcc,
+      subject: s.subject,
+      htmlBody: bodyHtml(),
+      textBody: bodyText(),
+      rawHtml: s.rawBodyHtml,
+      attachments: s.attachments.map(({ filename, path, contentType }) => ({ filename, path, contentType })),
+      fromAccountId: s.from,
+      replyKey,
+      context: inReplyToThread ? JSON.stringify({ thread: { ...inReplyToThread, messages: [] } }) : null,
     };
+  }
 
-    // For new composes use the saved default account; for replies use the
-    // preferredFromAccountId (the account that was used to send in this thread)
-    // falling back to the active account.
-    const isNewCompose = !prefillTo && !inReplyToThread;
-    if (isNewCompose) {
-      void getSettings(["default_compose_account_id"]).then((s) => {
-        const saved = s["default_compose_account_id"];
-        const savedId = saved ? Number(saved) : null;
-        const allAccounts = useAccountsStore.getState().accounts.filter((a) => !a.isImapOnly);
-        const valid = savedId != null && allAccounts.some((a) => a.id === savedId);
-        resolveFrom(valid ? savedId : (allAccounts[0]?.id ?? activeAccountId ?? null));
-      });
-    } else if (preferredFromAccountId != null) {
-      // Reply/forward — honour the account detected from the thread history.
-      const allAccounts = useAccountsStore.getState().accounts.filter((a) => !a.isImapOnly);
-      const valid = allAccounts.some((a) => a.id === preferredFromAccountId);
-      resolveFrom(valid ? preferredFromAccountId : (allAccounts[0]?.id ?? activeAccountId ?? null));
-    } else {
-      // Reply/forward with no prior outgoing message — fall back to the saved
-      // default compose account before using the active inbox account.
-      void getSettings(["default_compose_account_id"]).then((s) => {
-        const saved = s["default_compose_account_id"];
-        const savedId = saved ? Number(saved) : null;
-        const allAccounts = useAccountsStore.getState().accounts.filter((a) => !a.isImapOnly);
-        const valid = savedId != null && allAccounts.some((a) => a.id === savedId);
-        resolveFrom(valid ? savedId : (allAccounts[0]?.id ?? activeAccountId ?? null));
-      });
-    }
-    // Files still being added belong to the email that was here before.
-    composition.current++;
-    setAttachments(
-      prefillAttachments.map((a, i) => ({
-        id: `${Date.now()}-${i}-${a.path}`,
-        filename: a.filename,
-        path: a.path,
-      })),
-    );
-    setRawBodyHtml(prefillRawBodyHtml ?? null);
-    setRawBodyKey((k) => k + 1);
-    setHideEditor(prefillHideEditor);
-    setDraftId(null);
-    setDraftReady(false);
-  }, [
-    open,
-    prefillTo,
-    prefillCc,
-    prefillBcc,
-    prefillSubject,
-    prefillBodyHtml,
-    prefillAttachments,
-    prefillRawBodyHtml,
-    prefillHideEditor,
-    preferredFromAccountId,
-    editor,
-  ]);
+  /** Whether there is something here that isn't saved. */
+  const unsaved = (input: DraftInput) => JSON.stringify(input) !== baseline.current;
 
+  /** One save at a time, so there is only ever one draft. */
+  function save(): Promise<number> {
+    const input = draftInput();
+    const work = saves.current.then(async () => {
+      if (draftId.current == null || !(await updateDraft(draftId.current, input))) {
+        draftId.current = await insertDraft(input);
+      }
+      savedDrafts.set(shown, draftId.current);
+      baseline.current = JSON.stringify(input);
+      bumpDraftKey();
+      return draftId.current;
+    });
+    saves.current = work.catch(() => {});
+    return work;
+  }
 
-  // Resume an existing draft for this (account, mode, replyUid). Runs once per open.
+  // Set up once: pick up a draft of this reply, then the sender and signature.
   useEffect(() => {
-    if (!open || !editor || !activeAccountId) {
-      setDraftReady(open ? false : true);
-      return;
-    }
-    // When opening from the Drafts folder list, the draft is already pre-filled.
-    // Just set the draftId directly and skip the lookup.
-    if (prefillDraftId != null) {
-      setDraftId(prefillDraftId);
-      setDraftReady(true);
-      return;
-    }
-    // Only auto-resume saved drafts for replies/forwards — plain new composes
-    // should always start blank so existing drafts don't bleed in.
-    if (!inReplyToThread) {
-      setDraftReady(true);
-      return;
-    }
+    if (!editor || ready) return;
     let cancelled = false;
-    const replyUid = inReplyToThread?.id ?? null;
-    const currentMode: DraftMode = mode;
-    void findReplyDraft(activeAccountId, currentMode, replyUid)
-      .then((draft) => {
-        if (cancelled || !draft) return;
-        setDraftId(draft.id);
-        setTo(withAddrTrailingComma(draft.to_addresses ?? ""));
-        setCc(withAddrTrailingComma(draft.cc_addresses ?? ""));
-        setBcc(withAddrTrailingComma(draft.bcc_addresses ?? ""));
-        setShowCcBcc(Boolean(draft.cc_addresses) || Boolean(draft.bcc_addresses));
-        setSubject(draft.subject ?? "");
-        if (draft.html_body) {
-          editor.commands.setContent(draft.html_body, { emitUpdate: false });
+    (async () => {
+      if (inReplyToThread && prefillDraftId == null && draftAccountId != null && replyKey) {
+        const draft = await findReplyDraft(
+          draftAccountId,
+          mode as DraftMode,
+          replyKey,
+          inReplyToThread.id,
+          inReplyToThread.subject,
+        ).catch(() => null);
+        if (cancelled) return;
+        if (draft) {
+          finished.current = true;
+          useComposerStore.getState().openFromDraft(draft);
+          return;
         }
-      })
-      .catch(() => {
-        // Best-effort; keep the prefilled composer as-is.
-      })
-      .finally(() => {
-        if (!cancelled) setDraftReady(true);
-      });
+      }
+      let from = start.preferredFromAccountId;
+      if (from == null || !accounts.some((a) => a.id === from)) {
+        const saved = (await getSettings(["default_compose_account_id"]).catch(() => null))?.[
+          "default_compose_account_id"
+        ];
+        from =
+          accounts.find((a) => a.id === (saved ? Number(saved) : null))?.id ??
+          accounts.find((a) => a.id === activeAccountId)?.id ??
+          accounts[0]?.id ??
+          null;
+      }
+      if (cancelled || editor.isDestroyed) return;
+      setFromAccountId(from);
+      // A draft keeps what was saved, and a hidden editor shows no signature.
+      if (from != null && prefillDraftId == null && !hideEditor) swapSignatureInEditor(editor, accounts, from);
+      editor.commands.focus("start");
+      // Taken after the sender is in place, so choosing it isn't a change.
+      latest.current.from = from;
+      baseline.current = JSON.stringify(draftInput());
+      setReady(true);
+    })();
     return () => {
       cancelled = true;
     };
-  }, [open, editor, activeAccountId, mode, inReplyToThread?.id, prefillDraftId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per window
+  }, [editor]);
+
+  // Closed by something else, another email opening over this one: keep it.
+  useEffect(
+    () => () => {
+      if (finished.current || !latest.current.ready || !unsaved(draftInput())) return;
+      void save().then(
+        () => toast.success("Draft saved"),
+        (err) => toast.error(`Draft save failed: ${String(err)}`),
+      );
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- on unmount only
+    [],
+  );
 
   // Load Resend templates when the composer opens on a Resend account.
   useEffect(() => {
@@ -832,56 +848,16 @@ export function Composer() {
 
   // Debounced draft auto-save (3s).
   useEffect(() => {
-    if (!open || !draftReady || !editor || !activeAccountId || sending) return;
-    const html = rawBodyHtml ?? editor.getHTML();
-    const text = editor.getText();
-    const hasContent =
-      to.trim() || cc.trim() || bcc.trim() || subject.trim() || text.trim() ||
-      (rawBodyHtml != null && rawBodyHtml.trim().length > 0) ||
-      attachments.length > 0;
-    if (!hasContent) return;
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      const input = {
-        accountId: activeAccountId,
-        mode,
-        replyUid: inReplyToThread?.id ?? null,
-        to,
-        cc,
-        bcc,
-        subject,
-        htmlBody: html,
-        textBody: text,
-        bodyIsRaw: rawBodyHtml != null,
-        attachments: attachments.map((a) => ({ filename: a.filename, path: a.path })),
-      };
-      (draftId == null
-        ? insertDraft(input).then((id) => setDraftId(id))
-        : updateDraft(draftId, input)
-      ).catch(() => {
-        // Non-fatal; next keystroke triggers another attempt.
+    if (!ready || sending) return;
+    const timer = setTimeout(() => {
+      if (finished.current || !unsaved(draftInput())) return;
+      void save().catch(() => {
+        // Non-fatal; the next change tries again.
       });
     }, 3000);
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    };
-  }, [
-    open,
-    draftReady,
-    editor,
-    activeAccountId,
-    mode,
-    inReplyToThread?.id,
-    to,
-    cc,
-    bcc,
-    subject,
-    rawBodyHtml,
-    editorVersion,
-    attachments,
-    draftId,
-    sending,
-  ]);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on what changes
+  }, [ready, sending, to, cc, bcc, subject, fromAccountId, rawBodyHtml, editorVersion, attachments]);
 
   // The listener is added once, so it reaches the current handlers through this.
   const keyActions = useRef({ send: () => {}, close: () => {} });
@@ -901,8 +877,8 @@ export function Composer() {
 
   const attaching = useComposerStore((s) => s.attaching) || adding > 0;
   const canSend = useMemo(
-    () => parseRecipients(to).length > 0 && !sending && !attaching,
-    [to, sending, attaching],
+    () => splitAddresses(to).length > 0 && ready && !sending && !attaching,
+    [to, ready, sending, attaching],
   );
 
   function takeFiles(files: File[], spot: Range | number | null) {
@@ -1037,7 +1013,13 @@ export function Composer() {
     if (!open || pendingAppendBump === 0) return;
     const { pendingAppend, consumePendingAttachments } = useComposerStore.getState();
     if (pendingAppend.length === 0) return;
-    pendingAppend.forEach((a) => addAttachmentFromPath(a.filename, a.path));
+    // A forward's draft may already hold the files that were just copied.
+    setAttachments((cur) => [
+      ...cur,
+      ...pendingAppend
+        .filter((a) => !cur.some((c) => c.filename === a.filename && c.path === a.path))
+        .map((a, i) => ({ id: `${Date.now()}-${i}-${a.path}`, ...a })),
+    ]);
     consumePendingAttachments();
   }, [open, pendingAppendBump]);
 
@@ -1046,53 +1028,26 @@ export function Composer() {
   }
 
   async function handleDiscard() {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    if (draftId != null) {
-      await deleteDraft(draftId).catch(() => {});
+    finished.current = true;
+    await saves.current;
+    if (draftId.current != null) {
+      await deleteDraft(draftId.current).catch(() => {});
+      bumpDraftKey();
     }
     close();
   }
 
   async function handleClose() {
-    // Cancel the pending auto-save timer and flush a synchronous save.
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    // Read live state from the ref (avoids stale closure issues in keyboard handler)
-    // and pull account ID directly from the store.
-    const s = draftSaveRef.current;
-    const currentAccountId = useAccountsStore.getState().activeAccountId;
-    if (!s.sending && currentAccountId && editor) {
-      const html = s.rawBodyHtml ?? editor.getHTML();
-      const text = editor.getText();
-      const hasContent =
-        s.to.trim() || s.cc.trim() || s.bcc.trim() || s.subject.trim() || text.trim() ||
-        (s.rawBodyHtml != null && s.rawBodyHtml.trim().length > 0) ||
-        s.attachments.length > 0;
-      if (hasContent) {
-        const input: DraftInput = {
-          accountId: currentAccountId,
-          mode: s.mode,
-          replyUid: s.replyUid,
-          to: s.to,
-          cc: s.cc,
-          bcc: s.bcc,
-          subject: s.subject,
-          htmlBody: html,
-          textBody: text,
-          bodyIsRaw: s.rawBodyHtml != null,
-          attachments: s.attachments.map((a) => ({ filename: a.filename, path: a.path })),
-        };
-        await (s.draftId == null
-          ? insertDraft(input)
-          : updateDraft(s.draftId, input)
-        ).then(() => {
-          toast.success("Draft saved");
-        }).catch((err) => {
-          console.error("[Blesus] Draft save on close failed:", err);
-          toast.error(`Draft save failed: ${String(err)}`);
-        });
+    finished.current = true;
+    if (latest.current.ready && unsaved(draftInput())) {
+      try {
+        await save();
+        toast.success("Draft saved");
+      } catch (err) {
+        console.error("[Blesus] Draft save on close failed:", err);
+        setError(`Draft save failed: ${String(err)}`);
+        finished.current = false;
+        return;
       }
     }
     close();
@@ -1101,103 +1056,125 @@ export function Composer() {
   const phone = useIsPhone();
   useBackButton(phone && open && !minimized ? () => void handleClose() : null);
 
-  async function handleSend() {
-    if (!editor) return;
+  /** False, with the reason shown, if the email isn't ready to go. */
+  function readyToSend(): boolean {
     setError(null);
     // The keyboard shortcut gets here without the disabled button.
+    if (!ready || sending) return false;
     if (attaching) {
       setError("Still adding the attachments. Try again in a moment.");
-      return;
+      return false;
     }
-
-    const selectedAccountId = effectiveFromAccountId;
-    const selectedAccount = selectedAccountId != null
-      ? useAccountsStore.getState().accounts.find((a) => a.id === selectedAccountId && !a.isImapOnly) ?? null
-      : null;
-    if (!selectedAccount) {
+    if (!accounts.some((a) => a.id === effectiveFromAccountId)) {
       setError("Select a valid From account before sending.");
-      return;
+      return false;
     }
-    flog.info(`compose: handleSend selectedAccount=${selectedAccount.id} activeAccount=${activeAccountId ?? "none"} to=${JSON.stringify(to)} subject=${JSON.stringify(subject)}`);
-
-    const toList = parseRecipients(to);
-    const ccList = parseRecipients(cc);
-    const bccList = parseRecipients(bcc);
-
-    // --- Pre-send validation / confirmation ---
-    const confirmEnabled = useUiStore.getState().confirmBeforeSend;
-    if (confirmEnabled) {
-      if (toList.length + ccList.length + bccList.length === 0) {
-        setError("Add at least one recipient before sending.");
-        return;
-      }
-      if (subject.trim() === "") {
-        if (!window.confirm("Send with an empty subject?")) return;
-      }
-      const plain = editor.getText().toLowerCase();
-      const mentionsAttachment = /\battach(?:ed|ing|ment|ments)?\b/.test(plain);
-      if (mentionsAttachment && attachments.length === 0) {
-        if (
-          !window.confirm(
-            "Your message mentions an attachment but none is attached. Send anyway?",
-          )
-        ) {
-          return;
-        }
-      }
-    } else if (toList.length + ccList.length + bccList.length === 0) {
+    const count = [to, cc, bcc].flatMap(splitAddresses).length;
+    if (count === 0) {
       setError("Add at least one recipient before sending.");
-      return;
+      return false;
     }
-
-    // --- Capture snapshot of everything needed to send OR restore on undo ---
-    const editorHtml = editor.getHTML();
-    // If there's a raw HTML body (from Send New), combine editor content with it.
-    // If the editor is empty (just a blank <p></p>), use the raw HTML alone.
-    const html = restoreRemoteImages(
-      rawBodyHtml ? (editorHtml === "<p></p>" ? rawBodyHtml : `${editorHtml}${rawBodyHtml}`) : editorHtml,
+    if (!useUiStore.getState().confirmBeforeSend) return true;
+    if (subject.trim() === "" && !window.confirm("Send with an empty subject?")) return false;
+    const mentionsAttachment = /\battach(?:ed|ing|ment|ments)?\b/.test(editor?.getText().toLowerCase() ?? "");
+    return (
+      !mentionsAttachment ||
+      attachments.length > 0 ||
+      window.confirm("Your message mentions an attachment but none is attached. Send anyway?")
     );
-    const text = editor.getText();
-    const outgoingAttachments: OutgoingAttachment[] = attachments.map((a) => ({
-      filename: a.filename,
-      path: a.path,
-    }));
-    const snapshot: ComposerSnapshot = {
-      to,
-      cc,
-      bcc,
-      subject,
-      bodyHtml: html,
-      rawBodyHtml,
-      attachments: outgoingAttachments,
-      accountId: selectedAccount.id,
-      mode,
-      inReplyToThread,
-      // Preserve the draft ID so undo-send can restore it and handleClose
-      // calls updateDraft() instead of insertDraft() (preventing a duplicate).
-      draftId,
-    };
+  }
 
-    const undoSec = useUiStore.getState().undoSendSeconds;
-    close();
-
-    if (undoSec === 0) {
-      await performSend(snapshot, text, draftId);
-      return;
+  /** In-Reply-To and References, spelled as the original's sender did. */
+  async function threadingHeaders(): Promise<{ inReplyTo?: string; references?: string }> {
+    const thread = inReplyToThread;
+    if (!thread || mode === "new") return {};
+    let messageId: string | null = null;
+    let references: string[] = [];
+    if (folderPath && thread.id > 0) {
+      try {
+        const account = await getAccount(thread.accountId);
+        if (account) {
+          const secrets = await getAccountSecrets(thread.accountId);
+          const found = await ipc.imapThreadingHeaders(
+            {
+              host: account.imap_host,
+              port: account.imap_port,
+              username: account.imap_username ?? account.email,
+              password: secrets.imapPassword,
+              security: account.imap_security,
+            },
+            folderPath,
+            thread.id,
+          );
+          messageId = found.messageId;
+          references = found.references;
+        }
+      } catch (err) {
+        console.warn("reading the original's headers failed", err);
+      }
     }
+    if (!messageId) {
+      // Offline, say: the lowercased copy kept for threading.
+      const kept = await getThreadingHeadersForUid(thread.accountId, thread.folderId, thread.id).catch(() => null);
+      messageId = kept?.messageIdHeader ?? null;
+      references = kept?.referencesHeader?.split(/\s+/).filter(Boolean) ?? [];
+    }
+    if (!messageId) return {};
+    return {
+      inReplyTo: `<${messageId}>`,
+      references: [...references, messageId].map((id) => `<${id}>`).join(" "),
+    };
+  }
 
-    const startedDraftId = draftId;
-    let cancelled = false;
+  /** Saves the email and puts it in the outbox. Once there it can't be lost. */
+  async function enqueue(sendAt: number): Promise<{ id: number; draft: number } | null> {
+    const from = effectiveFromAccountId;
+    if (!editor || from == null) return null;
+    finished.current = true;
+    setSending(true);
+    try {
+      const draft = await save();
+      // If there's a raw HTML body (from Send New), combine editor content
+      // with it. If the editor is empty (just a blank <p></p>), it goes alone.
+      const editorHtml = bodyHtml();
+      const html = restoreRemoteImages(
+        rawBodyHtml ? (editorHtml === "<p></p>" ? rawBodyHtml : `${editorHtml}${rawBodyHtml}`) : editorHtml,
+      );
+      const job = await buildSendJob(
+        {
+          to: splitAddresses(to),
+          cc: splitAddresses(cc),
+          bcc: splitAddresses(bcc),
+          subject,
+          html: await inlineFlagEmojis(html),
+          text: bodyText(),
+          attachments: attachments.map(({ filename, path, contentType }) => ({ filename, path, contentType })),
+          ...(await threadingHeaders()),
+        },
+        from,
+        mode as DraftMode,
+        inReplyToThread?.id ?? null,
+      );
+      return { id: await queueSend(job, draft, sendAt), draft };
+    } catch (err) {
+      flog.error("compose: queueing failed:", err);
+      setError(`Couldn't send: ${String(err)}`);
+      finished.current = false;
+      setSending(false);
+      return null;
+    }
+  }
+
+  async function handleSend() {
+    if (!readyToSend()) return;
+    const undoSec = useUiStore.getState().undoSendSeconds;
+    const queued = await enqueue(Math.floor(Date.now() / 1000) + undoSec);
+    if (!queued) return;
+    close();
+    bumpDraftKey();
+    if (undoSec === 0) return;
+
     const undoMs = undoSec * 1000;
-
-    const timeoutId = setTimeout(() => {
-      if (cancelled) return;
-      void performSend(snapshot, text, startedDraftId);
-    }, undoMs);
-
-    // Visible per-second countdown so the user knows how long they have to
-    // hit Undo. We push the toast first to capture its id, then tick it
-    // down with a 1s interval until the timeout fires or Undo is hit.
     const startedAt = Date.now();
     const toastId = toast.push({
       kind: "info",
@@ -1206,17 +1183,23 @@ export function Composer() {
       action: {
         label: "Undo",
         onClick: () => {
-          cancelled = true;
-          clearTimeout(timeoutId);
           clearInterval(tickId);
-          useComposerStore.getState().reopenFromSnapshot(snapshot);
+          void (async () => {
+            if (!(await cancelScheduledSend(queued.id))) {
+              toast.info("Too late to undo: it's already being sent.");
+              return;
+            }
+            void refreshOutbox();
+            const draft = await getDraft(queued.draft);
+            if (draft) useComposerStore.getState().openFromDraft(draft);
+          })();
         },
       },
     });
-
+    // Visible per-second countdown so the user knows how long they have.
     const tickId = window.setInterval(() => {
       const remaining = Math.max(0, Math.ceil((undoMs - (Date.now() - startedAt)) / 1000));
-      if (remaining <= 0 || cancelled) {
+      if (remaining <= 0) {
         clearInterval(tickId);
         return;
       }
@@ -1224,154 +1207,20 @@ export function Composer() {
     }, 1000);
   }
 
-  async function handleSendLater(): Promise<void> {
-    if (!editor) return;
-
-    const selectedAccountId = effectiveFromAccountId;
-    const selectedAccount = selectedAccountId != null
-      ? useAccountsStore.getState().accounts.find((a) => a.id === selectedAccountId && !a.isImapOnly) ?? null
-      : null;
-    if (!selectedAccount) {
-      setError("Select a valid From account before scheduling.");
-      return;
-    }
-    flog.info(`compose: handleSendLater selectedAccount=${selectedAccount.id} activeAccount=${activeAccountId ?? "none"}`);
-    const html = editor.getHTML();
-    const text = editor.getText();
-    const sample = new Date(Date.now() + 60 * 60 * 1000)
-      .toISOString()
-      .slice(0, 16)
-      .replace("T", " ");
-    const input = window.prompt(
-      "Send at (YYYY-MM-DD HH:MM, local time):",
-      sample,
-    );
-    if (!input) return;
-    const target = new Date(input.trim().replace(" ", "T"));
-    if (Number.isNaN(target.getTime())) {
-      toast.error("Invalid date — expected YYYY-MM-DD HH:MM");
-      return;
-    }
-    if (target.getTime() <= Date.now()) {
-      toast.error("Send time must be in the future");
-      return;
-    }
-
-    const payload: Record<string, unknown> = {
-      to: parseRecipients(to),
-      cc: parseRecipients(cc),
-      bcc: parseRecipients(bcc),
-      subject,
-      html,
-      text,
-      attachments: attachments.map((a) => ({ filename: a.filename, path: a.path })),
-    };
-
-    // Embed threading headers in the payload so the scheduled-send worker
-    // can include them even if the original message is later deleted.
-    if (
-      (mode === "reply" || mode === "replyAll" || mode === "forward") &&
-      inReplyToThread
-    ) {
-      const th = await getThreadingHeadersForUid(
-        inReplyToThread.accountId,
-        inReplyToThread.folderId,
-        inReplyToThread.id,
-      ).catch(() => ({ messageIdHeader: null, referencesHeader: null }));
-      if (th.messageIdHeader) {
-        payload.inReplyTo = `<${th.messageIdHeader}>`;
-        const existingRefs = th.referencesHeader
-          ? th.referencesHeader.split(/\s+/).filter(Boolean).map((id) => `<${id}>`)
-          : [];
-        payload.references = [...existingRefs, `<${th.messageIdHeader}>`].join(" ");
-      }
-    }
-
-    try {
-      await insertScheduledSend({
-        accountId: selectedAccount.id,
-        payloadJson: JSON.stringify(payload),
-        mode,
-        replyUid: inReplyToThread?.id ?? null,
-        draftId,
-        scheduledAt: Math.floor(target.getTime() / 1000),
-      });
-      toast.success(
-        `Scheduled for ${target.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`,
-      );
-      close();
-    } catch (err) {
-      toast.error(`Schedule failed: ${err}`);
-    }
+  async function handleSendLater(at: Date) {
+    setScheduling(false);
+    const queued = await enqueue(Math.floor(at.getTime() / 1000));
+    if (!queued) return;
+    const when = at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    toast.success(`Scheduled for ${when}.${__WEB__ ? "" : " Keep Blesus open then."}`);
+    close();
+    bumpDraftKey();
   }
-
-  async function performSend(
-    snap: ComposerSnapshot,
-    text: string,
-    snapshotDraftId: number | null,
-  ): Promise<void> {
-    setSending(true);
-    flog.info(
-      `compose: performSend start account=${snap.accountId} mode=${snap.mode} ` +
-      `to=${snap.to} cc=${snap.cc} bcc=${snap.bcc} subj=${JSON.stringify(snap.subject)}`,
-    );
-    try {
-      // Build RFC 2822 threading headers for replies/forwards.
-      let inReplyTo: string | undefined;
-      let references: string | undefined;
-      if (
-        (snap.mode === "reply" || snap.mode === "replyAll" || snap.mode === "forward") &&
-        snap.inReplyToThread
-      ) {
-        const t = snap.inReplyToThread;
-        const th = await getThreadingHeadersForUid(t.accountId, t.folderId, t.id).catch(
-          () => ({ messageIdHeader: null, referencesHeader: null }),
-        );
-        if (th.messageIdHeader) {
-          inReplyTo = `<${th.messageIdHeader}>`;
-          const existingRefs = th.referencesHeader
-            ? th.referencesHeader.split(/\s+/).filter(Boolean).map((id) => `<${id}>`)
-            : [];
-          references = [...existingRefs, `<${th.messageIdHeader}>`].join(" ");
-        }
-      }
-
-      const payload: SendPayload = {
-        to: parseRecipients(snap.to),
-        cc: parseRecipients(snap.cc),
-        bcc: parseRecipients(snap.bcc),
-        subject: snap.subject,
-        html: await inlineFlagEmojis(snap.bodyHtml),
-        text,
-        attachments: snap.attachments,
-        inReplyTo,
-        references,
-      };
-
-      await executeOutgoingSend(payload, {
-        accountId: snap.accountId,
-        mode: snap.mode,
-        replyUid: snap.inReplyToThread?.id ?? null,
-        draftId: snapshotDraftId,
-        onDraftDeleted: snapshotDraftId != null
-          ? () => useComposerStore.getState().bumpDraftKey()
-          : undefined,
-      });
-      flog.info("compose: performSend ok");
-      toast.success("Message sent");
-    } catch (err) {
-      flog.error("compose: performSend failed:", err);
-      toast.error(`Send failed: ${err}`);
-    } finally {
-      setSending(false);
-    }
-  }
-
-  if (!open) return null;
 
   return (
     <>
       {!minimized && <div className="fixed inset-0 bg-black/50 z-40 no-drag" onClick={() => void handleClose()} />}
+      {scheduling && <SendLaterDialog onClose={() => setScheduling(false)} onPick={(at) => void handleSendLater(at)} />}
       <div
         className={cn(
           "fixed z-50 shadow-lift rounded-xl bg-raised border border-strong overflow-hidden no-drag",
@@ -1435,7 +1284,11 @@ export function Composer() {
                 {accounts.length > 1 ? (
                   <select
                     value={effectiveFromAccountId ?? ""}
-                    onChange={(e) => setFromAccountId(Number(e.target.value))}
+                    onChange={(e) => {
+                      const id = Number(e.target.value);
+                      setFromAccountId(id);
+                      if (editor && !hideEditor) swapSignatureInEditor(editor, accounts, id);
+                    }}
                     className="bg-transparent border-0 outline-none text-[13px] text-secondary cursor-pointer hover:text-primary max-w-full"
                   >
                     {accounts.map((a) => (
@@ -1604,7 +1457,6 @@ export function Composer() {
               )}
               {rawBodyHtml && (
                 <RawBodyPreview
-                  key={rawBodyKey}
                   ref={rawBodyRef}
                   html={rawBodyHtml}
                   onChange={(h) => setRawBodyHtml(h)}
@@ -1629,7 +1481,7 @@ export function Composer() {
                 </span>
                 <Button
                   variant="secondary"
-                  onClick={() => void handleSendLater()}
+                  onClick={() => readyToSend() && setScheduling(true)}
                   disabled={!canSend}
                   leading={<Clock size={14} />}
                 >
@@ -1637,7 +1489,7 @@ export function Composer() {
                 </Button>
                 <Button
                   variant="primary"
-                  onClick={handleSend}
+                  onClick={() => void handleSend()}
                   disabled={!canSend}
                   leading={sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
                   className="min-w-[120px] px-6"
@@ -2785,12 +2637,6 @@ function Divider() {
   return <div className="h-4 w-px mx-0.5 bg-[color:var(--border-strong)]" />;
 }
 
-/** Ensures a pre-filled address string ends with ", " so all tokens render as chips. */
-function withAddrTrailingComma(s: string): string {
-  if (!s.trim()) return s;
-  return /[,;]\s*$/.test(s) ? s : s + ", ";
-}
-
 function AddrRow({
   label,
   children,
@@ -2836,13 +2682,6 @@ function HeaderIconButton({
 function basename(p: string): string {
   const idx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
   return idx >= 0 ? p.slice(idx + 1) : p;
-}
-
-function parseRecipients(raw: string): string[] {
-  return raw
-    .split(/[,;]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
 }
 
 

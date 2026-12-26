@@ -41,8 +41,20 @@ pub async fn send(
     if !outgoing.bcc.is_empty() {
         body["bcc"] = json!(outgoing.bcc);
     }
+    let mut inline = Vec::new();
     if let Some(html) = &outgoing.html {
+        // Gmail and others drop pictures written into the page itself.
+        let (html, pictures) = super::lettre_transport::extract_inline_images(html);
         body["html"] = json!(html);
+        for (n, picture) in pictures.iter().enumerate() {
+            let extension = picture.content_type.rsplit('/').next().unwrap_or("png").split('+').next();
+            inline.push(json!({
+                "filename": format!("picture-{}.{}", n + 1, extension.unwrap_or("png")),
+                "content": general_purpose::STANDARD.encode(&picture.bytes),
+                "content_type": picture.content_type,
+                "content_id": picture.cid,
+            }));
+        }
     }
     if let Some(text) = &outgoing.text {
         body["text"] = json!(text);
@@ -60,8 +72,8 @@ pub async fn send(
     if !custom_headers.is_empty() {
         body["headers"] = serde_json::Value::Object(custom_headers);
     }
-    if !outgoing.attachments.is_empty() {
-        let mut items = Vec::with_capacity(outgoing.attachments.len());
+    if !outgoing.attachments.is_empty() || !inline.is_empty() {
+        let mut items = inline;
         for a in &outgoing.attachments {
             let bytes = std::fs::read(&a.path)?;
             let content = general_purpose::STANDARD.encode(&bytes);
@@ -95,7 +107,7 @@ pub async fn send(
     let imap_appended = if let Some(sent) = save_to_sent {
         // Resend's API doesn't return the raw MIME, so re-build it locally via
         // lettre just for the IMAP APPEND. Best effort — don't fail the send.
-        match super::lettre_transport::build_message(outgoing) {
+        match super::lettre_transport::build_sent_copy(outgoing) {
             Ok(message) => {
                 let raw = message.formatted();
                 match crate::imap::client::append_message(

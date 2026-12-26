@@ -96,6 +96,7 @@ pub struct Space {
     pub dir: PathBuf,
     pub quota_bytes: u64,
     database: Arc<Mutex<Database>>,
+    reader: Arc<Mutex<Database>>,
     pub secrets: Secrets,
     pub idle: Arc<IdleManager>,
     /// Name and payload of events for this user's open tabs.
@@ -115,9 +116,11 @@ impl Space {
         migrate(&db_path).await?;
         let quota_bytes = quota_mb.max(50) as u64 * 1024 * 1024;
         let database = Database::open(&db_path, quota_bytes).map_err(|e| e.to_string())?;
+        let reader = Database::open_reader(&db_path).map_err(|e| e.to_string())?;
         Ok(Self {
             secrets: Secrets::new(dir.join("secrets.bin"), key),
             database: Arc::new(Mutex::new(database)),
+            reader: Arc::new(Mutex::new(reader)),
             idle: Arc::new(IdleManager::new()),
             events: broadcast::channel(64).0,
             quota_bytes,
@@ -134,6 +137,21 @@ impl Space {
         tokio::task::spawn_blocking(move || work(&database.lock().unwrap_or_else(|e| e.into_inner())))
             .await
             .map_err(|e| e.to_string())?
+    }
+
+    /// A question from a screen, answered without waiting for writes.
+    pub async fn select(&self, query: String, values: Vec<Value>) -> Result<Vec<Value>, String> {
+        let (reader, database) = (self.reader.clone(), self.database.clone());
+        tokio::task::spawn_blocking(move || {
+            let answer = reader.lock().unwrap_or_else(|e| e.into_inner()).select(&query, &values);
+            match answer {
+                // A "select" that changes something after all.
+                Err(e) if e.contains("readonly") => database.lock().unwrap_or_else(|e| e.into_inner()).select(&query, &values),
+                answer => answer,
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     pub fn cache_dir(&self) -> PathBuf {

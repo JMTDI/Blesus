@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Sql, ValueRef};
-use rusqlite::{Batch, Connection};
+use rusqlite::{Batch, Connection, OpenFlags};
 use serde_json::{Map, Value};
 
 /// Longest a single statement may run.
@@ -89,6 +89,23 @@ fn bind_all(statement: &mut rusqlite::Statement<'_>, values: &[Value]) -> rusqli
 }
 
 impl Database {
+    /// A second connection that only reads, so what the screens ask for doesn't
+    /// wait behind the background sync's writing or another long question.
+    pub fn open_reader(path: &Path) -> rusqlite::Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(Duration::from_secs(10))?;
+        Ok(Self::guard(conn))
+    }
+
+    fn guard(conn: Connection) -> Self {
+        let deadline = Arc::new(AtomicU64::new(u64::MAX));
+        let limit = deadline.clone();
+        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, LONGEST_VALUE);
+        conn.progress_handler(10_000, Some(move || now_ms() > limit.load(Ordering::Relaxed)));
+        conn.authorizer(Some(authorize));
+        Self { conn, deadline }
+    }
+
     pub fn open(path: &Path, quota_bytes: u64) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(10))?;
@@ -97,13 +114,7 @@ impl Database {
         conn.pragma_update(None, "foreign_keys", true)?;
         let page_size: u64 = conn.pragma_query_value(None, "page_size", |row| row.get(0))?;
         conn.pragma_update(None, "max_page_count", (quota_bytes / page_size.max(1)).max(1024))?;
-
-        let deadline = Arc::new(AtomicU64::new(u64::MAX));
-        let limit = deadline.clone();
-        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, LONGEST_VALUE);
-        conn.progress_handler(10_000, Some(move || now_ms() > limit.load(Ordering::Relaxed)));
-        conn.authorizer(Some(authorize));
-        Ok(Self { conn, deadline })
+        Ok(Self::guard(conn))
     }
 
     fn timed<T>(&self, run: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {

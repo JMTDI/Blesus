@@ -1,3 +1,11 @@
+// Made once: building one takes long, and a long list asks thousands of times.
+const format = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, options);
+const TIME = format({ hour: "numeric", minute: "2-digit" });
+const WEEKDAY = format({ weekday: "short" });
+const DAY = format({ month: "short", day: "numeric" });
+const DAY_AND_YEAR = format({ month: "short", day: "numeric", year: "numeric" });
+const MONTH = format({ month: "long" });
+
 export function formatDateStack(
   timestamp: number,
   now: number = Date.now(),
@@ -11,10 +19,7 @@ export function formatDateStack(
     date.getMonth() === nowDate.getMonth() &&
     date.getDate() === nowDate.getDate();
 
-  const time = date.toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  const time = TIME.format(date);
 
   if (sameDay) return { primary: time, secondary: null };
 
@@ -23,28 +28,12 @@ export function formatDateStack(
   const diffDays = Math.floor(diffMs / dayMs);
 
   if (diffDays < 7) {
-    return {
-      primary: date.toLocaleDateString(undefined, { weekday: "short" }),
-      secondary: time,
-    };
+    return { primary: WEEKDAY.format(date), secondary: time };
   }
   if (date.getFullYear() === nowDate.getFullYear()) {
-    return {
-      primary: date.toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-      }),
-      secondary: time,
-    };
+    return { primary: DAY.format(date), secondary: time };
   }
-  return {
-    primary: date.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    }),
-    secondary: time,
-  };
+  return { primary: DAY_AND_YEAR.format(date), secondary: time };
 }
 
 export function formatRelativeTime(timestamp: number, now: number = Date.now()): string {
@@ -55,28 +44,15 @@ export function formatRelativeTime(timestamp: number, now: number = Date.now()):
     date.getMonth() === nowDate.getMonth() &&
     date.getDate() === nowDate.getDate();
 
-  if (sameDay) {
-    return date.toLocaleTimeString(undefined, {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  }
+  if (sameDay) return TIME.format(date);
 
   const diffMs = now - timestamp;
   const dayMs = 1000 * 60 * 60 * 24;
   const diffDays = Math.floor(diffMs / dayMs);
 
-  if (diffDays < 7) {
-    return date.toLocaleDateString(undefined, { weekday: "short" });
-  }
-  if (date.getFullYear() === nowDate.getFullYear()) {
-    return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  }
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  if (diffDays < 7) return WEEKDAY.format(date);
+  if (date.getFullYear() === nowDate.getFullYear()) return DAY.format(date);
+  return DAY_AND_YEAR.format(date);
 }
 
 /** Section heading a message falls under in a date-sorted list. */
@@ -93,7 +69,7 @@ export function dateGroupLabel(timestamp: number, now: number = Date.now()): str
   if (days < 7) return "This week";
   if (date.getFullYear() !== nowDate.getFullYear()) return String(date.getFullYear());
   if (date.getMonth() === nowDate.getMonth()) return "This month";
-  return date.toLocaleDateString(undefined, { month: "long" });
+  return MONTH.format(date);
 }
 
 export function initialsFrom(name: string | null | undefined, fallback: string = "?"): string {

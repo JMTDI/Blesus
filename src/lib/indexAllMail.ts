@@ -30,6 +30,7 @@ import {
   upsertSearchBody,
   upsertAttachmentText,
   getSearchIndexBody,
+  listFullyIndexed,
   getMessageBody,
   listOrphanedBodyMessages,
   backfillSearchIndexFromMessages,
@@ -701,12 +702,15 @@ export async function indexNewArrivals(
       "pdf", "docx", "doc", "xlsx", "xls", "txt", "csv", "md", "html", "htm", "eml",
     ]);
 
+    // Asked in one go: one request each would be a round trip to the server
+    // for every message, every time a folder refreshes.
+    const done = await listFullyIndexed(accountId, folderPath, uids).catch(() => new Set<number>());
+
     for (const uid of uids) {
       try {
         // Skip UIDs that are already fully indexed (body + attachments).
         // This avoids unnecessary IMAP body fetches on every refresh tick.
-        const existing = await getSearchIndexBody(accountId, folderPath, uid).catch(() => null);
-        if (existing?.attachments_indexed_at != null) continue;
+        if (done.has(uid)) continue;
 
         // Usually already downloaded ahead; only fetch what isn't stored.
         const stored = await getMessageBody(folderId, uid).catch(() => null);

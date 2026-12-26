@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { Thread } from "@/types";
 import type { OutgoingAttachment } from "@/lib/ipc";
-import type { StoredDraft } from "@/lib/db";
+import { addDraftAttachments, type StoredDraft } from "@/lib/db";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
 import { bodyKey, useBodiesStore, type BodyState } from "@/stores/bodies";
@@ -11,25 +11,10 @@ import { copyAttachments } from "@/lib/copyAttachments";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
 
-export interface ComposerSnapshot {
-  to: string;
-  cc: string;
-  bcc: string;
-  subject: string;
-  bodyHtml: string;
-  /** Original email HTML preserved verbatim (bypasses Tiptap) for Send New. */
-  rawBodyHtml: string | null;
-  attachments: OutgoingAttachment[];
-  accountId: number;
-  mode: ComposerMode;
-  inReplyToThread: Thread | null;
-  /** The draft ID at the time of send, so undo-send can restore it and
-   *  prevent handleClose from creating a duplicate draft on exit. */
-  draftId: number | null;
-}
-
 interface ComposerState {
   open: boolean;
+  /** Which composer window is open: a new number for each email. */
+  composition: number;
   draftBumpKey: number;
   mode: ComposerMode;
   inReplyToThread: Thread | null;
@@ -99,7 +84,6 @@ interface ComposerState {
     preferredFromAccountId?: number | null,
     folderPath?: string,
   ) => void;
-  reopenFromSnapshot: (snap: ComposerSnapshot) => void;
   close: () => void;
   bumpDraftKey: () => void;
 
@@ -121,6 +105,7 @@ interface ComposerState {
 
 export const useComposerStore = create<ComposerState>((set, get) => ({
   open: false,
+  composition: 0,
   draftBumpKey: 0,
   mode: "new",
   inReplyToThread: null,
@@ -138,133 +123,71 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   pendingAppendBump: 0,
   attaching: false,
 
-  openFromDraft: (draft) =>
-    set({
-      open: true,
-      mode: draft.mode,
-      inReplyToThread: null,
-      prefillTo: withTrailingComma(draft.to_addresses ?? ""),
-      prefillCc: withTrailingComma(draft.cc_addresses ?? ""),
-      prefillBcc: withTrailingComma(draft.bcc_addresses ?? ""),
-      prefillSubject: draft.subject ?? "",
-      // Raw-body drafts (from Send New) must go through the iframe to preserve
-      // complex HTML; Tiptap-based drafts can be edited normally.
-      prefillBodyHtml: draft.body_is_raw ? "<p></p>" : (draft.html_body ?? "<p></p>"),
-      prefillRawBodyHtml: draft.body_is_raw ? (draft.html_body ?? null) : null,
-      prefillHideEditor: false,
-      prefillAttachments: (() => {
-        if (!draft.attachments_json) return [];
-        try {
-          const parsed = JSON.parse(draft.attachments_json) as Array<{ filename: string; path: string }>;
-          return Array.isArray(parsed) ? parsed : [];
-        } catch {
-          return [];
-        }
-      })(),
-      preferredFromAccountId: null,
-      prefillDraftId: draft.id,
-    }),
+  openFromDraft: (draft) => set(opened(fromDraft(draft))),
 
   openCompose: (signatureHtml?: string | null) =>
-    set({
-      open: true,
-      mode: "new",
-      inReplyToThread: null,
-      prefillTo: "",
-      prefillCc: "",
-      prefillBcc: "",
-      prefillSubject: "",
-      prefillBodyHtml: appendSignatureNew("<p></p>", signatureHtml),
-      prefillAttachments: [],
-      prefillRawBodyHtml: null,
-      prefillHideEditor: false,
-      prefillDraftId: null,
-    }),
+    set(opened({ prefillBodyHtml: appendSignatureNew("<p></p>", signatureHtml) })),
 
   openComposeWith: (prefill) =>
-    set({
-      open: true,
-      mode: "new",
-      inReplyToThread: null,
-      prefillTo: withTrailingComma(prefill.to ?? ""),
-      prefillCc: withTrailingComma(prefill.cc ?? ""),
-      prefillBcc: withTrailingComma(prefill.bcc ?? ""),
-      prefillSubject: prefill.subject ?? "",
-      prefillBodyHtml: prefill.bodyHtml ?? "<p></p>",
-      prefillAttachments: prefill.attachments ?? [],
-      prefillRawBodyHtml: prefill.rawBodyHtml ?? null,
-      prefillHideEditor: prefill.hideEditor ?? false,
-      prefillDraftId: null,
-    }),
+    set(
+      opened({
+        prefillTo: withTrailingComma(prefill.to ?? ""),
+        prefillCc: withTrailingComma(prefill.cc ?? ""),
+        prefillBcc: withTrailingComma(prefill.bcc ?? ""),
+        prefillSubject: prefill.subject ?? "",
+        prefillBodyHtml: prefill.bodyHtml ?? "<p></p>",
+        prefillAttachments: prefill.attachments ?? [],
+        prefillRawBodyHtml: prefill.rawBodyHtml ?? null,
+        prefillHideEditor: prefill.hideEditor ?? false,
+      }),
+    ),
 
   openReply: (thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, currentAccountEmail?) => {
     const selfEmails = buildSelfEmailSet(currentAccountEmail ?? null);
     const toParticipant = selfEmails.size > 0
       ? (thread.participants.find((p) => !selfEmails.has(extractEmail(p).toLowerCase())) ?? thread.participants[0] ?? "")
       : (thread.participants[0] ?? "");
-    set({
-      open: true,
-      mode: "reply",
-      inReplyToThread: thread,
-      prefillTo: withTrailingComma(extractEmail(toParticipant)),
-      prefillCc: "",
-      prefillBcc: "",
-      prefillSubject: withRePrefix(thread.subject),
-      prefillBodyHtml: buildReplyQuote(thread, originalHtml, originalText, signatureHtml),
-      prefillAttachments: [],
-      preferredFromAccountId: preferredFromAccountId ?? null,
-    });
+    set(
+      opened({
+        mode: "reply",
+        inReplyToThread: thread,
+        prefillTo: withTrailingComma(extractEmail(toParticipant)),
+        prefillSubject: withRePrefix(thread.subject),
+        prefillBodyHtml: buildReplyQuote(thread, originalHtml, originalText, signatureHtml),
+        preferredFromAccountId: preferredFromAccountId ?? null,
+      }),
+    );
   },
 
   openReplyAll: (thread, originalHtml, originalText, currentAccountEmail, signatureHtml, preferredFromAccountId) => {
     const selfEmails = buildSelfEmailSet(currentAccountEmail);
     const toParticipant = thread.participants.find((p) => !selfEmails.has(extractEmail(p).toLowerCase())) ?? thread.participants[0] ?? "";
     const toEmail = extractEmail(toParticipant).toLowerCase();
-    set({
-      open: true,
-      mode: "replyAll",
-      inReplyToThread: thread,
-      prefillTo: withTrailingComma(extractEmail(toParticipant)),
-      prefillCc: withTrailingComma(
-        thread.participants
-          .map(extractEmail)
-          .filter((e) => e && !selfEmails.has(e.toLowerCase()) && e.toLowerCase() !== toEmail)
-          .join(", "),
-      ),
-      prefillBcc: "",
-      prefillSubject: withRePrefix(thread.subject),
-      prefillBodyHtml: buildReplyQuote(thread, originalHtml, originalText, signatureHtml),
-      prefillAttachments: [],
-      preferredFromAccountId: preferredFromAccountId ?? null,
-      prefillRawBodyHtml: null,
-      prefillDraftId: null,
-    });
+    set(
+      opened({
+        mode: "replyAll",
+        inReplyToThread: thread,
+        prefillTo: withTrailingComma(extractEmail(toParticipant)),
+        prefillCc: withTrailingComma(
+          thread.participants
+            .map(extractEmail)
+            .filter((e) => e && !selfEmails.has(e.toLowerCase()) && e.toLowerCase() !== toEmail)
+            .join(", "),
+        ),
+        prefillSubject: withRePrefix(thread.subject),
+        prefillBodyHtml: buildReplyQuote(thread, originalHtml, originalText, signatureHtml),
+        preferredFromAccountId: preferredFromAccountId ?? null,
+      }),
+    );
   },
 
   openForward: (thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, folderPath) => {
     void forward(thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, folderPath);
   },
 
-  reopenFromSnapshot: (snap) =>
-    set({
-      open: true,
-      mode: snap.mode,
-      inReplyToThread: snap.inReplyToThread,
-      prefillTo: withTrailingComma(snap.to),
-      prefillCc: withTrailingComma(snap.cc),
-      prefillBcc: withTrailingComma(snap.bcc),
-      prefillSubject: snap.subject,
-      prefillBodyHtml: snap.bodyHtml,
-      prefillAttachments: snap.attachments,
-      prefillRawBodyHtml: snap.rawBodyHtml ?? null,
-      // Restore the original draftId so handleClose calls updateDraft()
-      // instead of insertDraft() — preventing a duplicate draft on exit.
-      prefillDraftId: snap.draftId,
-    }),
-
   close: () => {
     forwards++;
-    set({ open: false, attaching: false, prefillRawBodyHtml: null, prefillHideEditor: false, prefillDraftId: null });
+    set({ open: false, attaching: false });
   },
   bumpDraftKey: () => set((s) => ({ draftBumpKey: s.draftBumpKey + 1 })),
 
@@ -289,21 +212,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
       null;
 
     if (!thread) {
-      set({
-        open: true,
-        mode: "new",
-        inReplyToThread: null,
-        prefillTo: "",
-        prefillCc: "",
-        prefillBcc: "",
-        prefillSubject: "",
-        prefillBodyHtml: "<p></p>",
-        prefillAttachments: [attachment],
-        prefillRawBodyHtml: null,
-        prefillHideEditor: false,
-        preferredFromAccountId: null,
-        prefillDraftId: null,
-      });
+      set(opened({ prefillAttachments: [attachment] }));
       return;
     }
 
@@ -319,26 +228,84 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
           ""
         : thread.participants[0] ?? "";
 
-    set({
-      open: true,
-      mode: "reply",
-      inReplyToThread: thread,
-      prefillTo: withTrailingComma(extractEmail(toParticipant)),
-      prefillCc: "",
-      prefillBcc: "",
-      prefillSubject: withRePrefix(thread.subject),
-      prefillBodyHtml: buildReplyQuote(thread, body?.html ?? null, body?.text ?? null, null),
-      prefillAttachments: [attachment],
-      preferredFromAccountId: thread.accountId,
-      prefillRawBodyHtml: null,
-      prefillHideEditor: false,
-      prefillDraftId: null,
-    });
+    set(
+      opened({
+        mode: "reply",
+        inReplyToThread: thread,
+        prefillTo: withTrailingComma(extractEmail(toParticipant)),
+        prefillSubject: withRePrefix(thread.subject),
+        prefillBodyHtml: buildReplyQuote(thread, body?.html ?? null, body?.text ?? null, null),
+        prefillAttachments: [attachment],
+        preferredFromAccountId: thread.accountId,
+      }),
+    );
   },
 }));
 
 /** Counts forwards, so a slow one can't add to an email started after it. */
 let forwards = 0;
+/** Counts composer windows: each email being written gets its own. */
+let compositions = 0;
+
+/** The draft each window saved, for work that finishes after it has closed. */
+export const savedDrafts = new Map<number, number>();
+
+/** What a composer opens with when nothing says otherwise. Every way of opening
+ * starts from this, so nothing carries over from the email before. */
+function opened(fields: Partial<ComposerState>): Partial<ComposerState> {
+  return {
+    mode: "new",
+    inReplyToThread: null,
+    prefillTo: "",
+    prefillCc: "",
+    prefillBcc: "",
+    prefillSubject: "",
+    prefillBodyHtml: "<p></p>",
+    prefillAttachments: [],
+    prefillRawBodyHtml: null,
+    prefillHideEditor: false,
+    preferredFromAccountId: null,
+    prefillDraftId: null,
+    pendingAppend: [],
+    attaching: false,
+    ...fields,
+    open: true,
+    composition: ++compositions,
+  };
+}
+
+/** What a saved draft remembers about the email it answers. */
+export interface DraftContext {
+  thread: Thread;
+}
+
+function fromDraft(draft: StoredDraft): Partial<ComposerState> {
+  const raw = draft.raw_html ?? (draft.body_is_raw ? draft.html_body : null);
+  // Older raw drafts kept only the quoted email, in place of the body.
+  const body = draft.raw_html == null && draft.body_is_raw ? "<p></p>" : (draft.html_body ?? "<p></p>");
+  let context: DraftContext | null = null;
+  let attachments: OutgoingAttachment[] = [];
+  try {
+    context = JSON.parse(draft.context_json ?? "null") as DraftContext | null;
+    attachments = JSON.parse(draft.attachments_json ?? "[]") as OutgoingAttachment[];
+  } catch {
+    // What can't be read is left out.
+  }
+  return {
+    mode: draft.mode,
+    inReplyToThread: context?.thread ?? null,
+    prefillTo: withTrailingComma(draft.to_addresses ?? ""),
+    prefillCc: withTrailingComma(draft.cc_addresses ?? ""),
+    prefillBcc: withTrailingComma(draft.bcc_addresses ?? ""),
+    prefillSubject: draft.subject ?? "",
+    prefillBodyHtml: body,
+    prefillRawBodyHtml: raw,
+    prefillHideEditor: raw != null && (body === "" || body === "<p></p>"),
+    prefillAttachments: attachments,
+    preferredFromAccountId: draft.from_account_id,
+    prefillDraftId: draft.id,
+  };
+}
 
 async function loadBody(accountId: number, folderPath: string, uid: number): Promise<BodyState | undefined> {
   const key = bodyKey(accountId, folderPath, uid);
@@ -371,36 +338,37 @@ async function forward(
   }
 
   const quote = buildForwardQuote(thread, html, text, signatureHtml);
-  useComposerStore.setState({
-    open: true,
-    mode: "forward",
-    inReplyToThread: thread,
-    prefillTo: "",
-    prefillCc: "",
-    prefillBcc: "",
-    prefillSubject: withFwdPrefix(thread.subject),
-    prefillBodyHtml: quote,
-    prefillAttachments: [],
-    preferredFromAccountId: preferredFromAccountId ?? null,
-    prefillRawBodyHtml: null,
-    prefillDraftId: null,
-    attaching: fetchable && thread.hasAttachments,
-  });
+  useComposerStore.setState(
+    opened({
+      mode: "forward",
+      inReplyToThread: thread,
+      prefillSubject: withFwdPrefix(thread.subject),
+      prefillBodyHtml: quote,
+      preferredFromAccountId: preferredFromAccountId ?? null,
+      attaching: fetchable && thread.hasAttachments,
+    }),
+  );
   if (!fetchable) return;
 
-  const current = () => mine === forwards && useComposerStore.getState().open;
+  const shown = useComposerStore.getState().composition;
+  const current = () => mine === forwards && useComposerStore.getState().composition === shown;
+  const open = () => current() && useComposerStore.getState().open;
   try {
     const body = await loadBody(thread.accountId, path, thread.id);
     if (!body || body.unavailable) throw new Error("the original email couldn't be downloaded");
-    if (!current()) return;
-    if (body.attachments.length > 0) useComposerStore.setState({ attaching: true });
+    if (open() && body.attachments.length > 0) useComposerStore.setState({ attaching: true });
     const copies = await copyAttachments(thread.accountId, path, thread.id, body.attachments, quote);
-    if (!current()) return;
-    for (const copy of copies) useComposerStore.getState().appendAttachmentToOpen(copy);
+    if (open()) {
+      for (const copy of copies) useComposerStore.getState().appendAttachmentToOpen(copy);
+    } else {
+      // Closed while copying: the files still belong to its draft.
+      const draft = savedDrafts.get(shown);
+      if (draft != null) await addDraftAttachments(draft, copies);
+    }
   } catch (err) {
-    if (current()) toast.error(`The attachments weren't added: ${String(err)}`);
+    if (open()) toast.error(`The attachments weren't added: ${String(err)}`);
   }
-  if (current()) useComposerStore.setState({ attaching: false });
+  if (open()) useComposerStore.setState({ attaching: false });
 }
 
 function extractEmail(raw: string): string {

@@ -257,6 +257,8 @@ impl Users {
              );",
         )
         .map_err(text)?;
+        // Fails, harmlessly, once the column is there.
+        let _ = conn.execute("ALTER TABLE mail_seen ADD COLUMN uid_validity INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self(Mutex::new(conn)))
     }
 
@@ -577,21 +579,23 @@ impl Users {
         rows.collect::<rusqlite::Result<_>>().map_err(text)
     }
 
-    pub fn seen(&self, user_id: i64, account_id: i64) -> Option<u32> {
+    /// Where new mail starts, and the UIDVALIDITY that number belongs to.
+    pub fn seen(&self, user_id: i64, account_id: i64) -> Option<(u32, u32)> {
         self.db()
             .query_row(
-                "SELECT uid_next FROM mail_seen WHERE user_id = ?1 AND account_id = ?2",
+                "SELECT uid_next, uid_validity FROM mail_seen WHERE user_id = ?1 AND account_id = ?2",
                 [user_id, account_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .ok()
     }
 
-    pub fn set_seen(&self, user_id: i64, account_id: i64, uid_next: u32) -> Result<(), String> {
+    pub fn set_seen(&self, user_id: i64, account_id: i64, uid_next: u32, uid_validity: u32) -> Result<(), String> {
         self.db()
             .execute(
-                "INSERT OR REPLACE INTO mail_seen VALUES (?1, ?2, ?3)",
-                params![user_id, account_id, uid_next],
+                "INSERT OR REPLACE INTO mail_seen (user_id, account_id, uid_next, uid_validity)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![user_id, account_id, uid_next, uid_validity],
             )
             .map_err(text)?;
         Ok(())

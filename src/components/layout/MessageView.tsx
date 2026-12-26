@@ -58,6 +58,7 @@ import { CodeButton } from "@/components/mail/CodeButton";
 import { htmlToText } from "@/lib/preview";
 import { findVerificationCode } from "@/lib/verificationCode";
 import { printPage } from "@/lib/printPage";
+import { splitAddresses } from "@/lib/recipients";
 import type { Thread } from "@/types";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the base subject for DB lookup.
@@ -424,6 +425,21 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
     return <EmptyReadingPane />;
   }
 
+  // Trash and Spam: deleting from them can't be undone.
+  const isBin = (path: string) => {
+    const folder = folders.find((f) => f.accountId === threadAccountId && f.path === path);
+    const leaf = path.split(/[\/. \\]/).filter(Boolean).pop() ?? "";
+    const trashName = /^(trash|deleted(\s*items?)?)$/i;
+    return (
+      folder?.specialUse === "trash" ||
+      folder?.specialUse === "spam" ||
+      trashName.test(leaf) ||
+      trashName.test(folder?.name ?? "")
+    );
+  };
+  const binFolder = threadFolder ?? activeFolder;
+  const viewingBin = !!binFolder && isBin(binFolder.path);
+
   // Use cross-folder results if available; fall back to thread.messages; final
   // fallback is a single synthetic entry from the thread's own metadata.
   // thread.messages is stored newest-first (see threadFromGroup) so we
@@ -502,17 +518,14 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
             <Archive size={14} />
           </ActionButton>
           <ActionButton
-            label={
-              activeFolder?.specialUse === "trash" ||
-              /^(trash|deleted(\s*items?)?)$/i.test(activeFolder?.name ?? "") ||
-              /^(trash|deleted(\s*items?)?)$/i.test((activeFolder?.path ?? "").split(/[\/. \\]/).filter(Boolean).pop() ?? "")
-                ? "Delete permanently"
-                : "Trash"
-            }
+            label={viewingBin ? "Delete permanently" : "Trash"}
             onClick={() => {
               // Delete ALL messages currently shown in the reading pane.
               // trashMessages handles both trash (expunge) and non-trash (move) per folder.
-              const msgsToDelete = messages.map((m) => ({ folderPath: m.folderPath, uid: m.uid }));
+              // Copies already in Trash or Spam are left alone unless that's what is being viewed.
+              const msgsToDelete = messages
+                .filter((m) => (viewingBin ? m.folderPath === binFolder?.path : !isBin(m.folderPath)))
+                .map((m) => ({ folderPath: m.folderPath, uid: m.uid }));
               setConvMessages([]);
               selectThread(null);
               void trashMessages(threadAccountId!, msgsToDelete).catch(() => {});
@@ -1323,8 +1336,8 @@ function MessageReplyBar({
   const syntheticThread: Thread = (() => {
     const addrs = [
       message.from,
-      ...message.to.split(", ").filter(Boolean),
-      ...message.cc.split(", ").filter(Boolean),
+      ...splitAddresses(message.to),
+      ...splitAddresses(message.cc),
     ];
     const seen = new Set<string>();
     const participants = addrs.filter((v) => {
@@ -1333,7 +1346,11 @@ function MessageReplyBar({
       seen.add(key);
       return true;
     });
-    return { ...thread, id: message.uid, participants };
+    // The message's own folder: its uid means something else in the list's.
+    const folderId = useAccountsStore
+      .getState()
+      .folders.find((f) => f.accountId === thread.accountId && f.path === message.folderPath)?.id;
+    return { ...thread, id: message.uid, folderId: folderId ?? thread.folderId, participants };
   })();
 
   // Detect which of our accounts was used to send in this thread so that

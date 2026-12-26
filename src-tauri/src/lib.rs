@@ -337,6 +337,7 @@ pub fn run() {
             commands::imap_fetch_messages,
             commands::imap_fetch_unread,
             commands::imap_fetch_message_body,
+            commands::imap_threading_headers,
             commands::imap_fetch_message_bodies_batch,
             commands::imap_fetch_bodies_ahead,
             commands::imap_expunge_uids,

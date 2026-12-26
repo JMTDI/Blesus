@@ -31,7 +31,9 @@ import {
   RowContextMenu,
   type ContextMenuState,
 } from "@/components/mail/RowContextMenu";
-import { correctSearch, deleteDraft, listDrafts, searchMessages, type SearchHit, type StoredDraft } from "@/lib/db";
+import { correctSearch, deleteDraft, listDrafts, searchMessages, type OutboxEntry, type SearchHit, type StoredDraft } from "@/lib/db";
+import { refreshOutbox, useOutboxStore } from "@/lib/outbox";
+import { OutboxRow } from "@/components/layout/OutboxRow";
 import { getOverallSyncStatus, type OverallSyncStatus } from "@/lib/syncStatus";
 import { indexAllMail } from "@/lib/indexAllMail";
 import { backfillAttachmentIndex } from "@/lib/fullSync";
@@ -125,25 +127,23 @@ export function MessageList() {
   const [searched, setSearched] = useState({ query: "", corrected: "" });
 
   // ── Sync status indicator ──────────────────────────────────────────────
-  // Polls the local DB every ~5 s (and immediately when reindex transitions
-  // away from a running phase) so the user can see at a glance whether
-  // search is operating against the full mailbox or a partial cache.
+  // How much of the mail search covers. Counting it reads the whole database,
+  // and everything else waits meanwhile, so it's only kept live while indexing.
   const [syncStatus, setSyncStatus] = useState<OverallSyncStatus | null>(null);
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
     const refresh = async () => {
-      try {
-        const s = await getOverallSyncStatus();
-        if (!cancelled) setSyncStatus(s);
-      } catch {/* ignore — DB might be locked momentarily */}
-      if (!cancelled) {
-        // Poll faster while indexing is in progress so the numbers feel live.
-        const next = reindexing ? 2000 : 8000;
-        timer = window.setTimeout(refresh, next);
+      if (!document.hidden) {
+        try {
+          const s = await getOverallSyncStatus();
+          if (!cancelled) setSyncStatus(s);
+        } catch {/* ignore — DB might be locked momentarily */}
       }
+      if (!cancelled) timer = window.setTimeout(refresh, reindexing ? 3000 : 5 * 60_000);
     };
-    void refresh();
+    // Not at once on opening the app: the mail comes first.
+    timer = window.setTimeout(refresh, reindexing ? 0 : 4000);
     return () => {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
@@ -160,6 +160,12 @@ export function MessageList() {
   const composerOpen = useComposerStore((s) => s.open);
   const [localDrafts, setLocalDrafts] = useState<StoredDraft[]>([]);
   const prevComposerOpenRef = useRef(false);
+  const outbox = useOutboxStore((s) => s.entries);
+  const outboxKey = outbox.map((e) => `${e.id}:${e.failed}`).join();
+
+  useEffect(() => {
+    if (isDraftsFolder) void refreshOutbox().catch(() => {});
+  }, [isDraftsFolder]);
 
   useEffect(() => {
     if (!isDraftsFolder || !activeAccountId) {
@@ -170,7 +176,7 @@ export function MessageList() {
       console.error("[Blesus] listDrafts failed:", err);
       toast.error(`Failed to load drafts: ${String(err)}`);
     });
-  }, [isDraftsFolder, activeAccountId]);
+  }, [isDraftsFolder, activeAccountId, outboxKey]);
 
   // Refresh local drafts when the composer closes (the user may have saved a new draft).
   useEffect(() => {
@@ -1347,6 +1353,8 @@ function SearchHitRow({
 
 type NormalRow =
   | { kind: "error"; message: string }
+  | { kind: "outbox-header" }
+  | { kind: "outbox"; entry: OutboxEntry }
   | { kind: "draft-header" }
   | { kind: "draft"; draft: StoredDraft }
   | { kind: "oldest-banner" }
@@ -1401,12 +1409,21 @@ function NormalThreadList(props: NormalThreadListProps) {
     activeFolder?.specialUse === "trash" ||
     /^(trash|deleted(\s*items?)?)$/i.test(activeFolder?.name ?? "");
 
+  const outbox = useOutboxStore((s) => s.entries);
+
   const rows = useMemo<NormalRow[]>(() => {
     const out: NormalRow[] = [];
     if (error) out.push({ kind: "error", message: error });
-    if (isDraftsFolder && localDrafts.length > 0) {
+    if (isDraftsFolder && outbox.length > 0) {
+      out.push({ kind: "outbox-header" });
+      for (const entry of outbox) out.push({ kind: "outbox", entry });
+    }
+    // A failed email is listed above, not a second time here.
+    const waiting = new Set(outbox.map((e) => e.draft_id));
+    const drafts = isDraftsFolder ? localDrafts.filter((d) => !waiting.has(d.id)) : [];
+    if (drafts.length > 0) {
       out.push({ kind: "draft-header" });
-      for (const d of localDrafts) out.push({ kind: "draft", draft: d });
+      for (const d of drafts) out.push({ kind: "draft", draft: d });
     }
     if (listSort === "oldest" && (hasMore || loadingMore) && !autoPageHalted) {
       out.push({ kind: "oldest-banner" });
@@ -1425,11 +1442,13 @@ function NormalThreadList(props: NormalThreadListProps) {
       out.push({ kind: "message", thread: t });
     }
     return out;
-  }, [error, isDraftsFolder, localDrafts, listSort, hasMore, loadingMore, pinned, visible, autoPageHalted]);
+  }, [error, isDraftsFolder, outbox, localDrafts, listSort, hasMore, loadingMore, pinned, visible, autoPageHalted]);
 
   const computeItemKey = useCallback((index: number, row: NormalRow) => {
     switch (row.kind) {
       case "error": return "error";
+      case "outbox-header": return "outbox-header";
+      case "outbox": return `outbox-${row.entry.id}`;
       case "draft-header": return "draft-header";
       case "draft": return `draft-${row.draft.id}`;
       case "oldest-banner": return "oldest-banner";
@@ -1445,6 +1464,10 @@ function NormalThreadList(props: NormalThreadListProps) {
     switch (row.kind) {
       case "error":
         return <ErrorBanner message={row.message} onRetry={refresh} />;
+      case "outbox-header":
+        return <ListSectionHeader>Waiting to send</ListSectionHeader>;
+      case "outbox":
+        return <OutboxRow entry={row.entry} />;
       case "draft-header":
         return <ListSectionHeader>Local drafts</ListSectionHeader>;
       case "draft":

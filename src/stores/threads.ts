@@ -32,6 +32,7 @@ import {
   type StoredMessageSummary,
   type StoredRule,
 } from "@/lib/db";
+import { splitAddresses } from "@/lib/recipients";
 import { beginUndo } from "@/lib/undo";
 import { isSnoozedNow, snoozeKeyword } from "@/lib/snooze";
 import { ruleMatches, type RuleAction, type RuleSpec } from "@/lib/rules";
@@ -580,7 +581,7 @@ function groupMessagesIntoThreads(
     date: r.received_at ?? 0,
     subject: r.subject ?? "(no subject)",
     from: r.from_address ?? "Unknown",
-    to: (r.to_addresses ?? "").split(", ").filter(Boolean),
+    to: splitAddresses(r.to_addresses ?? ""),
     // Derive the Seen flag from the authoritative is_unread column instead
     // of trusting the flags JSON, which can lag behind a pending markRead.
     // Same authoritative-column override for Flagged/is_starred so that
@@ -2115,15 +2116,28 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const thread = get().threads.find((t) => t.id === id);
     if (!thread) return;
     const keyword = snoozeKeyword(untilUnixSeconds);
+    // The list hides snoozed messages one by one, so the whole conversation
+    // needs the keyword or its older messages stay behind.
+    const threadNorm = normalizeSubject(thread.subject);
+    const related = get().threads.filter(
+      (t) => t.folderId === thread.folderId && normalizeSubject(t.subject) === threadNorm,
+    );
+    const uids = [
+      ...new Set(
+        related.flatMap((t) => (t.messages.length > 0 ? t.messages.map((m) => m.uid).filter((u) => u > 0) : [t.id])),
+      ),
+    ];
     // Optimistic: vanish from the visible list (the cohort filter will keep
     // it hidden on subsequent renders too).
-    set((state) => ({ threads: state.threads.filter((t) => t.id !== id) }));
+    set((state) => ({ threads: state.threads.filter((t) => !related.includes(t)) }));
     try {
       const { config, folderPath } = await sessionFor(thread);
-      await ipc.imapSetFlags(config, folderPath, thread.id, [keyword], "add");
+      for (const uid of uids) {
+        await ipc.imapSetFlags(config, folderPath, uid, [keyword], "add");
+      }
       toast.success("Snoozed");
     } catch (err) {
-      restoreThread(set, get, thread);
+      for (const t of related) restoreThread(set, get, t);
       console.error("snoozeThread failed:", err);
       toast.error(`Snooze failed: ${err}`);
       throw err;

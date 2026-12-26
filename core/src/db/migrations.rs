@@ -239,5 +239,11 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../../migrations/35_pictures_in_messages.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 36,
+            description: "keep emails waiting to be sent, and whole drafts",
+            sql: include_str!("../../migrations/36_outbox_and_drafts.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }

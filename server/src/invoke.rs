@@ -105,7 +105,7 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
         "plugin:sql|load" => Ok(json!("sqlite:server")),
         "plugin:sql|select" => {
             let (query, values): (String, Option<Vec<Value>>) = (call.arg("query")?, call.arg("values")?);
-            space.sql(move |db| db.select(&query, &values.unwrap_or_default())).await.map(Value::Array)
+            space.select(query, values.unwrap_or_default()).await.map(Value::Array)
         }
         "plugin:sql|execute" => {
             let (query, values): (String, Option<Vec<Value>>) = (call.arg("query")?, call.arg("values")?);
@@ -178,6 +178,10 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
         ),
         "imap_fetch_unread" => reply(
             imap::client::fetch_unread(&call.imap().await?, &call.arg::<String>("folder")?, call.arg("limit")?).await,
+        ),
+        "imap_threading_headers" => reply(
+            imap::client::threading_headers(&call.imap().await?, &call.arg::<String>("folder")?, call.arg("uid")?)
+                .await,
         ),
         "imap_fetch_message_body" => reply(
             imap::client::fetch_message_body(&call.imap().await?, &call.arg::<String>("folder")?, call.arg("uid")?)
@@ -294,6 +298,10 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
             Ok(Value::Null)
         }
 
+        "outbox_kick" => {
+            app.outbox.notify_one();
+            Ok(Value::Null)
+        }
         "smtp_test_connection" => reply(lettre_transport::test_connection(&call.smtp().await?).await),
         "smtp_send" => {
             let message = call.message()?;

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
 use base64::Engine;
-use blesus_core::imap::client::{fetch_messages, folder_status};
+use blesus_core::imap::client::{fetch_since, folder_status};
 use blesus_core::imap::types::{ImapConfig, MessageSummary};
 use blesus_core::secrets::{self, Use};
 use futures::StreamExt;
@@ -238,26 +238,37 @@ async fn check_account(app: &App, space: &Space, user: i64, to: &[Subscription],
     let mut config: ImapConfig = serde_json::from_value(account.config).map_err(|e| e.to_string())?;
     require_public(&config.host, app.allow_private).await?;
     config.password = secrets::reveal_with(&space.secrets, &config.password, &Use::imap(&config.host)).map_err(text)?;
-    let Some(next) = folder_status(&config, "INBOX").await.map_err(text)?.uid_next else {
+    let status = folder_status(&config, "INBOX").await.map_err(text)?;
+    let Some(next) = status.uid_next else {
         return Ok(());
     };
-    match app.users.seen(user, account.id) {
-        Some(seen) if next > seen => {
-            let limit = (next - seen).min(50);
-            let mut mail = fetch_messages(&config, "INBOX", limit, 0).await.map_err(text)?;
+    let validity = status.uid_validity.unwrap_or(0);
+    // A rebuilt mailbox numbers its mail afresh.
+    let seen = app.users.seen(user, account.id).filter(|&(_, known)| known == validity || known == 0);
+    match seen {
+        Some((seen, _)) if next > seen => {
+            // By number from where it left off: counting back from the newest
+            // misses mail when more arrives in the meantime.
+            let mut mail = fetch_since(&config, "INBOX", seen, 50).await.map_err(text)?;
+            let newest = mail.iter().map(|m| m.uid).max().unwrap_or(0);
+            let reached = if mail.len() >= 50 { newest + 1 } else { next.max(newest + 1) };
             // Noted first: a push that fails isn't worth repeating mail for.
-            app.users.set_seen(user, account.id, next)?;
+            app.users.set_seen(user, account.id, reached, validity)?;
             // One email can reach two inboxes, or leave one and come back.
             mail.retain(|m| {
                 unread_since(m, seen) && (m.message_id.is_empty() || app.users.first_notice(user, &m.message_id))
             });
             for notice in notices(account.id, &account.email, account.locked, seen, &mail) {
-                send_all(app, to, &notice).await?;
+                // One that fails mustn't take the rest with it.
+                if let Err(e) = send_all(app, to, &notice).await {
+                    log::warn!("notifications: user {user}: {e}");
+                }
             }
         }
-        Some(seen) if next == seen => {}
+        // Nothing new, or a server that is a little behind.
+        Some(_) => {}
         // The first look, or a mailbox that was rebuilt: nothing counts as new.
-        _ => app.users.set_seen(user, account.id, next)?,
+        None => app.users.set_seen(user, account.id, next, validity)?,
     }
     Ok(())
 }
@@ -273,9 +284,18 @@ pub async fn check(app: &App) -> Result<(), String> {
     let mut mailboxes = Vec::new();
     for (&id, to) in &users {
         let Some(user) = app.users.get(id).filter(|user| !user.disabled) else { continue };
-        let space = app.space(&user).await?;
-        for account in accounts(&space).await? {
-            mailboxes.push((space.clone(), id, to, account));
+        // One person's trouble mustn't stop everyone else's notifications.
+        let found = match app.space(&user).await {
+            Ok(space) => accounts(&space).await.map(|accounts| (space, accounts)),
+            Err(e) => Err(e),
+        };
+        match found {
+            Ok((space, accounts)) => {
+                for account in accounts {
+                    mailboxes.push((space.clone(), id, to, account));
+                }
+            }
+            Err(e) => log::warn!("notifications: user {id}: {e}"),
         }
     }
     futures::stream::iter(mailboxes)
