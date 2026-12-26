@@ -98,6 +98,11 @@ export function useKeyboardShortcuts(): void {
       );
 
       const hasSelection = ui.selectedIds.length > 0;
+      /** Selects a conversation and keeps it in view. */
+      const goTo = (id: number) => {
+        ui.selectThread(id);
+        ui.revealThread(id);
+      };
 
       switch (action) {
         // --- Selection navigation -----------------------------------------
@@ -117,6 +122,7 @@ export function useKeyboardShortcuts(): void {
             next.id,
             threads.map((t) => t.id),
           );
+          ui.revealThread(next.id);
           return;
         }
 
@@ -142,7 +148,7 @@ export function useKeyboardShortcuts(): void {
           e.preventDefault();
           const idx = selected ? threads.findIndex((t) => t.id === selected.id) : -1;
           const next = threads[Math.min(idx + 1, threads.length - 1)] ?? threads[0];
-          if (next) ui.selectThread(next.id);
+          if (next) goTo(next.id);
           return;
         }
         case "previous": {
@@ -150,28 +156,28 @@ export function useKeyboardShortcuts(): void {
           e.preventDefault();
           const idx = selected ? threads.findIndex((t) => t.id === selected.id) : 0;
           const prev = threads[Math.max(idx - 1, 0)] ?? threads[0];
-          if (prev) ui.selectThread(prev.id);
+          if (prev) goTo(prev.id);
           return;
         }
         case "first": {
           if (threads.length === 0) return;
           e.preventDefault();
           const first = threads[0];
-          if (first) ui.selectThread(first.id);
+          if (first) goTo(first.id);
           return;
         }
         case "last": {
           if (threads.length === 0) return;
           e.preventDefault();
           const last = threads[threads.length - 1];
-          if (last) ui.selectThread(last.id);
+          if (last) goTo(last.id);
           return;
         }
         case "open": {
           if (selected || threads.length === 0) return;
           e.preventDefault();
           const first = threads[0];
-          if (first) ui.selectThread(first.id);
+          if (first) goTo(first.id);
           return;
         }
         case "back": {

@@ -75,6 +75,9 @@ interface UiState {
   allInboxes: boolean;
   selectedIds: number[];
   selectionAnchorId: number | null;
+  /** Set by keyboard moves so the list scrolls the email into view. */
+  reveal: { id: number } | null;
+  revealThread: (id: number) => void;
   syncIntervalMs: number;
   notificationsEnabled: boolean;
   taskbarBadgeEnabled: boolean;
@@ -222,6 +225,8 @@ export const useUiStore = create<UiState>((set) => ({
   allInboxes: false,
   selectedIds: [],
   selectionAnchorId: null,
+  reveal: null,
+  revealThread: (id) => set({ reveal: { id } }),
   syncIntervalMs: 60_000,
   notificationsEnabled: true,
   taskbarBadgeEnabled: true,

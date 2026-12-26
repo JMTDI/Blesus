@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from "react";
-import { Virtuoso } from "react-virtuoso";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import {
   ChevronDown,
   RefreshCw,
@@ -1409,6 +1409,17 @@ interface NormalThreadListProps {
   resumeAutoPage: () => void;
 }
 
+/** Calls `show` for each keyboard move of the selection made from now on. */
+function useReveal(show: (id: number) => void) {
+  const reveal = useUiStore((s) => s.reveal);
+  const seen = useRef(reveal);
+  useEffect(() => {
+    if (!reveal || reveal === seen.current) return;
+    seen.current = reveal;
+    show(reveal.id);
+  });
+}
+
 function NormalThreadList(props: NormalThreadListProps) {
   const {
     error, refresh, isDraftsFolder, localDrafts, setLocalDrafts,
@@ -1425,6 +1436,20 @@ function NormalThreadList(props: NormalThreadListProps) {
     /^(trash|deleted(\s*items?)?)$/i.test(activeFolder?.name ?? "");
 
   const outbox = useOutboxStore((s) => s.entries);
+
+  const list = useRef<VirtuosoHandle>(null);
+  const scroller = useRef<HTMLElement | null>(null);
+  useReveal((id) => {
+    const index = rows.findIndex((r) => (r.kind === "message" || r.kind === "pinned") && r.thread.id === id);
+    if (index < 0) return;
+    // Virtuoso's own estimate can stop a few pixels short, so once the row is
+    // drawn let the browser place it: no movement if it's already in view.
+    const show = () =>
+      scroller.current?.querySelector(`[data-item-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
+    if (scroller.current?.querySelector(`[data-item-index="${index}"]`)) show();
+    // Far off screen (Home, End, or scrolled away): have it drawn first.
+    else list.current?.scrollIntoView({ index, behavior: "auto", done: show });
+  });
 
   const rows = useMemo<NormalRow[]>(() => {
     const out: NormalRow[] = [];
@@ -1597,6 +1622,8 @@ function NormalThreadList(props: NormalThreadListProps) {
 
   return (
     <Virtuoso<NormalRow>
+      ref={list}
+      scrollerRef={(el) => { scroller.current = el as HTMLElement | null; }}
       style={{ flex: 1 }}
       data={rows}
       computeItemKey={computeItemKey}
