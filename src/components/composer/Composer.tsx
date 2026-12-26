@@ -272,6 +272,24 @@ const IMAGE_MIME: Record<string, string> = {
   avif: "image/avif", tiff: "image/tiff", tif: "image/tiff",
 };
 
+/** A tap on a picture selects it, and what's added next would replace it. */
+function stepPastPictures(editor: Editor): void {
+  const { from, to } = editor.state.selection;
+  let holds = false;
+  editor.state.doc.nodesBetween(from, to, (node) => {
+    holds ||= node.type.name === "inlineImage";
+  });
+  if (holds) editor.commands.setTextSelection(to);
+}
+
+/** The same for the quoted preview, which is plain HTML. */
+function stepPastPicturesIn(range: Range | null | undefined): void {
+  if (!range?.cloneContents().querySelector("img")) return;
+  range.collapse(false);
+}
+
+const selectedRange = () => (window.getSelection()?.rangeCount ? window.getSelection()?.getRangeAt(0) : null);
+
 /** Modal that previews a local (disk) file — image or PDF. */
 function LocalFilePreviewModal({
   file,
@@ -928,15 +946,22 @@ export function Composer() {
           image.src = src;
           image.alt = alt;
           image.style.maxWidth = "100%";
+          stepPastPicturesIn(at);
           at.deleteContents();
           at.insertNode(image);
           at.setStartAfter(image);
           at.collapse(true);
+          // Or the next paste would go in front of this one.
+          window.getSelection()?.removeAllRanges();
+          window.getSelection()?.addRange(at.cloneRange());
           raw.dispatchEvent(new Event("input", { bubbles: true }));
         } else {
           const picture = { type: "inlineImage", attrs: { src, alt } };
           if (typeof at === "number") editor.chain().focus().insertContentAt(at, picture).run();
-          else editor.chain().focus().insertContent(picture).run();
+          else {
+            stepPastPictures(editor);
+            editor.chain().focus().insertContent(picture).run();
+          }
           // The cursor is now after it, which is where the next one goes.
           at = null;
         }
@@ -1628,6 +1653,7 @@ export function Composer() {
       <style>{`
         .blesus-editor { font-family: Arial, sans-serif; }
         .blesus-editor p { margin: 0; }
+        .blesus-editor img.ProseMirror-selectednode { outline: 3px solid var(--accent); outline-offset: 1px; }
         .blesus-editor blockquote {
           border-left: 3px solid var(--border-strong);
           margin: 0.6em 0;
@@ -1975,9 +2001,11 @@ function Toolbar({
       const raw = rawBodyRef?.current;
       if (raw) {
         raw.focus();
+        stepPastPicturesIn(selectedRange());
         document.execCommand("insertHTML", false, `<img src="${src}" data-inline-image="" style="max-width:100%;height:auto;vertical-align:middle;" />`);
         onRawBodyChange?.(raw.innerHTML);
       } else if (editor) {
+        stepPastPictures(editor);
         editor.chain().focus().insertContent({ type: "inlineImage", attrs: { src, alt: path.split(/[\\/]/).pop() ?? "" } }).run();
       }
     } catch (e) {
@@ -1989,6 +2017,7 @@ function Toolbar({
     const raw = rawBodyRef?.current;
     if (raw) {
       raw.focus();
+      stepPastPicturesIn(selectedRange());
       document.execCommand(
         "insertHTML",
         false,
@@ -1996,6 +2025,7 @@ function Toolbar({
       );
       onRawBodyChange?.(raw.innerHTML);
     } else if (editor) {
+      stepPastPictures(editor);
       editor
         .chain()
         .focus()
