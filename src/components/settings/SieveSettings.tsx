@@ -3,10 +3,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
+import { BlocklistEditor } from "@/components/settings/BlocklistEditor";
 import { SieveBuilder } from "@/components/settings/SieveBuilder";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Field, Input, Select } from "@/components/ui/Field";
+import { readBlocklist } from "@/lib/blocklist";
 import { getAccountSecrets, type StoredAccount } from "@/lib/db";
 import { ipc, type ImapConfig } from "@/lib/ipc";
 import { getSettings, setSetting } from "@/lib/settings";
@@ -23,8 +25,10 @@ type Script = { name: string; active: boolean };
 type Draft = {
   name: string;
   isNew: boolean;
-  /** The easy editor's rules, or null while the code is being edited. */
+  /** The easy editor's rules, or null while the code or lists are being edited. */
   rules: Rule[] | null;
+  /** Editing a hand-written blocklist's lists, which change the script itself. */
+  lists: boolean;
   script: string;
   use: boolean;
 };
@@ -135,7 +139,8 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
     try {
       const text = (await ipc.sieveGet(await config(account, server), script.name)).replace(/\r\n/g, "\n");
       setDraftError("");
-      setDraft({ name: script.name, isNew: false, rules: parse(text), script: text, use: script.active });
+      const rules = parse(text);
+      setDraft({ name: script.name, isNew: false, rules, lists: !rules && !!readBlocklist(text), script: text, use: script.active });
     } catch (err) {
       toast.error(String(err));
     }
@@ -146,7 +151,7 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
     let name = DEFAULT_NAME;
     for (let n = 2; scripts?.some((s) => s.name === name); n++) name = `${DEFAULT_NAME} ${n}`;
     setDraftError("");
-    setDraft({ name, isNew: true, rules: [], script: "", use: !scripts?.some((s) => s.active) });
+    setDraft({ name, isNew: true, rules: [], lists: false, script: "", use: !scripts?.some((s) => s.active) });
   }
 
   /** The account's own address, for automatic replies. */
@@ -181,6 +186,8 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
   }
 
   const active = scripts?.find((s) => s.active);
+  const blocklist = draft && !draft.rules ? readBlocklist(draft.script) : null;
+  const easy = !!draft?.rules || !!(draft?.lists && blocklist);
   const smallButton =
     "rounded-md border px-2.5 py-1 text-[12px] text-primary hover:bg-hover disabled:opacity-50";
 
@@ -216,18 +223,22 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
           <div className="flex gap-1" role="group" aria-label="Editor">
             <Button
               size="sm"
-              variant={draft.rules ? "primary" : "secondary"}
-              aria-pressed={!!draft.rules}
-              disabled={!draft.rules && !parse(draft.script)}
-              onClick={() => !draft.rules && setDraft({ ...draft, rules: parse(draft.script) })}
+              variant={easy ? "primary" : "secondary"}
+              aria-pressed={easy}
+              disabled={!easy && !parse(draft.script) && !blocklist}
+              onClick={() => {
+                if (easy) return;
+                const rules = parse(draft.script);
+                setDraft({ ...draft, rules, lists: !rules });
+              }}
             >
               Easy
             </Button>
             <Button
               size="sm"
-              variant={draft.rules ? "secondary" : "primary"}
-              aria-pressed={!draft.rules}
-              onClick={() => draft.rules && setDraft({ ...draft, rules: null, script: generate(draft.rules, addresses) })}
+              variant={easy ? "secondary" : "primary"}
+              aria-pressed={!easy}
+              onClick={() => easy && setDraft({ ...draft, rules: null, lists: false, script: draft.rules ? generate(draft.rules, addresses) : draft.script })}
             >
               Code
             </Button>
@@ -243,9 +254,18 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
                 setDraft({ ...draft, rules });
               }}
             />
+          ) : draft.lists && blocklist ? (
+            <BlocklistEditor
+              script={draft.script}
+              lists={blocklist}
+              onChange={(script) => {
+                setDraftError("");
+                setDraft({ ...draft, script });
+              }}
+            />
           ) : (
             <>
-              {!parse(draft.script) && (
+              {!parse(draft.script) && !blocklist && (
                 <p className="text-[12px] text-muted">
                   This script was written or changed by hand, so it can only be edited as code.
                 </p>
