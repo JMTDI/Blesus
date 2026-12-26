@@ -12,7 +12,7 @@ import {
   setFolderUidValidity,
 } from "@/lib/db";
 import { performMailAction, setMailHooks, type HeldChange, type ImapConfig } from "@/lib/ipc";
-import { applyPending, createQueue } from "@/lib/offlineQueue";
+import { applyPending, createQueue, type MailAction } from "@/lib/offlineQueue";
 import { toast } from "@/stores/toasts";
 
 /** Number of changes still waiting to reach a server, for the sidebar. */
@@ -23,6 +23,13 @@ async function refreshCount(): Promise<void> {
   useOfflineStore.setState({ pending: counts.reduce((sum, c) => sum + c.count, 0) });
 }
 
+/** Who wants to hear that the server refused a held change, by its id. */
+const refusals = new Map<number, (action: MailAction, error: unknown) => void>();
+
+export function onRefused(held: HeldChange[], handle: (action: MailAction, error: unknown) => void): void {
+  for (const change of held) refusals.set(change.id, handle);
+}
+
 const queue = createQueue<ImapConfig>({
   list: listPendingActions,
   add: addPendingAction,
@@ -30,8 +37,14 @@ const queue = createQueue<ImapConfig>({
   perform: performMailAction,
   isOnline: () => navigator.onLine,
   now: Date.now,
-  rejected: (action, error) => {
+  rejected: (action, error, id) => {
     console.warn("offline queue: server refused", action, error);
+    const handle = refusals.get(id);
+    if (handle) {
+      refusals.delete(id);
+      handle(action, error);
+      return;
+    }
     const what = action.kind === "flags" ? "update" : action.kind === "move" ? "move" : "delete";
     toast.error(`Couldn't ${what} mail in ${action.folder}: ${String(error)}`);
   },

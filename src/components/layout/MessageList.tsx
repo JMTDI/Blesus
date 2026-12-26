@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useAccountsStore } from "@/stores/accounts";
-import { useThreadsStore } from "@/stores/threads";
+import { useThreadsStore, withoutHidden } from "@/stores/threads";
 import { useUiStore, type ListFilter, type ListSort } from "@/stores/ui";
 import { CategoryTabs } from "@/components/mail/CategoryTabs";
 import { MessageRow } from "@/components/mail/MessageRow";
@@ -31,6 +31,7 @@ import {
   RowContextMenu,
   type ContextMenuState,
 } from "@/components/mail/RowContextMenu";
+import { useBodiesStore } from "@/stores/bodies";
 import { correctSearch, deleteDraft, listDrafts, searchMessages, type OutboxEntry, type SearchHit, type StoredDraft } from "@/lib/db";
 import { refreshOutbox, useOutboxStore } from "@/lib/outbox";
 import { OutboxRow } from "@/components/layout/OutboxRow";
@@ -312,11 +313,11 @@ export function MessageList() {
   }
 
   const setThreads = useThreadsStore((s) => s.setThreads);
+  const showFolder = useThreadsStore((s) => s.showFolder);
   useEffect(() => {
     if (activeAccountId && activeFolder) {
-      // Clear stale threads immediately so the previous folder's emails
-      // never linger while the new folder loads.
-      setThreads([]);
+      // The previous folder's emails must never linger while this one loads.
+      showFolder(activeFolder.id);
       fetchFolder(activeAccountId, activeFolder.path, activeFolder.id);
     } else {
       // Every account is switched off or removed: nothing to list.
@@ -325,7 +326,7 @@ export function MessageList() {
     // Changing folder should drop any bulk selection and search query from the previous folder.
     clearSelection();
     if (!keepsSearch(activeFolder?.id)) setListQuery("");
-  }, [activeAccountId, activeFolder?.id, activeFolder?.path, fetchFolder, clearSelection, setThreads, setListQuery]);
+  }, [activeAccountId, activeFolder?.id, activeFolder?.path, fetchFolder, clearSelection, setThreads, showFolder, setListQuery]);
 
   // Also clear search query whenever activeFolderId changes (covers cases where
   // activeFolder object reference doesn't change but the folder ID does).
@@ -388,9 +389,18 @@ export function MessageList() {
     unreadFetchedRef.current = false;
   }, [activeAccountId, activeFolderId, activeCategory]);
 
+  const hidden = useThreadsStore((s) => s.hidden);
+  // Search results have folder paths; hidden mail is known by folder id.
+  const shownHits = hidden.size === 0
+    ? searchHits
+    : searchHits.filter((h) => {
+        const folder = folders.find((f) => f.accountId === h.accountId && f.path === h.folderPath);
+        return !hidden.has(`${folder?.id ?? -1}:${h.imapUid}`);
+      });
+
   const scopedThreads = useMemo(() => {
     // In starred view use the cross-account starredThreads list; otherwise use the folder threads.
-    let list = showAll ? all.threads : starredView ? starredThreads : threads;
+    let list = withoutHidden(showAll ? all.threads : starredView ? starredThreads : threads, hidden);
     if (listFilter === "unread") list = list.filter((t) => t.hasUnread);
     else if (listFilter === "attachments")
       list = list.filter((t) => t.hasAttachments);
@@ -408,7 +418,7 @@ export function MessageList() {
         : b.lastMessageAt - a.lastMessageAt,
     );
     return sorted;
-  }, [threads, starredThreads, starredView, showAll, all.threads, listFilter, listSort, listQuery]);
+  }, [threads, starredThreads, starredView, showAll, all.threads, listFilter, listSort, listQuery, hidden]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: 0, people: 0, newsletters: 0, notifications: 0 };
@@ -520,6 +530,9 @@ export function MessageList() {
     }
     clearSelection();
     selectThread(thread.id);
+    // Ask for the message now, not after the reading pane has worked out what to show.
+    const folder = folders.find((f) => f.id === thread.folderId);
+    if (folder) void useBodiesStore.getState().fetchBody(thread.accountId, folder.path, thread.id);
     // markRead now runs in App.tsx via a useEffect on selectedThreadId so
     // keyboard navigation (j/k, Enter, arrows) marks the thread too.
   }
@@ -784,15 +797,15 @@ export function MessageList() {
                 No results for &ldquo;{listQuery.trim()}&rdquo;
               </div>
             )}
-            {searchHits.length > 0 && (() => {
-              const dateStartIdx = searchHits.findIndex((h) => h.rank === 0);
+            {shownHits.length > 0 && (() => {
+              const dateStartIdx = shownHits.findIndex((h) => h.rank === 0);
               const hasBm25 = dateStartIdx !== 0; // first hit has a BM25 score
               const hasDate = dateStartIdx !== -1; // at least one date-sorted hit
               return (
                 <>
                   {hasBm25 && <ListSectionHeader>Relevant</ListSectionHeader>}
                   {!hasBm25 && <ListSectionHeader>Newest to oldest</ListSectionHeader>}
-                  {searchHits.map((hit, i) => (
+                  {shownHits.map((hit, i) => (
                     <Fragment key={`${hit.accountId}-${hit.folderPath}-${hit.imapUid}`}>
                       {hasDate && hasBm25 && i === dateStartIdx && (
                         <ListSectionHeader>Newest to oldest</ListSectionHeader>
@@ -808,9 +821,9 @@ export function MessageList() {
                 </>
               );
             })()}
-            {searchHits.length > 0 && (
+            {shownHits.length > 0 && (
               <div className="px-4 py-2 text-center text-[11px] text-muted">
-                {searchHits.length} result{searchHits.length === 1 ? "" : "s"}
+                {shownHits.length} result{shownHits.length === 1 ? "" : "s"}
               </div>
             )}
             {searchHasMore && (
@@ -855,6 +868,8 @@ export function MessageList() {
         ) : (
           // ── Normal thread list (virtualized) ──────────────────────────────
           <NormalThreadList
+            // A fresh list per folder: scrolled to the top, no rows carried over.
+            key={activeFolder?.id ?? "none"}
             error={error}
             refresh={refresh}
             isDraftsFolder={isDraftsFolder}

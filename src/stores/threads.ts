@@ -34,6 +34,7 @@ import {
 } from "@/lib/db";
 import { splitAddresses } from "@/lib/recipients";
 import { beginUndo } from "@/lib/undo";
+import { onRefused } from "@/lib/offline";
 import { isSnoozedNow, snoozeKeyword } from "@/lib/snooze";
 import { ruleMatches, type RuleAction, type RuleSpec } from "@/lib/rules";
 
@@ -120,6 +121,13 @@ interface ThreadsState {
   /** `quietly` refreshes what's shown without the spinner. */
   fetchAllStarred: (quietly?: boolean) => Promise<void>;
   setThreads: (threads: Thread[]) => void;
+  /** Shows what the folder's list held last, while it loads afresh. */
+  showFolder: (folderId: number | null) => void;
+  /**
+   * Messages (`folderId:uid`) deleted a moment ago. Lists leave them out at
+   * once, while the server work carries on, unless it fails or is undone.
+   */
+  hidden: ReadonlySet<string>;
   togglePin: (id: number) => void;
   /**
    * Marks the thread read on the server. When `force` is false (default)
@@ -509,7 +517,8 @@ function threadFromGroup(
     accountId,
     folderId,
     subject: newest.subject,
-    snippet: "",
+    // The newest member is what the row previews.
+    snippet: newest.snippet ?? "",
     participants,
     messageCount: members.length,
     hasUnread,
@@ -557,11 +566,6 @@ function groupSummariesIntoThreads(
   );
   // Newest thread first.
   threads.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
-  // Snippet from the newest member is the user-visible preview.
-  for (const t of threads) {
-    const newest = summaries.find((s) => s.uid === t.id);
-    if (newest) t.snippet = newest.snippet ?? "";
-  }
   return threads;
 }
 
@@ -571,12 +575,9 @@ function groupMessagesIntoThreads(
   folderId: number,
   isolatedUids?: Set<number>,
 ): Thread[] {
-  const visible = rows.filter((r) => {
-    if (!r.flags) return true;
-    const parsed = safeParseFlags(r.flags);
-    return !isSnoozedNow(parsed);
-  });
-  const items = visible.map((r) => ({
+  const parsed = rows.map((r) => ({ r, raw: r.flags ? safeParseFlags(r.flags) : [] }));
+  const visible = parsed.filter(({ raw }) => !isSnoozedNow(raw));
+  const items = visible.map(({ r, raw }) => ({
     uid: r.imap_uid,
     date: r.received_at ?? 0,
     subject: r.subject ?? "(no subject)",
@@ -587,7 +588,6 @@ function groupMessagesIntoThreads(
     // Same authoritative-column override for Flagged/is_starred so that
     // toggleStar from the search list persists correctly across refreshes.
     flags: (() => {
-      const raw = r.flags ? safeParseFlags(r.flags) : [];
       let flags = raw;
       if (r.is_unread === 0) {
         flags = flags.includes("Seen") ? flags : [...flags, "Seen"];
@@ -621,10 +621,6 @@ function groupMessagesIntoThreads(
     threadFromGroup(g, accountId, folderId),
   );
   threads.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
-  for (const t of threads) {
-    const newest = items.find((i) => i.uid === t.id);
-    if (newest) t.snippet = newest.snippet;
-  }
   return threads;
 }
 
@@ -806,9 +802,71 @@ async function runRuleAction(
   return false;
 }
 
+/** Each folder's list as last shown, so going back to it needn't wait. */
+const lastShown = new Map<number, { threads: Thread[]; rawThreads: Thread[] }>();
+
+const messageKey = (folderId: number, uid: number) => `${folderId}:${uid}`;
+
+function threadKeys(thread: Thread): string[] {
+  return threadUids(thread).map((uid) => messageKey(thread.folderId, uid));
+}
+
+function hide(keys: string[]): void {
+  useThreadsStore.setState((s) => ({ hidden: new Set([...s.hidden, ...keys]) }));
+}
+
+function unhide(keys: Iterable<string>): void {
+  useThreadsStore.setState((s) => {
+    const hidden = new Set(s.hidden);
+    for (const key of keys) hidden.delete(key);
+    return { hidden };
+  });
+}
+
+/** The list without what has just been deleted. */
+export function withoutHidden(list: Thread[], hidden: ReadonlySet<string>): Thread[] {
+  if (hidden.size === 0) return list;
+  return list.filter((t) => !threadKeys(t).every((key) => hidden.has(key)));
+}
+
+/** A delete that didn't happen: says so, then shows the mail again. */
+function reportNotDeleted(subject: string | null, error: unknown): void {
+  const said = String(error);
+  const why = /failed to fetch|load failed|networkerror/i.test(said)
+    ? "Blesus couldn't reach the server."
+    : said.replace(/^rejected: /, "The mail server said: ");
+  toast.error(`Couldn't delete “${subject || "(no subject)"}”, so it's back where it was. ${why}`);
+}
+
+type Undo = Awaited<ReturnType<typeof beginUndo>>;
+
+/** Puts back what a delete took locally, for the messages the server kept. */
+async function bringBack(
+  undo: Undo | null | undefined,
+  keys: ReadonlySet<string>,
+  originals: Thread[],
+  unread: Thread[],
+  error: unknown,
+): Promise<void> {
+  const back = originals.filter((t) => threadKeys(t).some((key) => keys.has(key)));
+  await undo?.revert(keys).catch((err) => console.warn("couldn't restore deleted mail locally", err));
+  unhide(keys);
+  putBack(back, unread.filter((t) => back.includes(t)));
+  reportNotDeleted((back[0] ?? originals[0])?.subject ?? null, error);
+}
+
+/** Held moves are sent after the Undo window; hears if the server then refuses. */
+function watchDelete(accountId: number, undo: Undo, originals: Thread[], unread: Thread[] = []): void {
+  onRefused(undo.held, (action, error) => {
+    const folderId = useAccountsStore.getState().folders.find((f) => f.accountId === accountId && f.path === action.folder)?.id ?? -1;
+    void bringBack(undo, new Set(action.uids.map((uid) => messageKey(folderId, uid))), originals, unread, error);
+  });
+}
+
 export const useThreadsStore = create<ThreadsState>((set, get) => ({
   threads: [],
   rawThreads: [],
+  hidden: new Set<string>(),
   starredThreads: [],
   loading: false,
   loadingMore: false,
@@ -885,7 +943,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       try {
         const phase1Limit = Math.max(500, prevPageCount * PAGE_SIZE);
         const cached = await listMessagesForFolder(folderId, phase1Limit);
-        if (cached.length > 0 && !isStale()) {
+        if (!isStale() && (cached.length > 0 || lastShown.has(folderId))) {
           const rawPhase1 = groupMessagesIntoThreads(cached, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
           set({
             threads: keepOpened(applyMergeGroups(rawPhase1, get().mergeGroups, get().standaloneUids)),
@@ -1389,6 +1447,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
   setThreads: (threads) => set({ threads: keepOpened(threads) }),
 
+  showFolder: (folderId) => {
+    const last = folderId == null ? undefined : lastShown.get(folderId);
+    set({ threads: keepOpened(last?.threads ?? []), rawThreads: last?.rawThreads ?? [] });
+  },
+
   openStored: async (folder, uid) => {
     const row = await getMessageSummary(folder.id, uid);
     const [thread] = row ? groupMessagesIntoThreads([row], folder.accountId, folder.id) : [];
@@ -1658,20 +1721,10 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       /^(trash|deleted(\s*items?)?)$/i.test(folderLeaf) ||
       /^(trash|deleted(\s*items?)?)$/i.test(folder?.name ?? "");
     console.log(`[trashMessage] isInTrash=${isInTrash} folderId=${folderId}`);
-    const account = await getAccount(accountId);
-    if (!account) throw new Error(`account ${accountId} not found`);
-    const secrets = await getAccountSecrets(accountId);
-    const config = imapConfigFor(account, secrets.imapPassword);
-    // Snapshot before the local row goes, for Undo. Expunging can't be undone.
-    const undo = isInTrash
-      ? null
-      : await beginUndo(
-          (await listSubjects(accountId, [{ folderPath, uid }])).map((subject) => ({ accountId, subject })),
-        );
+    // Off the screen before anything is asked of the server.
+    const keys = new Set([messageKey(folderId, uid)]);
+    hide([...keys]);
     const affected = get().threads.filter((t) => t.messages?.some((m) => m.uid === uid));
-    if (folderId > 0) {
-      await deleteMessage(folderId, uid).catch(() => {});
-    }
     // Remove the message from thread state. If the deleted message was the
     // thread's representative (thread.id === uid, i.e. it was the newest
     // message), re-key the thread to the next newest message so the reading
@@ -1690,24 +1743,43 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (newThreadId !== undefined && useUiStore.getState().selectedThreadId === uid) {
       useUiStore.getState().selectThread(newThreadId);
     }
-    if (!undo) {
-      console.log(`[trashMessage] expunging uid=${uid} from "${folderPath}"`);
-      await ipc.imapExpungeUids(config, folderPath, [uid]);
-      console.log(`[trashMessage] expunge OK`);
-      toast.success("Deleted permanently");
-    } else {
+    let undo: Undo | undefined;
+    try {
+      const account = await getAccount(accountId);
+      if (!account) throw new Error(`account ${accountId} not found`);
+      const secrets = await getAccountSecrets(accountId);
+      const config = imapConfigFor(account, secrets.imapPassword);
+      // Snapshot before the local row goes, for Undo and in case the server refuses.
+      undo = await beginUndo(
+        (await listSubjects(accountId, [{ folderPath, uid }])).map((subject) => ({ accountId, subject })),
+      );
+      if (folderId > 0) {
+        await deleteMessage(folderId, uid).catch(() => {});
+      }
+      if (isInTrash) {
+        console.log(`[trashMessage] expunging uid=${uid} from "${folderPath}"`);
+        await ipc.imapExpungeUids(config, folderPath, [uid]);
+        console.log(`[trashMessage] expunge OK`);
+        toast.success("Deleted permanently");
+        return;
+      }
       const trashPath = findFolderPath(accountId, "trash") ?? "Trash";
       console.log(`[trashMessage] moving uid=${uid} from "${folderPath}" to "${trashPath}"`);
       await ipc.imapMoveUids(config, folderPath, trashPath, [uid], undo.held);
       console.log(`[trashMessage] move OK`);
+      watchDelete(accountId, undo, affected);
       undo.offer("Moved to Trash", {
         restore: () => {
+          unhide(keys);
           putBack(affected, []);
           if (newThreadId !== undefined && useUiStore.getState().selectedThreadId === newThreadId) {
             useUiStore.getState().selectThread(uid);
           }
         },
       });
+    } catch (err) {
+      console.error("trashMessage failed:", err);
+      await bringBack(undo, keys, affected, [], err);
     }
   },
 
@@ -1716,13 +1788,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (opened?.accountId === accountId && msgs.some((m) => m.uid === opened!.id)) opened = null;
     console.log(`[trashMessages] ${msgs.length} messages:`, msgs.map((m) => `${m.folderPath}:${m.uid}`));
     const { folders } = useAccountsStore.getState();
-    const account = await getAccount(accountId);
-    if (!account) return;
-    const secrets = await getAccountSecrets(accountId);
-    const config = imapConfigFor(account, secrets.imapPassword);
-    const trashPath = findFolderPath(accountId, "trash") ?? "Trash";
+    const folderOf = (folderPath: string) => folders.find((f) => f.accountId === accountId && f.path === folderPath);
     const inTrash = (folderPath: string) => {
-      const folder = folders.find((f) => f.accountId === accountId && f.path === folderPath);
+      const folder = folderOf(folderPath);
       const folderLeaf = folderPath.split(/[\/. \\]/).filter(Boolean).pop() ?? "";
       return (
         folder?.specialUse === "trash" ||
@@ -1732,65 +1800,92 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       );
     };
 
-    // Snapshot before the rows go, for Undo. Expunged messages can't come back.
-    const movable = msgs.filter((m) => !inTrash(m.folderPath));
-    const undo = movable.length === 0
-      ? null
-      : await beginUndo(
-          (await listSubjects(accountId, movable)).map((subject) => ({ accountId, subject })),
-        );
-
-    // DB cleanup for every message up-front (before IMAP to avoid race re-adds).
-    await Promise.all(
-      msgs.map(({ folderPath, uid }) => {
-        const folder = folders.find((f) => f.accountId === accountId && f.path === folderPath);
-        const folderId = folder?.id ?? -1;
-        return Promise.all([
-          folderId > 0 ? deleteMessage(folderId, uid).catch(() => {}) : Promise.resolve(),
-          deleteSearchIndexEntry(accountId, folderPath, uid).catch(() => {}),
-        ]);
-      }),
-    );
-
-    // Optimistically remove all affected UIDs from the thread store.
-    const uidSet = new Set(msgs.map((m) => m.uid));
+    // Off the screen before anything is asked of the server.
+    const keys = new Set(msgs.map((m) => messageKey(folderOf(m.folderPath)?.id ?? -1, m.uid)));
+    hide([...keys]);
+    const gone = (folderId: number, uid: number) => keys.has(messageKey(folderId, uid));
     const affected = get().threads.filter(
-      (t) => uidSet.has(t.id) || t.messages?.some((m) => uidSet.has(m.uid)),
+      (t) => gone(t.folderId, t.id) || t.messages?.some((m) => gone(t.folderId, m.uid)),
     );
     set((state) => ({
-      threads: state.threads.filter((t) => !uidSet.has(t.id)).map((t) => {
-        if (!t.messages?.some((m) => uidSet.has(m.uid))) return t;
-        const kept = t.messages.filter((m) => !uidSet.has(m.uid));
+      threads: state.threads.filter((t) => !gone(t.folderId, t.id)).map((t) => {
+        if (!t.messages?.some((m) => gone(t.folderId, m.uid))) return t;
+        const kept = t.messages.filter((m) => !gone(t.folderId, m.uid));
         return { ...t, messages: kept, messageCount: Math.max(1, kept.length) };
       }),
     }));
 
-    // Group by folder for batch IMAP operations.
-    const byFolder = new Map<string, number[]>();
-    for (const { folderPath, uid } of msgs) {
-      const arr = byFolder.get(folderPath) ?? [];
-      arr.push(uid);
-      byFolder.set(folderPath, arr);
-    }
-
+    let undo: Undo | undefined;
+    const failed = new Set<string>();
+    let why: unknown;
     let anyInTrash = false;
     let anyMoved = false;
-    for (const [folderPath, uids] of byFolder) {
-      if (inTrash(folderPath)) {
-        anyInTrash = true;
-        console.log(`[trashMessages] expunging uids=${JSON.stringify(uids)} from "${folderPath}"`);
-        await ipc.imapExpungeUids(config, folderPath, uids).catch((e) => console.error(`[trashMessages] expunge failed:`, e));
-        console.log(`[trashMessages] expunge OK for "${folderPath}"`);
-      } else {
-        anyMoved = true;
-        console.log(`[trashMessages] moving uids=${JSON.stringify(uids)} from "${folderPath}" to "${trashPath}"`);
-        await ipc.imapMoveUids(config, folderPath, trashPath, uids, undo?.held).catch((e) => console.error(`[trashMessages] move failed:`, e));
-        console.log(`[trashMessages] move OK for "${folderPath}"`);
+    try {
+      const account = await getAccount(accountId);
+      if (!account) throw new Error(`account ${accountId} not found`);
+      const secrets = await getAccountSecrets(accountId);
+      const config = imapConfigFor(account, secrets.imapPassword);
+      const trashPath = findFolderPath(accountId, "trash") ?? "Trash";
+
+      // Snapshot before the rows go, for Undo and in case the server refuses.
+      undo = await beginUndo(
+        (await listSubjects(accountId, msgs)).map((subject) => ({ accountId, subject })),
+      );
+
+      // DB cleanup for every message up-front (before IMAP to avoid race re-adds).
+      await Promise.all(
+        msgs.map(({ folderPath, uid }) => {
+          // A negative number is the app's own record of a sent email.
+          if (uid < 0) return deleteSentLogEntry(-uid).catch(() => {});
+          const folderId = folderOf(folderPath)?.id ?? -1;
+          return Promise.all([
+            folderId > 0 ? deleteMessage(folderId, uid).catch(() => {}) : Promise.resolve(),
+            deleteSearchIndexEntry(accountId, folderPath, uid).catch(() => {}),
+          ]);
+        }),
+      );
+
+      // Group by folder for batch IMAP operations.
+      const byFolder = new Map<string, number[]>();
+      for (const { folderPath, uid } of msgs) {
+        const arr = byFolder.get(folderPath) ?? [];
+        arr.push(uid);
+        byFolder.set(folderPath, arr);
       }
+
+      for (const [folderPath, uids] of byFolder) {
+        const binned = inTrash(folderPath);
+        if (binned) anyInTrash = true;
+        else anyMoved = true;
+        console.log(`[trashMessages] ${binned ? "expunging" : "moving"} uids=${JSON.stringify(uids)} from "${folderPath}"`);
+        try {
+          if (binned) await ipc.imapExpungeUids(config, folderPath, uids);
+          else await ipc.imapMoveUids(config, folderPath, trashPath, uids, undo.held);
+        } catch (err) {
+          console.error(`[trashMessages] failed for "${folderPath}":`, err);
+          why = err;
+          const folderId = folderOf(folderPath)?.id ?? -1;
+          uids.forEach((uid) => failed.add(messageKey(folderId, uid)));
+        }
+      }
+    } catch (err) {
+      console.error("trashMessages failed:", err);
+      why = err;
+      keys.forEach((key) => failed.add(key));
     }
 
+    if (failed.size > 0) await bringBack(undo, failed, affected, [], why);
+    if (!undo || failed.size === keys.size) return;
+    watchDelete(accountId, undo, affected);
     if (anyInTrash && !anyMoved) toast.success("Deleted permanently");
-    else undo?.offer("Moved to Trash", { restore: () => putBack(affected, []) });
+    else {
+      undo.offer("Moved to Trash", {
+        restore: () => {
+          unhide(keys);
+          putBack(affected, []);
+        },
+      });
+    }
     console.log(`[trashMessages] done. anyInTrash=${anyInTrash} anyMoved=${anyMoved}`);
   },
 
@@ -2300,6 +2395,15 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       return get().permanentDeleteThread(id);
     }
     const dest = trashPath;
+    // Off the screen before anything is asked of the server.
+    const norm = normaliseSubject(thread.subject);
+    const keys = new Set(
+      get()
+        .threads.filter((t) => t.folderId === thread.folderId && normaliseSubject(t.subject) === norm)
+        .flatMap(threadKeys),
+    );
+    threadKeys(thread).forEach((key) => keys.add(key));
+    hide([...keys]);
     console.log(`[trashThread] id=${id} subject="${thread.subject}" folderId=${thread.folderId} dest="${dest}" — calling sessionFor`);
     let config!: ImapConfig;
     let folderPath!: string;
@@ -2309,7 +2413,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       folderPath = s.folderPath;
     } catch (err) {
       console.error("[trashThread] sessionFor failed:", err);
-      toast.error(`Cannot trash: ${err}`);
+      unhide(keys);
+      reportNotDeleted(thread.subject, err);
       return;
     }
     const normSubject = normaliseSubject(thread.subject);
@@ -2382,17 +2487,21 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (thread.hasUnread) {
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
     }
+    // Move all message UIDs in the primary thread folder to Trash at once,
+    // including any same-folder related messages (e.g. duplicate receipts).
+    const primaryUids = [
+      ...(thread.messages.length
+        ? thread.messages.map((m) => m.uid).filter((uid) => uid > 0)
+        : [thread.id]),
+      ...sameFolderExtraUids,
+    ];
+    primaryUids.forEach((uid) => keys.add(messageKey(thread.folderId, uid)));
+    for (const { folderId, uids } of otherFolders.values()) uids.forEach((uid) => keys.add(messageKey(folderId, uid)));
+    hide([...keys]);
+    let undo: Undo | undefined;
     try {
       // Before anything is deleted locally.
-      const undo = await beginUndo([thread]);
-      // Move all message UIDs in the primary thread folder to Trash at once,
-      // including any same-folder related messages (e.g. duplicate receipts).
-      const primaryUids = [
-        ...(thread.messages.length
-          ? thread.messages.map((m) => m.uid).filter((uid) => uid > 0)
-          : [thread.id]),
-        ...sameFolderExtraUids,
-      ];
+      undo = await beginUndo([thread]);
       // Delete from DB and search index BEFORE the IMAP call so that any
       // fetchFolder triggered by the IMAP IDLE notification doesn't read
       // stale DB rows and re-add the message to the thread list.
@@ -2414,17 +2523,21 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
             deleteSearchIndexEntry(thread.accountId, fp, uid).catch(() => {}),
           ])));
           console.log(`[trashThread] moving related uids=${JSON.stringify(uids)} from "${fp}" to "${dest}"`);
-          return ipc.imapMoveUids(config, fp, dest, uids, undo.held)
+          return ipc.imapMoveUids(config, fp, dest, uids, undo?.held)
             .then(() => { console.log(`[trashThread] related from "${fp}" moved OK`); })
             .catch((err) => { console.error(`[trashThread] related from "${fp}" FAILED:`, err); });
         }),
       );
+      watchDelete(thread.accountId, undo, removed, [thread]);
       // Silently fetch destination so moved attachments get indexed immediately.
       const trashFolder = useAccountsStore.getState().folders.find(
         (f) => f.accountId === thread.accountId && f.path === dest,
       );
       undo.offer("Moved to Trash", {
-        restore: () => putBack(removed, [thread]),
+        restore: () => {
+          unhide(keys);
+          putBack(removed, [thread]);
+        },
         sent: () => {
           if (trashFolder) {
             void get().fetchFolder(thread.accountId, dest, trashFolder.id, { rulesOnly: true }).catch(() => {});
@@ -2432,12 +2545,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         },
       });
     } catch (err) {
-      restoreThread(set, get, thread);
-      if (thread.hasUnread) {
-        useAccountsStore.getState().adjustFolderUnread(thread.folderId, +1);
-      }
       console.error("trashThread failed:", err);
-      toast.error(`Trash failed: ${err}`);
+      await bringBack(undo, keys, removed, [thread], err);
       throw err;
     }
   },
@@ -2497,6 +2606,10 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       console.log(`[permanentDelete] in-memory: folder="${tFolder.path}" uids=${JSON.stringify(uids)}`);
       for (const uid of uids) addToMap(tFolder.path, t.folderId, uid);
     }
+    const folderKeys = () =>
+      new Set([...folderMap.values()].flatMap(({ folderId, uids }) => uids.map((uid) => messageKey(folderId, uid))));
+    // Off the screen before anything is asked of the server.
+    hide([...folderKeys()]);
 
     // Source 2: database (synced folders not currently in memory).
     const related = await listConversationMessages(thread.accountId, normSubject).catch((e) => { console.error('[permanentDelete] listConversationMessages error:', e); return []; });
@@ -2548,6 +2661,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         .filter(({ folderId }) => folderId !== thread.folderId)
         .map(({ folderId, uids }) => [folderId, new Set(uids)]),
     );
+    const keys = folderKeys();
+    hide([...keys]);
+    const before = get().threads;
     set((state) => ({
       threads: state.threads.filter((t) => {
         if (relatedInMemoryIds.has(t.id)) return false;
@@ -2555,9 +2671,12 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         return !nonPrimaryFolderUids.get(t.folderId)?.has(t.id);
       }),
     }));
+    const removed = before.filter((t) => !get().threads.includes(t));
     if (thread.hasUnread) {
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
     }
+    // A copy, in case the server refuses.
+    const copy = folderMap.size > 0 ? await beginUndo([thread]) : null;
     // Delete all from local DB, search index, and sent_log before the IMAP round-trip.
     await Promise.all([
       ...([...folderMap.values()].map(({ path: fp, folderId, uids }) =>
@@ -2582,27 +2701,33 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       for (const cid of claimedIds) permanentDeleteInFlight.delete(cid);
       return;
     }
+    const failed = new Set<string>();
+    let why: unknown;
     try {
       const { config } = await sessionFor(thread);
       // Expunge each folder's UIDs in parallel.
       await Promise.all(
-        [...folderMap.values()].map(({ path: fp, uids }) => {
+        [...folderMap.values()].map(({ path: fp, folderId, uids }) => {
           console.log(`[permanentDelete] expunging uids=${JSON.stringify(uids)} from "${fp}"`);
           return ipc.imapExpungeUids(config, fp, uids)
             .then(() => console.log(`[permanentDelete] expunge OK for "${fp}"`))
-            .catch((err) => { console.error(`[permanentDelete] expunge FAILED for "${fp}":`, err); });
+            .catch((err) => {
+              console.error(`[permanentDelete] expunge FAILED for "${fp}":`, err);
+              why = err;
+              uids.forEach((uid) => failed.add(messageKey(folderId, uid)));
+            });
         }),
       );
     } catch (err) {
-      restoreThread(set, get, thread);
-      if (thread.hasUnread) {
-        useAccountsStore.getState().adjustFolderUnread(thread.folderId, +1);
-      }
       console.error("permanentDeleteThread failed:", err);
-      toast.error(`Delete failed: ${err}`);
-      throw err;
+      why = err;
+      keys.forEach((key) => failed.add(key));
     } finally {
       for (const cid of claimedIds) permanentDeleteInFlight.delete(cid);
+    }
+    if (failed.size > 0) {
+      await bringBack(copy, failed, removed, [thread], why);
+      return;
     }
     // If the now-deleted thread was the one shown in the reading pane, clear
     // the selection so the pane doesn't keep displaying cross-folder
@@ -2875,6 +3000,15 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   },
 }));
 
+// Keeps up with what's done to a list, so a remembered one isn't out of date.
+useThreadsStore.subscribe((state, before) => {
+  if (state.threads === before.threads) return;
+  const folderId = state.threads[0]?.folderId;
+  if (folderId != null && folderId > 0 && state.threads.every((t) => t.folderId === folderId)) {
+    lastShown.set(folderId, { threads: state.threads, rawThreads: state.rawThreads });
+  }
+});
+
 function restoreThread(_set: unknown, _get: unknown, thread: Thread): void {
   useThreadsStore.setState((state) => {
     if (state.threads.some((t) => t.id === thread.id)) return {};
@@ -2949,6 +3083,9 @@ async function moveMany(ids: number[], kind: "archive" | "trash"): Promise<void>
   const targets = useThreadsStore.getState().threads.filter((t) => idSet.has(t.id));
   if (targets.length === 0) return;
   useThreadsStore.setState((state) => ({ threads: state.threads.filter((t) => !idSet.has(t.id)) }));
+  // Deleted mail stays off every list, not just this one.
+  const keys = new Set(kind === "trash" ? targets.flatMap(threadKeys) : []);
+  hide([...keys]);
   for (const t of targets) {
     if (t.hasUnread) useAccountsStore.getState().adjustFolderUnread(t.folderId, -1);
   }
@@ -2975,15 +3112,29 @@ async function moveMany(ids: number[], kind: "archive" | "trash"): Promise<void>
 
   const moved = targets.filter((t) => !failed.includes(t));
   if (failed.length > 0) {
+    unhide(failed.flatMap(threadKeys));
     putBack(failed);
     toast.error(
-      `${kind === "archive" ? "Archive" : "Trash"} failed for ${failed.length} of ${targets.length}`,
+      kind === "archive"
+        ? `Archive failed for ${failed.length} of ${targets.length}`
+        : `Couldn't delete ${failed.length} of ${targets.length} conversations, so they're back where they were.`,
     );
   }
   if (moved.length === 0) return;
   const count = moved.length === 1 ? "" : ` ${moved.length} conversations`;
+  if (kind === "trash") {
+    // One refusal handler per account: folder paths repeat across accounts.
+    for (const accountId of new Set(moved.map((t) => t.accountId))) {
+      const held = undo.held.filter((h) => h.accountId === accountId);
+      const own = moved.filter((t) => t.accountId === accountId);
+      watchDelete(accountId, { ...undo, held }, own, own);
+    }
+  }
   undo.offer(kind === "archive" ? `Archived${count}` : `Moved${count} to Trash`, {
-    restore: () => putBack(moved),
+    restore: () => {
+      unhide(keys);
+      putBack(moved);
+    },
   });
 }
 

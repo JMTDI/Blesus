@@ -12,6 +12,7 @@ import { create } from "zustand";
 export const useUndoStore = create<{ restored: number }>(() => ({ restored: 0 }));
 
 let latest: (() => void) | null = null;
+let latestToast: number | null = null;
 
 /** Takes back the most recent archive, delete or move, if there's still time. */
 export function undoLatest(): void {
@@ -28,6 +29,17 @@ export async function beginUndo(conversations: Array<Pick<Thread, "accountId" | 
     return null;
   });
   const held: HeldChange[] = [];
+
+  /** Puts the local copies of these messages (`folderId:uid`) back. */
+  async function revert(keys: ReadonlySet<string>): Promise<void> {
+    if (!snapshot) return;
+    const messages = snapshot.messages.filter((m) => keys.has(`${m.folder_id}:${m.imap_uid}`));
+    const found = new Set(messages.map((m) => `${m.account_id}:${m.imap_uid}`));
+    await restoreSnapshot({
+      messages,
+      searchEntries: snapshot.searchEntries.filter((e) => found.has(`${e.account_id}:${e.imap_uid}`)),
+    });
+  }
 
   function offer(
     message: string,
@@ -51,6 +63,8 @@ export async function beginUndo(conversations: Array<Pick<Thread, "accountId" | 
       useUndoStore.setState((s) => ({ restored: s.restored + 1 }));
     };
     const run = () => void undo().catch((err) => toast.error(`Undo failed: ${err}`));
+    // Only the latest can be undone, so an older notice mustn't offer it.
+    if (latestToast != null) useToastsStore.getState().dismiss(latestToast);
     latest = run;
     toastId = useToastsStore.getState().push({
       kind: "success",
@@ -58,11 +72,12 @@ export async function beginUndo(conversations: Array<Pick<Thread, "accountId" | 
       durationMs: UNDO_MS,
       action: { label: "Undo", onClick: run },
     });
+    latestToast = toastId;
     afterHold(() => {
       if (latest === run) latest = null;
       sent?.();
     });
   }
 
-  return { held, offer };
+  return { held, offer, revert };
 }

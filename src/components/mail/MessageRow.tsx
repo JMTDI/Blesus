@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Paperclip, Star, Check, Music2, Archive, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { addressName, formatDateStack } from "@/lib/time";
@@ -41,11 +41,15 @@ function MessageRowImpl({
   const extraCount = thread.participants.length - 1;
 
   const toggleStar = useThreadsStore((s) => s.toggleStar);
-  const convCounts = useThreadsStore((s) => s.convCounts);
   const convCountKey = `${thread.accountId}:${normalizeSubject(thread.subject)}`;
-  const displayCount = convCounts[convCountKey] ?? thread.messageCount;
-  const playingThreadId = useMediaPlayerStore((s) => s.track?.threadId);
-  const isPlayingHere = playingThreadId === thread.id;
+  const convCount = useThreadsStore((s) => s.convCounts[convCountKey]);
+  const displayCount = convCount ?? thread.messageCount;
+  // Only this row's: a new track or another row's change mustn't redraw them all.
+  const isPlayingHere = useMediaPlayerStore((s) => s.track?.threadId === thread.id);
+  // The hover buttons are built only for the row that can use them; drawing
+  // them for every row is most of the work of scrolling.
+  const [pointed, setPointed] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   const unread = thread.hasUnread;
   const code = useCodesStore((s) => s.codes[`${thread.folderId}:${thread.id}`]);
@@ -72,6 +76,11 @@ function MessageRowImpl({
       onContextMenu={onContextMenu}
       onMouseEnter={prefetch}
       onMouseLeave={cancelPrefetch}
+      // A finger can't hover: tapping selects the row, which shows the buttons.
+      onPointerEnter={(e) => e.pointerType !== "touch" && setPointed(true)}
+      onPointerLeave={() => setPointed(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}
       className={cn(
         "group relative flex items-center gap-3 w-full pl-4 pr-3 border-b border-strong transition-colors",
         compact ? "h-[52px]" : "h-[76px]",
@@ -184,7 +193,7 @@ function MessageRowImpl({
       </div>
 
       {/* Actions float over the date while the row is hovered */}
-      {!account && (
+      {!account && (pointed || focused || selected) && (
       <div
         className={cn(
           "absolute top-1/2 -translate-y-1/2 flex items-center gap-0.5 p-0.5",

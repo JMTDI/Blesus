@@ -267,6 +267,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
 
   // Mail deleted or moved in another app: drop it from the open conversation.
   const reloaded = useThreadsStore((s) => s.reloaded);
+  const hidden = useThreadsStore((s) => s.hidden);
   useEffect(() => {
     const { folders, activeFolderId } = useAccountsStore.getState();
     const folder = folders.find((f) => f.id === activeFolderId);
@@ -445,7 +446,12 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
   // thread.messages is stored newest-first (see threadFromGroup) so we
   // reverse it here to match the rest of the app (oldest at top, newest at
   // bottom) — the same order convMessages is sorted in.
-  const messages: ConvMsg[] =
+  // Deleted mail is left out while it's on its way to Trash.
+  const isHidden = (m: ConvMsg) => {
+    const folder = folders.find((f) => f.accountId === threadAccountId && f.path === m.folderPath);
+    return hidden.has(`${folder?.id ?? -1}:${m.uid}`);
+  };
+  const listed: ConvMsg[] =
     convMessages.length > 0
       ? convMessages
       : (thread.messages ?? []).length > 0
@@ -479,6 +485,8 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               subject: thread.subject,
             },
           ];
+  // The same list unless something in it was deleted, so nothing redraws for it.
+  const messages = hidden.size === 0 ? listed : listed.filter((m) => !isHidden(m));
 
   // Determine if this message is already in a merge group (used for toast wording only)
   const threadNorm = normalizeSubject(thread.subject);

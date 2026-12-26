@@ -7,13 +7,16 @@ import { attachWindowPersistence, restoreWindowState } from "@/lib/window";
 import { attachTaskbarBadge } from "@/lib/badge";
 import { attachAutostart } from "@/lib/autostart";
 import { attachCloseToTray } from "@/lib/closeToTray";
-import { backfillContactsFromSearchIndex } from "@/lib/db";
+import { backfillContactsFromSearchIndex, listAccounts } from "@/lib/db";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import "@/styles/globals.css";
 
 async function boot() {
   // Show the window first so it's visible even if initializeUi() is slow.
   await restoreWindowState();
+
+  // Ask for the accounts now, so they aren't another wait after the settings.
+  void listAccounts().catch(() => {});
 
   try {
     await initializeUi();

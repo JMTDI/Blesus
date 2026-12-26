@@ -16,17 +16,47 @@ const server = <T>(command: string, args: Args = {}) =>
 // Screens often ask the database the same thing at once; one trip answers all.
 const asking = new Map<string, Promise<unknown>>();
 
+// Account rows are read before nearly everything done with mail, and seldom
+// change, so they're kept until written to. The age limit and the refocus
+// cover changes made on another device.
+const kept = new Map<string, { rows: unknown; at: number }>();
+const KEEP_MS = 60_000;
+let writes = 0;
+document.addEventListener("visibilitychange", () => kept.clear());
+
+/** Reads of the accounts table and nothing else. */
+const onlyAccounts = (sql: string) =>
+  /^\s*SELECT\b(?:(?!\bFROM\b)[\s\S])*\bFROM\s+accounts\b(?![\s\S]*\b(?:FROM|JOIN)\b)/i.test(sql);
+
 function query<T>(command: string, args: Args): Promise<T> {
-  if (command === "plugin:sql|execute") asking.clear();
+  if (command === "plugin:sql|execute") {
+    asking.clear();
+    if (!/\baccounts\b/i.test(String(args.query))) return server<T>(command, args);
+    const forget = () => {
+      writes++;
+      kept.clear();
+    };
+    forget();
+    return server<T>(command, args).finally(forget);
+  }
   if (command !== "plugin:sql|select") return server<T>(command, args);
   const key = JSON.stringify([args.query, args.values]);
-  let answer = asking.get(key) as Promise<T> | undefined;
-  if (!answer) {
-    answer = server<T>(command, args).finally(() => asking.get(key) === answer && asking.delete(key));
-    asking.set(key, answer);
-  }
+  const have = kept.get(key);
+  if (have && Date.now() - have.at < KEEP_MS) return Promise.resolve(structuredClone(have.rows) as T);
+  const waiting = asking.get(key) as Promise<T> | undefined;
   // A copy each, as if each had asked.
-  return answer.then((rows) => structuredClone(rows));
+  if (waiting) return waiting.then((rows) => structuredClone(rows));
+  const before = writes;
+  const keep = onlyAccounts(String(args.query));
+  const answer: Promise<T> = server<T>(command, args)
+    .then((rows) => {
+      if (!keep || writes !== before) return rows;
+      kept.set(key, { rows, at: Date.now() });
+      return structuredClone(rows);
+    })
+    .finally(() => asking.get(key) === answer && asking.delete(key));
+  asking.set(key, answer);
+  return answer;
 }
 
 interface Mail {
@@ -69,6 +99,10 @@ function fromBase64(data: string): Uint8Array<ArrayBuffer> {
 
 export async function invoke<T>(command: string, args: Args = {}): Promise<T> {
   switch (command) {
+    // The server's answer is always the same, so startup needn't wait for it.
+    case "get_database_url":
+    case "plugin:sql|load":
+      return "sqlite:server" as T;
     case "notify_mail":
       return notify(args.mail as Mail) as T;
     case "window_set_unread_badge": {

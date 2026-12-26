@@ -238,16 +238,15 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
       // Try persisted folders first (cold-start instant). Fall back to
       // synthetic placeholders for accounts that have never synced. Either
       // way, loadFoldersFor below will refresh from IMAP in the background.
-      const folders: MailFolder[] = [];
-      for (const r of rows) {
-        if (r.is_send_only) continue; // send-only accounts have no folders to display
-        const persisted = await listFoldersForAccount(r.id).catch(() => []);
-        if (persisted.length > 0) {
-          folders.push(...orderFolders(persisted.map(folderFromStored)));
-        } else {
-          folders.push(...syntheticFolders(r.id));
-        }
-      }
+      const perAccount = await Promise.all(
+        rows
+          .filter((r) => !r.is_send_only) // send-only accounts have no folders to display
+          .map(async (r) => {
+            const persisted = await listFoldersForAccount(r.id).catch(() => []);
+            return persisted.length > 0 ? orderFolders(persisted.map(folderFromStored)) : syntheticFolders(r.id);
+          }),
+      );
+      const folders: MailFolder[] = perAccount.flat();
 
       const currentAccountId = get().activeAccountId;
       const stillHasCurrent = accounts.some((a) => a.id === currentAccountId && !a.isSendOnly);

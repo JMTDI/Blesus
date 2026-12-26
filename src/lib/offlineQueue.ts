@@ -26,7 +26,7 @@ export interface QueueIO<Config> {
   isOnline: () => boolean;
   now: () => number;
   /** A queued change the server refused; it has been dropped. */
-  rejected: (action: MailAction, error: unknown) => void;
+  rejected: (action: MailAction, error: unknown, id: number) => void;
   changed: () => void;
 }
 
@@ -58,7 +58,7 @@ export function createQueue<Config>(io: QueueIO<Config>) {
         } catch (error) {
           if (!isRejected(error)) break;
           if (awaited.has(item.id)) refused.set(item.id, error);
-          else io.rejected(item.action, error);
+          else io.rejected(item.action, error, item.id);
         }
         await io.remove(item.id);
       }
