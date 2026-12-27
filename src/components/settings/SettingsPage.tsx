@@ -47,7 +47,6 @@ import {
   listRules,
   setAccountEnabled,
   upsertRule,
-  getAllConversationCounts,
   getIndexingStats,
   listMessagesForFolder,
   pruneSearchIndex,
@@ -1239,18 +1238,6 @@ function RefreshAllFoldersRow() {
         console.warn(`Refresh failed for folder ${folder.path}:`, err);
       }
       foldersDone++;
-    }
-    // Sync cross-folder message counts into the separate convCounts map so the
-    // list badge matches the reading pane for all threads immediately.
-    try {
-      const counts = await getAllConversationCounts();
-      const patch: Record<string, number> = {};
-      for (const c of counts) {
-        patch[`${c.accountId}:${c.baseSubject}`] = c.count;
-      }
-      useThreadsStore.getState().setConvCounts(patch);
-    } catch (err) {
-      console.warn("Count sync failed:", err);
     }
     setRunning(false);
     setStatus(null);

@@ -77,9 +77,21 @@ impl reqwest::dns::Resolve for Checked {
     }
 }
 
+/// Reads a body from a server we don't control, up to `most` bytes.
+pub async fn read_capped(mut response: reqwest::Response, most: usize) -> crate::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > most {
+            return Err(crate::Error::Config("the server sent too much".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// For requests to a host a user or an email chose.
 pub fn http_client() -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder();
+    let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120));
     if public_only() {
         builder.dns_resolver(Arc::new(Checked))
     } else {

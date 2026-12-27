@@ -8,7 +8,6 @@ import { useMediaPlayerStore } from "@/stores/mediaPlayer";
 import { useUiStore } from "@/stores/ui";
 import { useAccountsStore } from "@/stores/accounts";
 import { useBodiesStore } from "@/stores/bodies";
-import { normalizeSubject } from "@/lib/db";
 import type { Thread } from "@/types";
 import { renderWithFlags } from "@/lib/flagEmoji";
 import { CodeButton } from "@/components/mail/CodeButton";
@@ -24,6 +23,7 @@ function MessageRowImpl({
   account,
   onArchive,
   onTrash,
+  onToggleStar,
 }: {
   thread: Thread;
   selected: boolean;
@@ -35,13 +35,14 @@ function MessageRowImpl({
   account?: { color: string; displayName: string };
   onArchive?: () => void;
   onTrash?: () => void;
+  onToggleStar?: () => void;
 }) {
   const senderRaw = thread.participants[0] ?? "Unknown";
   const senderName = addressName(senderRaw) || senderRaw;
   const extraCount = thread.participants.length - 1;
 
   const toggleStar = useThreadsStore((s) => s.toggleStar);
-  const convCountKey = `${thread.accountId}:${normalizeSubject(thread.subject)}`;
+  const convCountKey = `${thread.accountId}:${thread.folderId}:${thread.id}`;
   const convCount = useThreadsStore((s) => s.convCounts[convCountKey]);
   const displayCount = convCount ?? thread.messageCount;
   // Only this row's: a new track or another row's change mustn't redraw them all.
@@ -210,7 +211,7 @@ function MessageRowImpl({
           label={thread.isPinned ? "Unstar" : "Star"}
           active={thread.isPinned}
           accent={thread.isPinned}
-          onClick={() => void toggleStar(thread.id)}
+          onClick={() => (onToggleStar ? onToggleStar() : void toggleStar(thread.id))}
         >
           <Star
             size={16}

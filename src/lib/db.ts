@@ -1879,27 +1879,14 @@ export interface ConversationMessage {
   flags: string | null;
   has_attachments: number;
   subject: string | null;
+  message_id_header?: string | null;
+  in_reply_to?: string | null;
+  references_header?: string | null;
+  /** For sent_log entries: the email that was being answered. */
+  reply_uid?: number | null;
   /** Populated only for locally-stored sent_log entries (uid is negative). */
   html_body?: string | null;
   text_body?: string | null;
-}
-
-/** Returns the cross-folder message count for every conversation, keyed by
- *  accountId + normalised subject.  Used to sync messageCount after a full
- *  folder refresh without issuing one query per thread. */
-export async function getAllConversationCounts(): Promise<
-  { accountId: number; baseSubject: string; count: number }[]
-> {
-  const db = await getDb();
-  return db.select<{ accountId: number; baseSubject: string; count: number }[]>(
-    `SELECT
-       f.account_id                                          AS accountId,
-       COALESCE(m.subject_normalized, LOWER(m.subject), '') AS baseSubject,
-       COUNT(DISTINCT m.imap_uid || ':' || m.folder_id)     AS count
-     FROM messages m
-     JOIN folders f ON m.folder_id = f.id
-     GROUP BY f.account_id, COALESCE(m.subject_normalized, LOWER(m.subject), '')`,
-  );
 }
 
 export async function listConversationMessages(
@@ -1934,6 +1921,10 @@ export async function listConversationMessages(
        m.flags,
        m.has_attachments,
        m.subject,
+       m.message_id_header,
+       m.in_reply_to,
+       m.references_header,
+       NULL            AS reply_uid,
        NULL            AS html_body,
        NULL            AS text_body
      FROM messages m
@@ -1960,6 +1951,10 @@ export async function listConversationMessages(
        '["Seen"]'      AS flags,
        0               AS has_attachments,
        sl.subject,
+       NULL            AS message_id_header,
+       NULL            AS in_reply_to,
+       NULL            AS references_header,
+       sl.reply_uid,
        sl.html_body,
        sl.text_body
      FROM sent_log sl
@@ -2594,10 +2589,16 @@ const CLAIM_SECONDS = 10 * 60;
 export async function claimScheduledSend(id: number): Promise<boolean> {
   const db = await getDb();
   const now = Math.floor(Date.now() / 1000);
+  // It may already have gone, so an abandoned one isn't sent again by itself.
+  await db.execute(
+    `UPDATE scheduled_sends SET failed = 1, claimed_at = NULL,
+            last_error = 'Interrupted while sending. Check Sent before trying again.'
+      WHERE id = $1 AND claimed_at < $2 AND sent_at IS NULL`,
+    [id, now - CLAIM_SECONDS],
+  );
   const result = await db.execute(
-    `UPDATE scheduled_sends SET claimed_at = $1
-      WHERE id = $2 AND (claimed_at IS NULL OR claimed_at < $3)`,
-    [now, id, now - CLAIM_SECONDS],
+    `UPDATE scheduled_sends SET claimed_at = $1 WHERE id = $2 AND claimed_at IS NULL AND failed = 0`,
+    [now, id],
   );
   return result.rowsAffected === 1;
 }

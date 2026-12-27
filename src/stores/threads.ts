@@ -15,7 +15,6 @@ import {
   getMessageSummary,
   listAllStarredMessages,
   listConversationMessages,
-  normalizeSubject,
   listSubjects,
   listRules,
   parseNameEmail,
@@ -31,7 +30,9 @@ import {
   type StoredAccount,
   type StoredMessageSummary,
   type StoredRule,
+  type ConversationMessage,
 } from "@/lib/db";
+import { conversations, inConversationOf } from "@/lib/conversation";
 import { splitAddresses } from "@/lib/recipients";
 import { beginUndo } from "@/lib/undo";
 import { onRefused } from "@/lib/offline";
@@ -137,7 +138,7 @@ interface ThreadsState {
    */
   markRead: (id: number, opts?: { force?: boolean }) => Promise<void>;
   markUnread: (id: number) => Promise<void>;
-  toggleStar: (id: number) => Promise<void>;
+  toggleStar: (id: number, thread?: Thread) => Promise<void>;
   moveToFolder: (id: number, destPath: string) => Promise<void>;
   snoozeThread: (id: number, untilUnixSeconds: number) => Promise<void>;
   archiveThread: (id: number) => Promise<void>;
@@ -167,7 +168,7 @@ interface ThreadsState {
   standaloneUids: Record<string, number[]>;
   /** Permanently break a message out of its message-ID family thread. */
   markStandalone: (accountId: number, msg: { uid: number; subject: string; from: string; date: number; snippet: string; hasAttachments: boolean; flags: string[]; folderId: number }) => void;
-  /** Cross-folder message counts keyed by "accountId:normalizedSubject".
+  /** Cross-folder message counts keyed by "accountId:folderId:threadId".
    *  Never wiped by folder fetches — survives set({ threads }) calls. */
   convCounts: Record<string, number>;
   setConvCounts: (counts: Record<string, number>) => void;
@@ -268,11 +269,13 @@ function applyMergeGroups(threads: Thread[], groups: string[][], standaloneUids:
     const totalCount = matching.reduce((s, t) => s + t.messageCount, 0);
     const mergedParticipants = Array.from(new Set(matching.flatMap((t) => t.participants)));
     const anyUnread = matching.some((t) => t.hasUnread);
+    // What's done to the row is done to all it stands for.
+    const messages = matching.flatMap((t) => t.messages);
     result = result
       .filter((t) => !secondaryIds.has(t.id))
       .map((t) =>
         t.id === primary.id
-          ? { ...t, messageCount: totalCount, participants: mergedParticipants, hasUnread: anyUnread }
+          ? { ...t, messages, messageCount: totalCount, participants: mergedParticipants, hasUnread: anyUnread }
           : t,
       );
   }
@@ -309,8 +312,7 @@ const highestKnownUid = new Map<string, number>();
 // when Promise.all fires concurrent calls for same-subject threads.
 const permanentDeleteInFlight = new Set<number>();
 
-// ── Conversation threading (Union-Find over Message-ID / In-Reply-To /
-// References) ────────────────────────────────────────────────────────────
+// ── Conversation threading (see @/lib/conversation) ────────────────────────
 
 interface ThreadMember {
   uid: number;
@@ -325,37 +327,6 @@ interface ThreadMember {
   snippet: string;
 }
 
-class UnionFind {
-  private parent = new Map<string, string>();
-
-  find(x: string): string {
-    if (!this.parent.has(x)) {
-      this.parent.set(x, x);
-      return x;
-    }
-    let cur = x;
-    while (true) {
-      const p = this.parent.get(cur)!;
-      if (p === cur) break;
-      cur = p;
-    }
-    // Path compression: walk again, repointing each node to the root.
-    let node = x;
-    while (this.parent.get(node) !== cur) {
-      const next = this.parent.get(node)!;
-      this.parent.set(node, cur);
-      node = next;
-    }
-    return cur;
-  }
-
-  union(a: string, b: string): void {
-    const ra = this.find(a);
-    const rb = this.find(b);
-    if (ra !== rb) this.parent.set(ra, rb);
-  }
-}
-
 /**
  * Strip reply/forward prefixes and whitespace to get a canonical base subject
  * for fallback threading. E.g. "Re[2]: Fw: Hello world" → "hello world".
@@ -368,74 +339,16 @@ function normaliseSubject(subject: string): string {
 }
 
 /**
- * Group an array of items by Message-ID family (RFC 5322). Each item
- * supplies its own messageId, inReplyTo and references. Items lacking
- * any header still get their own singleton group keyed by `uid:${uid}`.
- *
- * A subject-based fallback merges groups whose base subjects match when
- * no header link was found — handles senders that strip threading headers.
- *
- * Returns a Map of group root → items, with items inside each group
- * sorted newest-first by `date`.
+ * Groups messages into conversations. Returns a Map of group key → items, with
+ * items inside each group sorted newest-first by `date`.
  */
 function groupByMessageIdFamily<T extends ThreadMember & {
   messageId: string;
   inReplyTo: string;
   references: string[];
 }>(items: T[], isolatedUids?: Set<number>): Map<string, T[]> {
-  const uf = new UnionFind();
-
-  const ownIds = new Set<string>();
-  for (const m of items) {
-    const own = m.messageId || `uid:${m.uid}`;
-    ownIds.add(own);
-    uf.find(own); // ensure node exists
-  }
-
-  // Run the full union-find without any isolation filtering.
-  // We will break isolated UIDs out in a post-processing step, which is
-  // simpler and handles shared-ancestor chains (two messages sharing a
-  // common References ancestor) that preemptive skipping cannot catch.
-  for (const m of items) {
-    const own = m.messageId || `uid:${m.uid}`;
-    if (m.inReplyTo && ownIds.has(m.inReplyTo)) {
-      uf.union(own, m.inReplyTo);
-    }
-    for (const r of m.references ?? []) {
-      if (r && ownIds.has(r)) {
-        uf.union(own, r);
-      }
-    }
-  }
-
-  // Subject-based fallback: group messages that share the same normalised
-  // base subject when no header link connected them. Handles mail servers
-  // and clients that strip In-Reply-To / References headers.
-  const normSubjectToRoots = new Map<string, string[]>();
-  for (const m of items) {
-    const own = m.messageId || `uid:${m.uid}`;
-    const root = uf.find(own);
-    const ns = normaliseSubject(m.subject);
-    if (!ns) continue;
-    const arr = normSubjectToRoots.get(ns) ?? [];
-    if (!arr.includes(root)) arr.push(root);
-    normSubjectToRoots.set(ns, arr);
-  }
-  for (const roots of normSubjectToRoots.values()) {
-    for (let i = 1; i < roots.length; i++) {
-      uf.union(roots[0]!, roots[i]!);
-    }
-  }
-
-  // Bucket by root.
-  const groups = new Map<string, T[]>();
-  for (const m of items) {
-    const own = m.messageId || `uid:${m.uid}`;
-    const root = uf.find(own);
-    const list = groups.get(root) ?? [];
-    list.push(m);
-    groups.set(root, list);
-  }
+  // Grouped without regard to isolation, which is applied afterwards.
+  const groups = new Map(conversations(items).map((group, i) => [`group:${i}`, group]));
 
   // Post-process: forcibly break isolated UIDs out into their own singleton
   // groups regardless of any message-ID / references links.
@@ -1454,7 +1367,18 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
   openStored: async (folder, uid) => {
     const row = await getMessageSummary(folder.id, uid);
-    const [thread] = row ? groupMessagesIntoThreads([row], folder.accountId, folder.id) : [];
+    if (!row) return false;
+    // With the rest of its conversation, so an action on it takes all of it.
+    const isolated = get().standaloneUids[String(folder.accountId)] ?? [];
+    const same = await listConversationMessages(folder.accountId, normaliseSubject(row.subject ?? "")).catch(() => []);
+    const others = await Promise.all(
+      inConversationOf(same, folder.id, [uid], isolated)
+        .filter((m) => m.folder_id === folder.id && m.uid !== uid)
+        .map((m) => getMessageSummary(folder.id, m.uid)),
+    );
+    const rows = [row, ...others].filter((r) => r != null);
+    const thread = groupMessagesIntoThreads(rows, folder.accountId, folder.id, new Set(isolated))
+      .find((t) => t.messages.some((m) => m.uid === uid));
     if (!thread) return false;
     opened = thread;
     get().ensureThread(thread);
@@ -1463,7 +1387,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
   ensureThread: (thread) =>
     set((state) => {
-      if (state.threads.some((t) => t.id === thread.id)) return state;
+      // Ids repeat between folders: the list may still hold the last folder's.
+      if (state.threads.some((t) => t.id === thread.id && t.folderId === thread.folderId)) return state;
       return { threads: [thread, ...state.threads] };
     }),
 
@@ -1947,13 +1872,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     // messages by subject (listConversationMessages), so the user considers
     // them one conversation — even when the messages lack In-Reply-To links
     // and end up in separate Thread objects in the store.
-    const threadNorm = normalizeSubject(thread.subject);
-    const relatedUnread = get().threads.filter(
-      (t) =>
-        t.folderId === thread.folderId &&
-        t.hasUnread &&
-        normalizeSubject(t.subject) === threadNorm,
-    );
+    // The row stands for the whole conversation.
+    const relatedUnread = thread.hasUnread ? [thread] : [];
     // Collect every unread UID from all related threads.
     const uidsToMark: number[] = [];
     for (const t of relatedUnread) {
@@ -2107,11 +2027,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     }
   },
 
-  toggleStar: async (id) => {
+  toggleStar: async (id, given) => {
     // Prevent double-clicks from firing a second IMAP call while the first is in progress.
     if (starToggleInFlight.has(id)) return;
     starToggleInFlight.add(id);
-    const thread = get().threads.find((t) => t.id === id)
+    // `given` is for mail listed from another folder, whose id may be taken here.
+    const thread = given
+      ?? get().threads.find((t) => t.id === id)
       ?? get().starredThreads.find((t) => t.id === id);
     if (!thread) { starToggleInFlight.delete(id); return; }
     const nextPinned = !thread.isPinned;
@@ -2132,16 +2054,21 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     // Always include thread.id as a fallback so at least one UID is operated on.
     if (uidsToFlag.length === 0) uidsToFlag.push(thread.id);
 
+    // Ids repeat between folders, so the starred list is matched on both.
+    const same = (t: Thread) =>
+      t.folderId === thread.folderId && (t.id === id || t.messages.some((m) => allUids.includes(m.uid)));
+    const starred = (list: Thread[], on: boolean) =>
+      !on
+        ? list.filter((t) => !same(t))
+        : list.some(same)
+          ? list.map((t) => (same(t) ? { ...t, isPinned: true } : t))
+          : [{ ...thread, isPinned: true }, ...list].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+
     set((state) => ({
-      threads: state.threads.map((t) => (t.id === id ? { ...t, isPinned: nextPinned } : t)),
+      threads: state.threads.map((t) =>
+        t.id === id && t.folderId === thread.folderId ? { ...t, isPinned: nextPinned } : t),
       // Keep starredThreads in sync: add when starring, remove when unstarring.
-      starredThreads: nextPinned
-        ? (state.starredThreads.some((t) => t.id === id)
-            ? state.starredThreads.map((t) => (t.id === id ? { ...t, isPinned: true } : t))
-            : [{ ...thread, isPinned: true }, ...state.starredThreads].sort(
-                (a, b) => b.lastMessageAt - a.lastMessageAt,
-              ))
-        : state.starredThreads.filter((t) => t.id !== id),
+      starredThreads: starred(state.starredThreads, nextPinned),
     }));
     // Guard all UIDs against background upserts overwriting is_starred while
     // the IMAP UID STORE round-trip is in progress (IDLE can race us).
@@ -2177,15 +2104,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // Revert on failure.
       set((state) => ({
         threads: state.threads.map((t) =>
-          t.id === id ? { ...t, isPinned: !nextPinned } : t,
+          t.id === id && t.folderId === thread.folderId ? { ...t, isPinned: !nextPinned } : t,
         ),
-        starredThreads: !nextPinned
-          ? (state.starredThreads.some((t) => t.id === id)
-              ? state.starredThreads.map((t) => (t.id === id ? { ...t, isPinned: true } : t))
-              : [{ ...thread, isPinned: true }, ...state.starredThreads].sort(
-                  (a, b) => b.lastMessageAt - a.lastMessageAt,
-                ))
-          : state.starredThreads.filter((t) => t.id !== id),
+        starredThreads: starred(state.starredThreads, !nextPinned),
       }));
       if (thread.folderId > 0) {
         for (const uid of allUids) {
@@ -2213,10 +2134,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const keyword = snoozeKeyword(untilUnixSeconds);
     // The list hides snoozed messages one by one, so the whole conversation
     // needs the keyword or its older messages stay behind.
-    const threadNorm = normalizeSubject(thread.subject);
-    const related = get().threads.filter(
-      (t) => t.folderId === thread.folderId && normalizeSubject(t.subject) === threadNorm,
-    );
+    const related = [thread];
     const uids = [
       ...new Set(
         related.flatMap((t) => (t.messages.length > 0 ? t.messages.map((m) => m.uid).filter((u) => u > 0) : [t.id])),
@@ -2247,16 +2165,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       .folders.find((f) => f.id === thread.folderId);
     if (sourceFolder && sourceFolder.path === destPath) return; // no-op
 
-    // Find all threads in the same folder with the same normalised subject so
-    // the entire visible conversation moves, not just the single thread object
-    // that was clicked (conversations can span multiple thread objects when
-    // messages lack In-Reply-To headers).
-    const threadNorm = normalizeSubject(thread.subject);
-    const related = get().threads.filter(
-      (t) =>
-        t.folderId === thread.folderId &&
-        normalizeSubject(t.subject) === threadNorm,
-    );
+    // The row stands for the whole conversation.
+    const related = [thread];
     const relatedIds = related.map((t) => t.id);
     const uidsToMove: number[] = [];
     for (const t of related) {
@@ -2316,14 +2226,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (!thread) return;
     const dest = findFolderPath(thread.accountId, "archive") ?? "Archive";
 
-    // Collect all same-subject threads in the same folder so the whole
-    // conversation archives, not just the clicked thread object.
-    const threadNorm = normalizeSubject(thread.subject);
-    const related = get().threads.filter(
-      (t) =>
-        t.folderId === thread.folderId &&
-        normalizeSubject(t.subject) === threadNorm,
-    );
+    const related = [thread];
     const relatedIds = related.map((t) => t.id);
     const uidsToMove: number[] = [];
     for (const t of related) {
@@ -2396,13 +2299,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     }
     const dest = trashPath;
     // Off the screen before anything is asked of the server.
-    const norm = normaliseSubject(thread.subject);
-    const keys = new Set(
-      get()
-        .threads.filter((t) => t.folderId === thread.folderId && normaliseSubject(t.subject) === norm)
-        .flatMap(threadKeys),
-    );
-    threadKeys(thread).forEach((key) => keys.add(key));
+    const keys = new Set(threadKeys(thread));
     hide([...keys]);
     console.log(`[trashThread] id=${id} subject="${thread.subject}" folderId=${thread.folderId} dest="${dest}" — calling sessionFor`);
     let config!: ImapConfig;
@@ -2417,86 +2314,44 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       reportNotDeleted(thread.subject, err);
       return;
     }
-    const normSubject = normaliseSubject(thread.subject);
     const allFoldersList = useAccountsStore.getState().folders;
-    console.log(`[trashThread] id=${id} subject="${thread.subject}" norm="${normSubject}" folder="${folderPath}" dest="${dest}"`);
+    console.log(`[trashThread] id=${id} subject="${thread.subject}" folder="${folderPath}" dest="${dest}"`);
 
-    // Collect related messages from two sources so we cover every folder:
-    // 1. In-memory threads with the same normalized subject (already loaded).
-    // 2. Database (synced folders that aren't currently in memory).
+    // The rest of the conversation, in this folder and others, from the database.
     const otherFolders = new Map<string, { path: string; folderId: number; uids: number[] }>();
-    // Same-folder related UIDs (e.g. duplicate receipts in INBOX) — batched with the primary move.
+    // Same-folder related UIDs are batched with the primary move.
     const sameFolderExtraUids: number[] = [];
     const addRelated = (fp: string, fId: number, uid: number) => {
       if (uid <= 0 || fp === dest) return;
       if (fId === thread.folderId) {
         // Same folder as primary: batch into the primary IMAP move.
-        if (uid !== thread.id && !sameFolderExtraUids.includes(uid)) sameFolderExtraUids.push(uid);
+        if (!threadUids(thread).includes(uid) && !sameFolderExtraUids.includes(uid)) sameFolderExtraUids.push(uid);
         return;
       }
+      if (!allFoldersList.some((f) => f.id === fId)) return;
       const entry = otherFolders.get(fp) ?? { path: fp, folderId: fId, uids: [] };
       if (!entry.uids.includes(uid)) entry.uids.push(uid);
       otherFolders.set(fp, entry);
     };
 
-    // Source 1: in-memory threads.
-    for (const t of get().threads) {
-      if (t.id === id || t.accountId !== thread.accountId) continue;
-      if (normaliseSubject(t.subject) !== normSubject) continue;
-      const tFolder = allFoldersList.find((f) => f.id === t.folderId);
-      if (!tFolder) continue;
-      const uids = t.messages.length ? t.messages.map((m) => m.uid) : [t.id];
-      console.log(`[trashThread] in-memory related: folder="${tFolder.path}" uids=${JSON.stringify(uids)}`);
-      for (const uid of uids) addRelated(tFolder.path, t.folderId, uid);
-    }
-
-    // Source 2: database.
-    const related = await listConversationMessages(thread.accountId, normSubject).catch((e) => { console.error('[trashThread] listConversationMessages error:', e); return []; });
+    const related = await conversationRows(thread).catch((e) => { console.error('[trashThread] conversationRows error:', e); return []; });
     console.log(`[trashThread] DB related (${related.length}):`, related.map((m) => `${m.folder_path}:${m.uid}`));
     for (const msg of related) addRelated(msg.folder_path, msg.folder_id, msg.uid);
     console.log(`[trashThread] sameFolderExtraUids:`, sameFolderExtraUids);
     console.log(`[trashThread] otherFolders to move:`, [...otherFolders.entries()].map(([fp, e]) => `${fp} uids=${JSON.stringify(e.uids)}`));
 
-    // Optimistically remove the primary, same-folder related, and cross-folder related threads.
-    const otherFolderIds = new Set([...otherFolders.values()].map((e) => e.folderId));
-    const sameFolderExtraSet = new Set(sameFolderExtraUids);
-    const relatedInMemoryIds = new Set(
-      get().threads
-        .filter((t) => {
-          if (t.id === id || t.accountId !== thread.accountId) return false;
-          if (normaliseSubject(t.subject) !== normSubject) return false;
-          // Include same-folder threads whose UID is in sameFolderExtraUids.
-          if (t.folderId === thread.folderId) return sameFolderExtraSet.has(t.id);
-          return otherFolderIds.has(t.folderId);
-        })
-        .map((t) => t.id),
-    );
-    const otherFolderUids = new Map(
-      [...otherFolders.values()].map(({ folderId, uids }) => [folderId, new Set(uids)]),
-    );
+    // Optimistically remove the rows made up entirely of what's being moved.
+    const primaryUids = [...threadUids(thread), ...sameFolderExtraUids];
+    primaryUids.forEach((uid) => keys.add(messageKey(thread.folderId, uid)));
+    for (const { folderId, uids } of otherFolders.values()) uids.forEach((uid) => keys.add(messageKey(folderId, uid)));
     const before = get().threads;
     set((state) => ({
-      threads: state.threads.filter((t) => {
-        if (t.id === id) return false;
-        if (relatedInMemoryIds.has(t.id)) return false;
-        if (t.accountId !== thread.accountId) return true;
-        return !otherFolderUids.get(t.folderId)?.has(t.id);
-      }),
+      threads: state.threads.filter((t) => t.id !== id && !threadKeys(t).every((key) => keys.has(key))),
     }));
     const removed = before.filter((t) => !get().threads.includes(t));
     if (thread.hasUnread) {
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
     }
-    // Move all message UIDs in the primary thread folder to Trash at once,
-    // including any same-folder related messages (e.g. duplicate receipts).
-    const primaryUids = [
-      ...(thread.messages.length
-        ? thread.messages.map((m) => m.uid).filter((uid) => uid > 0)
-        : [thread.id]),
-      ...sameFolderExtraUids,
-    ];
-    primaryUids.forEach((uid) => keys.add(messageKey(thread.folderId, uid)));
-    for (const { folderId, uids } of otherFolders.values()) uids.forEach((uid) => keys.add(messageKey(folderId, uid)));
     hide([...keys]);
     let undo: Undo | undefined;
     try {
@@ -2560,9 +2415,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const thread = get().threads.find((t) => t.id === id);
     if (!thread) { permanentDeleteInFlight.delete(id); return; }
 
-    const normSubject = normaliseSubject(thread.subject);
     const allFoldersList = useAccountsStore.getState().folders;
-    console.log(`[permanentDelete] id=${id} subject="${thread.subject}" norm="${normSubject}"`);
+    console.log(`[permanentDelete] id=${id} subject="${thread.subject}"`);
 
     // Build the full folder map from two sources.
     // Never cascade permanent deletion into inbox-type folders — those
@@ -2593,26 +2447,16 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       folderMap.set(fp, entry);
     };
 
-    // Source 1: in-memory threads with the same normalized subject (including primary).
-    // Claim all related IDs here (before the first await) so concurrent calls bail out.
-    for (const t of get().threads) {
-      if (t.accountId !== thread.accountId) continue;
-      if (normaliseSubject(t.subject) !== normSubject) continue;
-      permanentDeleteInFlight.add(t.id);
-      claimedIds.add(t.id);
-      const tFolder = allFoldersList.find((f) => f.id === t.folderId);
-      if (!tFolder) continue;
-      const uids = t.messages.length ? t.messages.map((m) => m.uid) : [t.id];
-      console.log(`[permanentDelete] in-memory: folder="${tFolder.path}" uids=${JSON.stringify(uids)}`);
-      for (const uid of uids) addToMap(tFolder.path, t.folderId, uid);
-    }
+    // The row's own messages first, then the rest of the conversation.
+    const ownFolder = allFoldersList.find((f) => f.id === thread.folderId);
+    if (ownFolder) for (const uid of threadUids(thread)) addToMap(ownFolder.path, thread.folderId, uid);
     const folderKeys = () =>
       new Set([...folderMap.values()].flatMap(({ folderId, uids }) => uids.map((uid) => messageKey(folderId, uid))));
     // Off the screen before anything is asked of the server.
     hide([...folderKeys()]);
 
-    // Source 2: database (synced folders not currently in memory).
-    const related = await listConversationMessages(thread.accountId, normSubject).catch((e) => { console.error('[permanentDelete] listConversationMessages error:', e); return []; });
+    // The database also knows folders that aren't in memory.
+    const related = await conversationRows(thread).catch((e) => { console.error('[permanentDelete] conversationRows error:', e); return []; });
     console.log(`[permanentDelete] DB related (${related.length}):`, related.map((m) => `${m.folder_path}:${m.uid}`));
     // Collect sent_log IDs (uid < 0 → id = -uid) for cleanup; skip real IMAP add.
     const sentLogIds: number[] = [];
@@ -2647,29 +2491,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       }
     }
 
-    // Optimistically remove only the threads that will actually be expunged
-    // (those in folderMap). Inbox threads are excluded from folderMap and
-    // must NOT be removed from the UI.
-    const deletedFolderIds = new Set([...folderMap.values()].map((e) => e.folderId));
-    const relatedInMemoryIds = new Set(
-      get().threads
-        .filter((t) => t.accountId === thread.accountId && deletedFolderIds.has(t.folderId) && normaliseSubject(t.subject) === normSubject)
-        .map((t) => t.id),
-    );
-    const nonPrimaryFolderUids = new Map(
-      [...folderMap.values()]
-        .filter(({ folderId }) => folderId !== thread.folderId)
-        .map(({ folderId, uids }) => [folderId, new Set(uids)]),
-    );
+    // Optimistically remove only the rows made up entirely of what will be
+    // expunged. Inbox mail is never in folderMap, so it stays.
     const keys = folderKeys();
     hide([...keys]);
     const before = get().threads;
     set((state) => ({
-      threads: state.threads.filter((t) => {
-        if (relatedInMemoryIds.has(t.id)) return false;
-        if (t.accountId !== thread.accountId) return true;
-        return !nonPrimaryFolderUids.get(t.folderId)?.has(t.id);
-      }),
+      threads: state.threads.filter((t) => !threadKeys(t).every((key) => keys.has(key))),
     }));
     const removed = before.filter((t) => !get().threads.includes(t));
     if (thread.hasUnread) {
@@ -3049,6 +2877,21 @@ function putBack(originals: Thread[], unread: Thread[] = originals): void {
   for (const t of unread) {
     if (t.hasUnread) useAccountsStore.getState().adjustFolderUnread(t.folderId, 1);
   }
+}
+
+/**
+ * Stored mail in the same conversation as `thread`, in any folder. Subjects
+ * joined by hand are one conversation whoever wrote them.
+ */
+async function conversationRows(thread: Thread): Promise<ConversationMessage[]> {
+  const base = normaliseSubject(thread.subject);
+  const { mergeGroups, standaloneUids } = useThreadsStore.getState();
+  // A locked folder's mail isn't shown, so it isn't moved or deleted either.
+  const { protectedFolderIds, unlockedFolderIds } = useUiStore.getState();
+  const rows = (await listConversationMessages(thread.accountId, base))
+    .filter((row) => !protectedFolderIds.has(row.folder_id) || unlockedFolderIds.has(row.folder_id));
+  if (mergeGroups.some((group) => group.includes(base))) return rows;
+  return inConversationOf(rows, thread.folderId, threadUids(thread), standaloneUids[String(thread.accountId)]);
 }
 
 /** Every message of a conversation as listed, so none is left behind. */

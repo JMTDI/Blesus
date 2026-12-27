@@ -9,6 +9,9 @@ use crate::db::known_hosts::origin;
 use crate::error::{Error, Result};
 use crate::secrets;
 
+/// Room for a very large address book.
+const MOST_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 pub struct Request {
     method: String,
@@ -65,6 +68,6 @@ pub async fn send(request: Request) -> Result<Response> {
             .get(reqwest::header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string),
-        body: response.text().await?,
+        body: String::from_utf8_lossy(&crate::net::read_capped(response, MOST_BYTES).await?).into_owned(),
     })
 }

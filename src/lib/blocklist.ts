@@ -250,8 +250,10 @@ function listIn(command: Node, match: (test: Node) => boolean): Found | null {
   if (!condition) return null;
   const tests = condition.name === "allof" ? condition.tests : [condition];
   for (const test of tests) {
-    const list = operands(test).find((a) => a.list);
-    if (list && match(test)) return found(command, test, list);
+    // The last argument is what's looked for; earlier lists name the headers.
+    const args = operands(test);
+    const list = args[args.length - 1];
+    if (list?.list && match(test)) return found(command, test, list);
   }
   return null;
 }
@@ -378,7 +380,9 @@ function brandRules(script: string, commands: Node[]): BrandRule[] {
       const bare = hit[0] === "wordStart" && /^\(.*\)$/.test(words) ? words.slice(1, -1) : words;
       rules.push({ title, allow: allowStr.value, allowStrings: [allowStr], name: { command, str, match: hit[0], words: bare } });
     } else if (header("address", ":domain", "From")(first)) {
-      const partner = rules.find((r) => r.allow === allowStr.value && !r.lookalike);
+      // Two brands can share their real domains: the titles say which is which.
+      const open = rules.filter((r) => r.allow === allowStr.value && !r.lookalike);
+      const partner = open.find((r) => r.title === title) ?? (open.length === 1 ? open[0] : undefined);
       if (partner) {
         partner.lookalike = { command, str };
         partner.allowStrings.push(allowStr);
@@ -429,6 +433,8 @@ export interface Blocklist {
   subjects: Entry[] | null;
   phrases: PhraseList[];
   links: Link[] | null;
+  /** Which of the three link lists the script has, so only those are offered. */
+  linkLists: { delete: boolean; hold: boolean; parts: boolean };
   brands: Brand[];
   /** Lists long enough that a mail server might cut them off. */
   tooLong: ChainId[];
@@ -495,6 +501,7 @@ export function readBlocklist(script: string): Blocklist | null {
     subjects: text("subjects"),
     phrases,
     links,
+    linkLists: { delete: lists.has("linksDelete"), hold: lists.has("linksHold"), parts: lists.has("linksParts") },
     brands: brandRules(script, commands).map(describeBrand),
     tooLong,
   };
@@ -585,15 +592,19 @@ function editList(script: string, id: ListId, change: { add?: string; remove?: n
   // From the end, so earlier positions stay right.
   for (const index of [...remove].sort((a, b) => b - a)) {
     const { str } = items[index]!;
-    const comma = /^\s*,/.exec(script.slice(str.end));
-    if (comma) {
-      // Take the comma and the gap up to the next item with it.
-      const after = str.end + comma[0].length;
-      const space = /^\s*/.exec(script.slice(after))![0];
-      script = splice(script, str.start, after + space.length, "");
-    } else {
-      const before = /,\s*$/.exec(script.slice(0, str.start));
-      script = splice(script, before ? str.start - before[0].length : str.start, str.end, "");
+    // Commas are found as tokens, so comments between items don't hide them.
+    const tokens = tokenize(script);
+    const at = tokens.findIndex((t) => t.start === str.start);
+    const after = tokens[at + 1];
+    const before = tokens[at - 1];
+    if (after?.text === ",") {
+      // Take the comma and the gap up to what follows with it.
+      const space = /^\s*/.exec(script.slice(after.end))![0];
+      script = splice(script, str.start, after.end + space.length, "");
+    } else if (before?.text === ",") {
+      const comment = script.slice(before.end, str.start);
+      if (comment.trim()) script = splice(splice(script, str.start, str.end, ""), before.start, before.end, "");
+      else script = splice(script, before.start, str.end, "");
     }
   }
   return script;
@@ -617,6 +628,11 @@ export function replaceEntry(script: string, id: ListId, index: number, value: s
 /** Sets where a link domain is looked for; null and false everywhere removes it. */
 export function setLink(script: string, domain: string, message: Link["message"], parts: boolean): string {
   const wanted = { linksDelete: message === "delete", linksHold: message === "hold", linksParts: parts };
+  // Checked first: taking it off one list and finding the other missing would unblock it.
+  const present = contentLists(parse(script));
+  if (Object.entries(wanted).some(([id, want]) => want && !present.has(id as ListId))) {
+    throw new Error("the script has no list for that choice");
+  }
   for (const [id, want] of Object.entries(wanted) as [ListId, boolean][]) {
     const items = contentLists(parse(script)).get(id)?.items;
     if (!items) continue;

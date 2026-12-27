@@ -86,7 +86,7 @@ export function BlocklistEditor({ script, lists, onChange }: Change & { lists: B
 
       {lists.links && (
         <Section title="3. Links in messages" count={lists.links.length} note="Mail linking to these sites.">
-          <LinkList {...change} links={lists.links} />
+          <LinkList {...change} links={lists.links} available={lists.linkLists} />
         </Section>
       )}
 
@@ -273,18 +273,24 @@ function EntryList({
 
 const messageChoice = (value: string) => (value === "off" ? null : (value as "delete" | "hold"));
 
-function MessageSelect({ label, value, onChange }: { label: string; value: Link["message"]; onChange: (value: Link["message"]) => void }) {
+type LinkLists = Blocklist["linkLists"];
+
+function MessageSelect({ label, value, available, onChange }: { label: string; value: Link["message"]; available: LinkLists; onChange: (value: Link["message"]) => void }) {
   return (
     <Select aria-label={label} value={value ?? "off"} onChange={(e) => onChange(messageChoice(e.target.value))} className="h-7 text-[12px]">
-      <option value="delete">Delete</option>
-      <option value="hold">Hold for review</option>
+      {available.delete && <option value="delete">Delete</option>}
+      {available.hold && <option value="hold">Hold for review</option>}
       <option value="off">Don't check</option>
     </Select>
   );
 }
 
-function LinkList({ script, onChange, links }: Change & { links: Link[] }) {
-  const [adding, setAdding] = useState<{ domain: string; message: Link["message"]; parts: boolean }>({ domain: "", message: "delete", parts: true });
+function LinkList({ script, onChange, links, available }: Change & { links: Link[]; available: LinkLists }) {
+  const [adding, setAdding] = useState<{ domain: string; message: Link["message"]; parts: boolean }>({
+    domain: "",
+    message: available.delete ? "delete" : "hold",
+    parts: available.delete && available.parts,
+  });
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState<{ from: string; value: string } | null>(null);
   const [error, setError] = useState("");
@@ -336,13 +342,16 @@ function LinkList({ script, onChange, links }: Change & { links: Link[] }) {
         />
         <MessageSelect
           label="In the message text"
+          available={available}
           value={adding.message}
-          onChange={(message) => setAdding({ ...adding, message, parts: message === "delete" })}
+          onChange={(message) => setAdding({ ...adding, message, parts: available.parts && message === "delete" })}
         />
-        <label className="flex items-center gap-1.5 text-[12px] text-primary">
-          <input type="checkbox" checked={adding.parts} onChange={(e) => setAdding({ ...adding, parts: e.target.checked })} />
-          Delete in other parts
-        </label>
+        {available.parts && (
+          <label className="flex items-center gap-1.5 text-[12px] text-primary">
+            <input type="checkbox" checked={adding.parts} onChange={(e) => setAdding({ ...adding, parts: e.target.checked })} />
+            Delete in other parts
+          </label>
+        )}
         <Button size="sm" onClick={add}>
           Add
         </Button>
@@ -381,18 +390,21 @@ function LinkList({ script, onChange, links }: Change & { links: Link[] }) {
                 <span className="min-w-[140px] flex-1 break-all text-[12.5px] text-primary">{link.domain}</span>
                 <MessageSelect
                   label={`${link.domain} in the message text`}
+                  available={available}
                   value={link.message}
                   onChange={(message) => onChange(setLink(script, link.domain, message, link.parts))}
                 />
-                <label className="flex items-center gap-1 text-[11.5px] text-muted">
-                  <input
-                    type="checkbox"
-                    aria-label={`${link.domain} delete in other parts`}
-                    checked={link.parts}
-                    onChange={(e) => onChange(setLink(script, link.domain, link.message, e.target.checked))}
-                  />
-                  Other parts
-                </label>
+                {available.parts && (
+                  <label className="flex items-center gap-1 text-[11.5px] text-muted">
+                    <input
+                      type="checkbox"
+                      aria-label={`${link.domain} delete in other parts`}
+                      checked={link.parts}
+                      onChange={(e) => onChange(setLink(script, link.domain, link.message, e.target.checked))}
+                    />
+                    Other parts
+                  </label>
+                )}
                 <button type="button" className={iconButton} aria-label={`Edit ${link.domain}`} onClick={() => setEditing({ from: link.domain, value: link.domain })}>
                   <Pencil size={13} />
                 </button>

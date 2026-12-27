@@ -20,7 +20,8 @@ pub async fn one_click(url: &str) -> Result<()> {
         .await?;
     if !response.status().is_success() {
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        let said = crate::net::read_capped(response, 4096).await.unwrap_or_default();
+        let text = String::from_utf8_lossy(&said);
         return Err(Error::Config(format!("unsubscribe one-click: {status}: {text}")));
     }
     Ok(())

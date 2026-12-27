@@ -24,6 +24,17 @@ export function LockScreen() {
   const credential = config?.credential;
   const screen = useRef<HTMLDivElement>(null);
 
+  // Shortcuts listen on the whole window, where inert doesn't stop them: a key
+  // pressed anywhere but here must not send or delete anything behind the lock.
+  useEffect(() => {
+    const block = (e: KeyboardEvent) => {
+      const quit = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q";
+      if (!quit && !(e.target instanceof Node && screen.current?.contains(e.target))) e.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", block, true);
+    return () => window.removeEventListener("keydown", block, true);
+  }, []);
+
   // Some views are drawn straight into the page, outside what App makes inert,
   // where the keyboard could still reach them.
   useEffect(() => {

@@ -987,8 +987,17 @@ function ComposerWindow({ shown }: { shown: number }) {
   }
 
   async function handlePickAttachment() {
+    // Send waits for files still on their way to the server.
+    let uploading = false;
+    const options = {
+      multiple: true,
+      onPicked: () => {
+        uploading = true;
+        setAdding((n) => n + 1);
+      },
+    };
     try {
-      const picked = await openDialog({ multiple: true });
+      const picked = await openDialog(options);
       if (!picked) return;
       const paths = Array.isArray(picked) ? picked : [picked];
       const next: PendingAttachment[] = paths.map((p, i) => ({
@@ -999,6 +1008,8 @@ function ComposerWindow({ shown }: { shown: number }) {
       setAttachments((cur) => [...cur, ...next]);
     } catch (e) {
       setError(String(e));
+    } finally {
+      if (uploading) setAdding((n) => n - 1);
     }
   }
 

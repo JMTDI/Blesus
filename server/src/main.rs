@@ -28,6 +28,8 @@ use tokio::sync::{Mutex, Notify, OnceCell};
 use crate::space::Space;
 use crate::users::{Limiter, User, Users};
 
+const SQLITE_MEMORY: i64 = 1024 * 1024 * 1024;
+
 pub struct App {
     users: Users,
     data: PathBuf,
@@ -103,7 +105,11 @@ fn flag(name: &str) -> bool {
 async fn start() -> Result<(), String> {
     let data = PathBuf::from(env("BLESUS_DATA", "data"));
     std::fs::create_dir_all(&data).map_err(|e| format!("data directory: {e}"))?;
-    let users = Users::open(&data.join("server.db"))?;
+    let key = server_key(&data.join("secret.key"))?;
+    let users = Users::open(&data.join("server.db"), &key)?;
+    // All of SQLite's memory together. A single row of huge values would
+    // otherwise be built in full before its size could be checked.
+    unsafe { rusqlite::ffi::sqlite3_hard_heap_limit64(SQLITE_MEMORY) };
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [command, name] = arguments.as_slice() {
@@ -128,7 +134,7 @@ async fn start() -> Result<(), String> {
     }
     let app = Arc::new(App {
         users,
-        key: server_key(&data.join("secret.key"))?,
+        key,
         push: push::Push::open(&data.join("push.key"), &public_url)?,
         data,
         spaces: Mutex::new(HashMap::new()),

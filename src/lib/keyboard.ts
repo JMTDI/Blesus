@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useLockStore } from "@/lib/appLock";
 import { useAccountsStore } from "@/stores/accounts";
 import { bodyForThread } from "@/stores/bodies";
 import { useComposerStore } from "@/stores/composer";
@@ -42,6 +43,7 @@ export function useKeyboardShortcuts(): void {
         void ipc.appQuit().catch(() => {});
         return;
       }
+      if (useLockStore.getState().locked) return;
       if (action === "palette" && anywhere) {
         e.preventDefault();
         // The composer is modal: palette commands would act behind it.
@@ -55,14 +57,23 @@ export function useKeyboardShortcuts(): void {
       // Below this point: skip if typing in an input / contenteditable.
       if (action === null || isEditableTarget(e.target)) return;
 
+      // Enter on a button or link, or in a dialog, is for that, not the list.
+      if (
+        action === "open" && e.key === "Enter" && e.target instanceof Element &&
+        e.target.closest("button, a, summary, [role=button], [role=menuitem], [role=dialog]")
+      ) {
+        return;
+      }
+
       const composer = useComposerStore.getState();
       if (composer.open) return;
       const ui = useUiStore.getState();
       if (ui.settingsOpen) return;
       // Ticking in the hidden folder's list would act on mail that isn't on
-      // screen. Search results have nothing to tick either.
+      // screen. Search results have nothing to tick either, and neither does
+      // Starred, whose ids repeat between folders.
       if (showingAllInboxes() && FOLDER_ACTIONS.has(action)) return;
-      if (ui.listQuery.trim() && action.startsWith("select")) return;
+      if ((ui.listQuery.trim() || ui.starredView) && action.startsWith("select")) return;
 
       // `threads` below is the folder's list, for "x".
       const rawThreads = useThreadsStore.getState().threads;

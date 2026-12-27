@@ -144,7 +144,7 @@ export async function buildSendJob(
 }
 
 /** Local record and contacts. Best effort: the email has already gone. */
-async function recordSent(job: SendJob): Promise<void> {
+async function recordSent(job: SendJob, sentAt = Math.floor(Date.now() / 1000)): Promise<void> {
   const { log, result } = job;
   await insertSentLog({
     accountId: log.accountId,
@@ -160,7 +160,7 @@ async function recordSent(job: SendJob): Promise<void> {
     textBody: log.text || null,
     attachmentsJson: log.attachments.length > 0 ? JSON.stringify(log.attachments) : null,
     imapAppended: result?.imapAppended === true,
-    sentAt: Math.floor(Date.now() / 1000),
+    sentAt,
   }).catch((err) => console.warn("insertSentLog failed:", err));
 
   for (const recipient of [...log.to, ...log.cc, ...log.bcc]) {
@@ -242,7 +242,8 @@ async function collectSent(): Promise<void> {
     if (!(await deleteScheduledSend(entry.id))) continue;
     const job = JSON.parse(entry.job_json ?? "null") as SendJob | null;
     if (!job) continue;
-    await recordSent(job);
+    // When the server sent it, which may be long before this tab was opened.
+    await recordSent(job, entry.sent_at ?? undefined);
     toast.success("Message sent");
   }
 }

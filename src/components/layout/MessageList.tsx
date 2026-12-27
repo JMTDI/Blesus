@@ -20,7 +20,7 @@ import {
 import { cn } from "@/lib/cn";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore, withoutHidden } from "@/stores/threads";
-import { useUiStore, type ListFilter, type ListSort } from "@/stores/ui";
+import { useIsFolderLocked, useUiStore, type ListFilter, type ListSort } from "@/stores/ui";
 import { CategoryTabs } from "@/components/mail/CategoryTabs";
 import { MessageRow } from "@/components/mail/MessageRow";
 import { useAllInboxes } from "@/components/layout/useAllInboxes";
@@ -301,8 +301,7 @@ export function MessageList() {
       category: null,
       messages: [],
     };
-    useThreadsStore.getState().ensureThread(synthetic);
-    void useThreadsStore.getState().toggleStar(hit.imapUid).catch(() => {
+    void useThreadsStore.getState().toggleStar(hit.imapUid, synthetic).catch(() => {
       setSearchHits((prev) =>
         prev.map((h) =>
           h.imapUid === hit.imapUid && h.folderPath === hit.folderPath
@@ -391,17 +390,20 @@ export function MessageList() {
   }, [activeAccountId, activeFolderId, activeCategory]);
 
   const hidden = useThreadsStore((s) => s.hidden);
+  // A locked folder's mail stays out of search results and Starred.
+  const isFolderLocked = useIsFolderLocked();
   // Search results have folder paths; hidden mail is known by folder id.
-  const shownHits = hidden.size === 0
-    ? searchHits
-    : searchHits.filter((h) => {
-        const folder = folders.find((f) => f.accountId === h.accountId && f.path === h.folderPath);
-        return !hidden.has(`${folder?.id ?? -1}:${h.imapUid}`);
-      });
+  const shownHits = searchHits.filter((h) => {
+    const id = folders.find((f) => f.accountId === h.accountId && f.path === h.folderPath)?.id ?? -1;
+    return !hidden.has(`${id}:${h.imapUid}`) && !isFolderLocked(id);
+  });
 
   const scopedThreads = useMemo(() => {
     // In starred view use the cross-account starredThreads list; otherwise use the folder threads.
-    let list = withoutHidden(showAll ? all.threads : starredView ? starredThreads : threads, hidden);
+    let list = withoutHidden(
+      showAll ? all.threads : starredView ? starredThreads.filter((t) => !isFolderLocked(t.folderId)) : threads,
+      hidden,
+    );
     if (listFilter === "unread") list = list.filter((t) => t.hasUnread);
     else if (listFilter === "attachments")
       list = list.filter((t) => t.hasAttachments);
@@ -419,7 +421,7 @@ export function MessageList() {
         : b.lastMessageAt - a.lastMessageAt,
     );
     return sorted;
-  }, [threads, starredThreads, starredView, showAll, all.threads, listFilter, listSort, listQuery, hidden]);
+  }, [threads, starredThreads, starredView, showAll, all.threads, listFilter, listSort, listQuery, hidden, isFolderLocked]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: 0, people: 0, newsletters: 0, notifications: 0 };
@@ -493,9 +495,9 @@ export function MessageList() {
   // Selected mail that a tab or filter then hides mustn't be acted on unseen.
   useEffect(() => clearSelection(), [activeCategory, listFilter, listQuery, starredView, showAll, clearSelection]);
 
-  // Search results have their own list, with nothing to select. Neither does the
-  // combined inbox, where conversations of different accounts can share an id.
-  const canSelect = !showAll && !listQuery && orderedIds.length > 0;
+  // Search results and Starred have nothing to tick, and neither does the
+  // combined inbox: conversations of different folders can share an id there.
+  const canSelect = !showAll && !starredView && !listQuery && orderedIds.length > 0;
   const allSelected = canSelect && orderedIds.every((id) => selectedSet.has(id));
 
   function toggleSelectAll() {
@@ -513,15 +515,44 @@ export function MessageList() {
 
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
 
+  // Rows are memoized without their handlers, which so keep an older render's
+  // values: the order on screen has to be read when the click happens.
+  const orderedIdsRef = useRef(orderedIds);
+  orderedIdsRef.current = orderedIds;
+
+  /**
+   * Starred mail comes from many folders and ids repeat between them, so an
+   * email's own folder is brought up before anything is done with it.
+   */
+  function inItsFolder(thread: Thread, then: (threadId: number) => void) {
+    const folder = useAccountsStore.getState().folders.find((f) => f.id === thread.folderId);
+    if (!folder) return;
+    openMail(
+      { accountId: thread.accountId, folderPath: folder.path, uid: thread.id },
+      { stayInStarred: true, then },
+    );
+  }
+
+  const openStarred = (thread: Thread) => inItsFolder(thread, selectThread);
+
   function handleContextMenu(thread: Thread, event: React.MouseEvent<HTMLDivElement>) {
     event.preventDefault();
-    setMenu({ thread, x: event.clientX, y: event.clientY });
+    const at = { x: event.clientX, y: event.clientY };
+    if (!useUiStore.getState().starredView) return setMenu({ thread, ...at });
+    inItsFolder(thread, (id) => {
+      const listed = useThreadsStore.getState().threads.find((t) => t.id === id);
+      if (listed) setMenu({ thread: listed, ...at });
+    });
   }
 
   function handleRowClick(thread: Thread, event: React.MouseEvent<HTMLButtonElement>) {
+    if (useUiStore.getState().starredView) {
+      clickRow(threadKey(thread), () => openStarred(thread));
+      return;
+    }
     if (event.shiftKey) {
       event.preventDefault();
-      selectRange(thread.id, orderedIds);
+      selectRange(thread.id, orderedIdsRef.current);
       return;
     }
     if (event.ctrlKey || event.metaKey) {
@@ -554,14 +585,16 @@ export function MessageList() {
   // ── Arrow keys ──────────────────────────────────────────────────────────
   // They step through the rows on screen, whichever list that is.
   const searching = listQuery.trim() !== "";
+  // All inboxes and Starred both list mail from several folders.
+  const crossFolder = showAll || starredView;
   const view = searching
     ? `search:${listQuery}`
-    : showAll
-      ? `all:${listFilter}:${listSort}`
-      : `${activeFolderId}:${starredView}:${activeCategory}:${listFilter}:${listSort}`;
+    : crossFolder
+      ? `${showAll ? "all" : "starred"}:${activeCategory}:${listFilter}:${listSort}`
+      : `${activeFolderId}:${activeCategory}:${listFilter}:${listSort}`;
 
-  // In search and All inboxes the open email is tracked by its row: opening one
-  // can switch folders, and different accounts reuse the same ids.
+  // Outside a single folder the open email is tracked by its row: opening one
+  // can switch folders, and folders reuse the same ids.
   const [cursor, setCursor] = useState<{ key: string; reveal: boolean } | null>(null);
   const pendingOpen = useRef<number | undefined>(undefined);
   const lastRow = useRef<{ view: string; key: string; index: number } | null>(null);
@@ -582,18 +615,26 @@ export function MessageList() {
     cursor
       ? cursor.key === hitKey(hit)
       : selectedThreadId === hit.imapUid && hit.accountId === activeAccountId && hit.folderPath === activeFolder?.path;
-  const isFromAllCurrent = (thread: Thread) =>
+  const isRowCurrent = (thread: Thread) =>
     cursor ? cursor.key === threadKey(thread) : thread.id === selectedThreadId && thread.folderId === activeFolderId;
 
-  function shownRows(): { key: string; current: boolean; open: () => void }[] {
+  function shownRows(): { key: string; current: boolean; open: () => void; reveal?: () => void }[] {
     if (searching) {
       return shownHits.map((hit) => ({ key: hitKey(hit), current: isHitCurrent(hit), open: () => openHit(hit) }));
     }
     if (showAll) {
       return visible.map((thread) => ({
         key: threadKey(thread),
-        current: isFromAllCurrent(thread),
+        current: isRowCurrent(thread),
         open: () => openFromAll(thread),
+      }));
+    }
+    if (starredView) {
+      return visible.map((thread) => ({
+        key: threadKey(thread),
+        current: isRowCurrent(thread),
+        open: () => openStarred(thread),
+        reveal: () => useUiStore.getState().revealThread(thread.id, thread.folderId),
       }));
     }
     return [...pinned, ...visible].map((thread) => ({
@@ -651,11 +692,12 @@ export function MessageList() {
     const row = rows[Math.min(Math.max(to, 0), rows.length - 1)]!;
 
     window.clearTimeout(pendingOpen.current);
-    if (!searching && !showAll) {
+    if (!searching && !crossFolder) {
       row.open();
       return true;
     }
     setCursor({ key: row.key, reveal: true });
+    row.reveal?.();
     if (repeat) {
       // Key held down: open only where it stops. Nothing is open meanwhile, so
       // Delete can't act on an email that's no longer highlighted.
@@ -700,7 +742,7 @@ export function MessageList() {
   const unreadInboxes = showAll && !listQuery ? all.inboxes.filter((f) => (f.unreadCount ?? 0) > 0) : [];
   const canMarkRead = showAll
     ? unreadInboxes.length > 0 && listFilter !== "attachments"
-    : visibleUnreadIds.length > 0 || (wholeFolder && (activeFolder?.unreadCount ?? 0) > 0);
+    : !starredView && (visibleUnreadIds.length > 0 || (wholeFolder && (activeFolder?.unreadCount ?? 0) > 0));
 
   function markAllVisibleAsRead() {
     if (showAll) {
@@ -982,7 +1024,7 @@ export function MessageList() {
                   <MessageRow
                     thread={thread}
                     account={accountsById.get(thread.accountId)}
-                    selected={isFromAllCurrent(thread)}
+                    selected={isRowCurrent(thread)}
                     checked={false}
                     onClick={() => clickRow(threadKey(thread), () => openFromAll(thread))}
                     onToggleCheck={() => {}}
@@ -999,7 +1041,12 @@ export function MessageList() {
           // ── Normal thread list (virtualized) ──────────────────────────────
           <NormalThreadList
             // A fresh list per folder: scrolled to the top, no rows carried over.
-            key={activeFolder?.id ?? "none"}
+            // Starred stays put while the folder behind it changes.
+            key={starredView ? "starred" : activeFolder?.id ?? "none"}
+            starred={starredView ? {
+              current: cursor?.key ?? `${activeAccountId}:${activeFolderId}:${selectedThreadId}`,
+              inItsFolder,
+            } : null}
             error={error}
             refresh={refresh}
             isDraftsFolder={isDraftsFolder}
@@ -1510,6 +1557,8 @@ type NormalRow =
   | { kind: "message"; thread: Thread };
 
 interface NormalThreadListProps {
+  /** Set in Starred, which lists many folders: the highlighted row, and how to act on one. */
+  starred: { current: string; inItsFolder: (thread: Thread, then: (id: number) => void) => void } | null;
   error: string | null;
   refresh: () => void;
   isDraftsFolder: boolean;
@@ -1541,13 +1590,13 @@ interface NormalThreadListProps {
 }
 
 /** Calls `show` for each keyboard move of the selection made from now on. */
-function useReveal(show: (id: number) => void) {
+function useReveal(show: (id: number, folderId?: number) => void) {
   const reveal = useUiStore((s) => s.reveal);
   const seen = useRef(reveal);
   useEffect(() => {
     if (!reveal || reveal === seen.current) return;
     seen.current = reveal;
-    show(reveal.id);
+    show(reveal.id, reveal.folderId);
   });
 }
 
@@ -1559,8 +1608,15 @@ function NormalThreadList(props: NormalThreadListProps) {
     handleRowClick, toggleSelection, handleContextMenu,
     archiveThread, trashThread, permanentDeleteThread, selectThread,
     activeFolder, activeAccountId, activeCategory, loadMore,
-    autoPageHalted, resumeAutoPage,
+    autoPageHalted, resumeAutoPage, starred,
   } = props;
+  const toggleStar = useThreadsStore((s) => s.toggleStar);
+
+  /** Runs a row's button on its own email, whatever folder that is in. */
+  const act = (thread: Thread, action: (id: number) => unknown) => {
+    if (starred) starred.inItsFolder(thread, (id) => void action(id));
+    else void action(thread.id);
+  };
 
   const isTrash =
     activeFolder?.specialUse === "trash" ||
@@ -1570,8 +1626,13 @@ function NormalThreadList(props: NormalThreadListProps) {
 
   const list = useRef<VirtuosoHandle>(null);
   const scroller = useRef<HTMLElement | null>(null);
-  useReveal((id) => {
-    const index = rows.findIndex((r) => (r.kind === "message" || r.kind === "pinned") && r.thread.id === id);
+  useReveal((id, folderId) => {
+    const index = rows.findIndex(
+      (r) =>
+        (r.kind === "message" || r.kind === "pinned") &&
+        r.thread.id === id &&
+        (folderId === undefined || r.thread.folderId === folderId),
+    );
     if (index < 0) return;
     // Virtuoso's own estimate can stop a few pixels short, so once the row is
     // drawn let the browser place it: no movement if it's already in view.
@@ -1624,9 +1685,10 @@ function NormalThreadList(props: NormalThreadListProps) {
       case "draft": return `draft-${row.draft.id}`;
       case "oldest-banner": return "oldest-banner";
       case "pinned-header": return "pinned-header";
-      case "pinned": return `pinned-${row.thread.id}`;
+      // Ids repeat between folders, and Starred lists many.
+      case "pinned": return `pinned-${row.thread.folderId}:${row.thread.id}`;
       case "date-header": return `date-${row.label}`;
-      case "message": return `m-${row.thread.id}`;
+      case "message": return `m-${row.thread.folderId}:${row.thread.id}`;
       default: return `i-${index}`;
     }
   }, []);
@@ -1673,15 +1735,19 @@ function NormalThreadList(props: NormalThreadListProps) {
         return (
           <MessageRow
             thread={thread}
-            selected={thread.id === selectedThreadId}
+            selected={starred
+              ? starred.current === `${thread.accountId}:${thread.folderId}:${thread.id}`
+              : thread.id === selectedThreadId}
             checked={selectedSet.has(thread.id)}
             onClick={(e) => handleRowClick(thread, e)}
-            onToggleCheck={() => toggleSelection(thread.id)}
+            onToggleCheck={starred ? () => {} : () => toggleSelection(thread.id)}
             onContextMenu={(e) => handleContextMenu(thread, e)}
-            onArchive={() => { selectThread(null); void archiveThread(thread.id); }}
+            onToggleStar={() => void toggleStar(thread.id, starred ? thread : undefined)}
+            onArchive={() => { selectThread(null); act(thread, archiveThread); }}
             onTrash={() => {
               selectThread(null);
-              void (isTrash ? permanentDeleteThread(thread.id) : trashThread(thread.id));
+              // In Starred each email's own folder says whether this is for good.
+              act(thread, isTrash && !starred ? permanentDeleteThread : trashThread);
             }}
           />
         );
@@ -1690,7 +1756,7 @@ function NormalThreadList(props: NormalThreadListProps) {
   }, [
     refresh, openFromDraft, setLocalDrafts, bumpDraftKey,
     selectedThreadId, selectedSet, handleRowClick, toggleSelection, handleContextMenu,
-    selectThread, archiveThread, trashThread, permanentDeleteThread, isTrash,
+    selectThread, archiveThread, trashThread, permanentDeleteThread, isTrash, starred?.current, toggleStar,
   ]);
 
   const showLoadMoreFooter =

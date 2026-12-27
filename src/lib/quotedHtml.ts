@@ -42,7 +42,9 @@ export function containQuotedHtml(html: string, remote: boolean): string {
         if (element.localName === "img") element.setAttribute(SET_ASIDE, src);
         element.removeAttribute("src");
       }
-      for (const name of ["srcset", "poster", "background"]) {
+      // Drawings fetch through href; a link's waits for a click.
+      const drawn = element.localName === "image" || element.localName === "use" || element.localName === "feImage";
+      for (const name of ["srcset", "poster", "background", ...(drawn ? ["href", "xlink:href"] : [])]) {
         const value = element.getAttribute(name);
         if (value && isRemoteReference(value)) element.removeAttribute(name);
       }

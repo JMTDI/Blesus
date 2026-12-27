@@ -7,6 +7,8 @@ interface OpenOptions {
   multiple?: boolean;
   directory?: boolean;
   filters?: Array<{ name: string; extensions: string[] }>;
+  /** Web only: files are chosen and now uploading. */
+  onPicked?: () => void;
 }
 
 function pick(options: OpenOptions): Promise<File[]> {
@@ -37,6 +39,7 @@ export async function open(options: OpenOptions = {}): Promise<any> {
   if (options.directory) return "download:";
   const files = await pick(options);
   if (files.length === 0) return null;
+  options.onPicked?.();
   const paths = await Promise.all(files.map(keep));
   return options.multiple ? paths : paths[0];
 }

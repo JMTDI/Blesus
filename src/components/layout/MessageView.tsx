@@ -36,7 +36,8 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { cn } from "@/lib/cn";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
-import { useUiStore } from "@/stores/ui";
+import { useIsFolderLocked, useUiStore } from "@/stores/ui";
+import { inConversationOf } from "@/lib/conversation";
 import { bodyKey, useBodiesStore } from "@/stores/bodies";
 import { useComposerStore } from "@/stores/composer";
 import { Avatar } from "@/components/mail/Avatar";
@@ -195,8 +196,12 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
   const selectThread = useUiStore((s) => s.selectThread);
 
   // Look up in current-folder threads first, then fall back to the starred virtual list.
+  // Ids repeat between folders, so only one of this folder will do.
+  const isFolderLocked = useIsFolderLocked();
   const realThread = threads.find((t) => t.id === selectedThreadId)
-    ?? starredThreads.find((t) => t.id === selectedThreadId);
+    ?? starredThreads.find(
+      (t) => t.id === selectedThreadId && t.folderId === activeFolderId && !isFolderLocked(t.folderId),
+    );
   const activeFolder = folders.find((f) => f.id === activeFolderId);
 
   const [convMessages, setConvMessages] = useState<ConvMsg[]>([]);
@@ -368,9 +373,18 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
           }
         }
       }
+      // Sharing a subject isn't enough to be the same conversation.
+      const related = myGroup
+        ? merged
+        : inConversationOf(
+            merged,
+            thread!.folderId,
+            thread!.messages.length > 0 ? thread!.messages.map((m) => m.uid) : [thread!.id],
+            useThreadsStore.getState().standaloneUids[String(effectAccountId)],
+          );
       // Filter out subjects the user has explicitly excluded from this thread.
       const excluded = getExclusionsForThread(effectAccountId, threadNorm);
-      const filtered = excluded.length === 0 ? merged : merged.filter((row) => {
+      const filtered = excluded.length === 0 ? related : related.filter((row) => {
         const rNorm = normalizeSubject(row.subject ?? "");
         return !excluded.some((ex) => rNorm === ex || rNorm.includes(ex));
       });
@@ -394,7 +408,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
       // Write the cross-folder count into the separate convCounts map so the
       // list badge stays correct even when fetchFolder rebuilds threads.
       if (msgs.length > 0 && thread) {
-        const key = `${thread.accountId}:${normalizeSubject(thread.subject)}`;
+        const key = `${thread.accountId}:${thread.folderId}:${thread.id}`;
         useThreadsStore.getState().setConvCounts({ [key]: msgs.length });
       }
     }
@@ -486,7 +500,11 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
             },
           ];
   // The same list unless something in it was deleted, so nothing redraws for it.
-  const messages = hidden.size === 0 ? listed : listed.filter((m) => !isHidden(m));
+  // A locked folder's part of the conversation stays out too.
+  const isShut = (m: ConvMsg) =>
+    isFolderLocked(folders.find((f) => f.accountId === threadAccountId && f.path === m.folderPath)?.id ?? -1);
+  const leftOut = (m: ConvMsg) => isShut(m) || (hidden.size > 0 && isHidden(m));
+  const messages = listed.some(leftOut) ? listed.filter((m) => !leftOut(m)) : listed;
 
   // Determine if this message is already in a merge group (used for toast wording only)
   const threadNorm = normalizeSubject(thread.subject);

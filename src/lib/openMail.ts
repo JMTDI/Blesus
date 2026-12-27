@@ -20,14 +20,20 @@ export const forgetKeptSearch = () => {
 
 export function openMail(
   target: MailTarget,
-  { stayInAllInboxes = false, keepSearch = false } = {},
+  {
+    stayInAllInboxes = false,
+    keepSearch = false,
+    stayInStarred = false,
+    // Run once the email is listed in its own folder. By default it's opened.
+    then = (threadId: number) => useUiStore.getState().selectThread(threadId),
+  } = {},
 ): void {
   // A notification tapped while locked: opening would also mark it read.
   if (useLockStore.getState().locked) {
     const wait = useLockStore.subscribe((lock) => {
       if (lock.locked) return;
       wait();
-      openMail(target, { stayInAllInboxes, keepSearch });
+      openMail(target, { stayInAllInboxes, keepSearch, stayInStarred, then });
     });
     return;
   }
@@ -38,7 +44,7 @@ export function openMail(
 
   const ui = useUiStore.getState();
   ui.closeSettings();
-  ui.setStarredView(false);
+  if (!stayInStarred) ui.setStarredView(false);
   // The lock screen of a protected folder isn't shown over All inboxes.
   const locked = ui.protectedFolderIds.has(folder.id) && !ui.unlockedFolderIds.has(folder.id);
   if (!stayInAllInboxes || locked) ui.setAllInboxes(false);
@@ -53,25 +59,35 @@ export function openMail(
   if (uid === undefined) return;
 
   // The folder may still be loading; select the conversation once it's listed.
+  let waiting = true;
+  let stop = () => {
+    waiting = false;
+  };
   const select = () => {
-    const thread = useThreadsStore.getState().threads.find(
+    const { threads } = useThreadsStore.getState();
+    const thread = threads.find(
       (t) => t.folderId === folder.id && (t.id === uid || t.messages.some((m) => m.uid === uid)),
     );
-    if (!thread) return false;
-    useUiStore.getState().selectThread(thread.id);
-    return true;
+    // Reading and acting on a conversation go by its id alone, which other
+    // folders reuse: wait until that id finds this one.
+    if (!thread || threads.find((t) => t.id === thread.id) !== thread) return;
+    // First: deleting it, say, changes the list being watched, which would
+    // otherwise come back here and do it again.
+    stop();
+    then(thread.id);
   };
-  if (select()) return;
-  let waiting = true;
-  const stop = () => {
+  select();
+  if (!waiting) return;
+  const unsubscribe = useThreadsStore.subscribe(() => {
+    if (useAccountsStore.getState().activeFolderId !== folder.id) stop();
+    else select();
+  });
+  const timer = window.setTimeout(() => stop(), LOAD_TIMEOUT_MS);
+  stop = () => {
     waiting = false;
     unsubscribe();
     window.clearTimeout(timer);
   };
-  const unsubscribe = useThreadsStore.subscribe(() => {
-    if (useAccountsStore.getState().activeFolderId !== folder.id || select()) stop();
-  });
-  const timer = window.setTimeout(stop, LOAD_TIMEOUT_MS);
   cancelPending = stop;
 
   // Older than what the list loads: show it from the saved copy instead.
@@ -79,8 +95,7 @@ export function openMail(
     .getState()
     .openStored(folder, uid)
     .then((found) => {
-      if (!found || !waiting || useAccountsStore.getState().activeFolderId !== folder.id) return;
-      stop();
-      useUiStore.getState().selectThread(uid);
+      // Adding it may have done this already, through the watch above.
+      if (found && waiting && useAccountsStore.getState().activeFolderId === folder.id) select();
     });
 }

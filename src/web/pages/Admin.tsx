@@ -99,7 +99,7 @@ export function Admin() {
 
   function remove(user: User) {
     if (window.confirm(`Delete ${user.username} and everything stored for them? This can't be undone.`)) {
-      void act(() => request("DELETE", `/admin/users/${user.id}`), "Account deleted.");
+      void act(() => request("DELETE", `/admin/users/${user.id}`, { adminPassword: mine }), "Account deleted.");
     }
   }
 
@@ -116,7 +116,7 @@ export function Admin() {
               const open = e.target.checked;
               setSignupOpen(open);
               void act(() =>
-                request("POST", "/admin/settings", { signupOpen: open }).catch((error) => {
+                request("POST", "/admin/settings", { signupOpen: open, adminPassword: mine }).catch((error) => {
                   setSignupOpen(!open);
                   throw error;
                 }),
@@ -179,7 +179,7 @@ export function Admin() {
       </Card>
 
       <Card title="Accounts">
-        <Field label="Your password (to reset a password or two-step, or make an admin)">
+        <Field label="Your password (to delete, disable or change who's in charge of an account, or open sign-up)">
           <Input type="password" value={mine} onChange={(e) => setMine(e.target.value)} autoComplete="current-password" />
         </Field>
         {rows.map(({ user, usedBytes }) => (

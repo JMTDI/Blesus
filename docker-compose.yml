@@ -14,7 +14,9 @@ services:
       - data:/data
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=256m
+    # Leaves the rest of the machine standing if something runs away.
+    mem_limit: 3g
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

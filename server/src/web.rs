@@ -27,6 +27,11 @@ use crate::{ai, invoke, push, App};
 
 /// Uploads and cached attachments travel in request bodies.
 const BODY_LIMIT: usize = 100 * 1024 * 1024;
+/// Everything else is small. A body is read into memory before its handler
+/// can refuse it, and signing in needs no account.
+const SMALL_BODY_LIMIT: usize = 64 * 1024;
+/// A question comes with a handful of emails.
+const QUESTION_LIMIT: usize = 1024 * 1024;
 const COOKIE: &str = "blesus_session";
 /// An event that ends the streams of a space being closed.
 pub const CLOSED: &str = "space-closed";
@@ -321,6 +326,10 @@ pub fn password_again(app: &App, user: &User, password: &str) -> Result<bool, St
 }
 
 fn require_password(app: &App, user: &User, password: &str) -> Result<(), Error> {
+    // Left empty is a reminder, not a wrong guess.
+    if password.is_empty() {
+        return Err(Error(StatusCode::BAD_REQUEST, "Enter your password to do that.".into()));
+    }
     if password_again(app, user, password)? {
         Ok(())
     } else {
@@ -523,7 +532,12 @@ async fn admin_change(
     if app.users.get(id).is_none() {
         return Err("No such user.".to_string().into());
     }
-    if change.password.is_some() || change.reset_totp == Some(true) || change.is_admin == Some(true) {
+    // Taking over an account, or taking one away, asks again who's asking.
+    if change.password.is_some()
+        || change.reset_totp == Some(true)
+        || change.is_admin.is_some()
+        || change.disabled == Some(true)
+    {
         require_password(&app, &admin, change.admin_password.as_deref().unwrap_or_default())?;
     }
     if let Some(is_admin) = change.is_admin {
@@ -552,10 +566,23 @@ async fn admin_change(
     done()
 }
 
-async fn admin_delete(State(app): State<Shared>, Admin(admin): Admin, Path(id): Path<i64>) -> Reply {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Confirm {
+    #[serde(default)]
+    admin_password: String,
+}
+
+async fn admin_delete(
+    State(app): State<Shared>,
+    Admin(admin): Admin,
+    Path(id): Path<i64>,
+    Json(body): Json<Confirm>,
+) -> Reply {
     if id == admin.id {
         return Err("You can't delete yourself.".to_string().into());
     }
+    require_password(&app, &admin, &body.admin_password)?;
     app.users.delete(id)?;
     app.close_space(id).await;
     let dir: &FsPath = &space::user_dir(&app.data, id);
@@ -574,10 +601,15 @@ async fn admin_settings(State(app): State<Shared>, _: Admin) -> Json<Value> {
 struct Settings {
     signup_open: Option<bool>,
     default_quota_mb: Option<i64>,
+    #[serde(default)]
+    admin_password: String,
 }
 
-async fn admin_set_settings(State(app): State<Shared>, _: Admin, Json(body): Json<Settings>) -> Reply {
+async fn admin_set_settings(State(app): State<Shared>, Admin(admin): Admin, Json(body): Json<Settings>) -> Reply {
     if let Some(open) = body.signup_open {
+        if open {
+            require_password(&app, &admin, &body.admin_password)?;
+        }
         app.users.set_signup_open(open)?;
     }
     if let Some(mb) = body.default_quota_mb {
@@ -676,14 +708,15 @@ pub fn router(app: Shared, web: &FsPath) -> Router {
         .route("/me/totp/disable", post(totp_disable))
         .route("/me/sessions", get(sessions))
         .route("/me/sessions/end-others", post(end_other_sessions))
-        .route("/ai/ask", post(ask))
+        .route("/ai/ask", post(ask).layer(DefaultBodyLimit::max(QUESTION_LIMIT)))
         .route("/push/key", get(push_key))
         .route("/push/subscribe", post(push_subscribe))
         .route("/push/unsubscribe", post(push_unsubscribe))
         .route("/push/test", post(push_test))
-        .route("/invoke/:command", post(run))
+        // These two ask who is signing in before they read anything.
+        .route("/invoke/:command", post(run).layer(DefaultBodyLimit::max(BODY_LIMIT)))
         .route("/events", get(events))
-        .route("/files/*name", put(upload).get(download))
+        .route("/files/*name", put(upload).get(download).layer(DefaultBodyLimit::max(BODY_LIMIT)))
         .route("/admin/users", get(admin_users).post(admin_create))
         .route("/admin/users/:id", post(admin_change).delete(admin_delete))
         .route("/admin/settings", get(admin_settings).post(admin_set_settings))
@@ -692,7 +725,7 @@ pub fn router(app: Shared, web: &FsPath) -> Router {
         .route("/admin/stats", get(admin_stats))
         .fallback(|| async { Error(StatusCode::NOT_FOUND, "Not found.".into()) })
         .layer(middleware::from_fn(same_origin))
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
         .with_state(app);
     Router::new()
         .nest("/api", api)

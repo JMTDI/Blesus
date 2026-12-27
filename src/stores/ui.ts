@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { create } from "zustand";
 import type { Theme, ReadingPane, Density, MailCategory } from "@/types";
 import { getSettings, setSetting } from "@/lib/settings";
@@ -76,8 +77,8 @@ interface UiState {
   selectedIds: number[];
   selectionAnchorId: number | null;
   /** Set by keyboard moves so the list scrolls the email into view. */
-  reveal: { id: number } | null;
-  revealThread: (id: number) => void;
+  reveal: { id: number; folderId?: number } | null;
+  revealThread: (id: number, folderId?: number) => void;
   syncIntervalMs: number;
   notificationsEnabled: boolean;
   taskbarBadgeEnabled: boolean;
@@ -178,6 +179,13 @@ function persistListWidth(width: number) {
   }, 400);
 }
 
+/** Whether a folder has a password that hasn't been entered. */
+export function useIsFolderLocked(): (folderId: number) => boolean {
+  const protectedIds = useUiStore((s) => s.protectedFolderIds);
+  const unlockedIds = useUiStore((s) => s.unlockedFolderIds);
+  return useCallback((id: number) => protectedIds.has(id) && !unlockedIds.has(id), [protectedIds, unlockedIds]);
+}
+
 export const useUiStore = create<UiState>((set) => ({
   theme: "dark",
   readingPane: "right",
@@ -226,7 +234,7 @@ export const useUiStore = create<UiState>((set) => ({
   selectedIds: [],
   selectionAnchorId: null,
   reveal: null,
-  revealThread: (id) => set({ reveal: { id } }),
+  revealThread: (id, folderId) => set({ reveal: { id, folderId } }),
   syncIntervalMs: 60_000,
   notificationsEnabled: true,
   taskbarBadgeEnabled: true,

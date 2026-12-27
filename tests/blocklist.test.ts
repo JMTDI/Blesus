@@ -122,3 +122,32 @@ test("typed entries are checked", () => {
   assert.ok("error" in check("address", "me@test"));
   assert.ok("error" in check("text", "${bad}"));
 });
+
+test("a rule on several headers lists what it looks for, not the header names", () => {
+  const script = SCRIPT + 'if header :contains ["From", "Reply-To"] ["Acme Pills"] {\n    discard;\n    stop;\n}\n';
+  assert.deepEqual(texts(readBlocklist(script)!.names), ["Acme Pills"]);
+  assert.match(addEntry(script, "names", "spammer"), /\["From", "Reply-To"\] \["Acme Pills", "spammer"\]/);
+});
+
+test("a link choice without its list is refused, not dropped", () => {
+  const script = SCRIPT.replace('    fileinto "Suspicious Sender";', "    discard;");
+  assert.equal(readBlocklist(script)!.linkLists.hold, false);
+  assert.throws(() => setLink(script, "t.test", "hold", false), /no list/);
+});
+
+test("removing a brand leaves another's look-alike rule when they share domains", () => {
+  const first = addBrand(SCRIPT, "Zed", ["zed"], ["shared.test"], false);
+  const both = addBrand(first, "Yak", ["yak"], ["shared.test"], true);
+  const without = removeBrand(both, 1);
+  assert.match(without, /# Yak: look-alike sender domain/);
+});
+
+test("removing the last item past comments leaves no stray comma", () => {
+  const script = SCRIPT.replace(
+    'if header :contains "Subject" ["Win now", "Final notice"]',
+    'if header :contains "Subject" [\n    "Win now", # money\n    "Final notice" # pressure\n]',
+  );
+  const after = removeEntry(script, "subjects", 1);
+  assert.deepEqual(texts(readBlocklist(after)!.subjects), ["Win now"]);
+  assert.match(after, /"Win now" # money/);
+});

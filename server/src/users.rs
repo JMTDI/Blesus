@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use aes_gcm::aead::rand_core::RngCore;
-use aes_gcm::aead::OsRng;
+use aes_gcm::aead::{Aead, OsRng};
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::Engine;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -175,7 +176,10 @@ impl Limiter {
     }
 }
 
-pub struct Users(Mutex<Connection>);
+pub struct Users(Mutex<Connection>, Aes256Gcm);
+
+/// Marks a two-step secret as encrypted with the server's key.
+const SEALED: &str = "v1:";
 
 const COLUMNS: &str = "id, username, is_admin, disabled, totp_secret IS NOT NULL AND totp_on,
     quota_mb, created_at, last_seen";
@@ -198,7 +202,7 @@ fn text(e: rusqlite::Error) -> String {
 }
 
 impl Users {
-    pub fn open(path: &Path) -> Result<Self, String> {
+    pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self, String> {
         let conn = Connection::open(path).map_err(text)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -259,7 +263,41 @@ impl Users {
         .map_err(text)?;
         // Fails, harmlessly, once the column is there.
         let _ = conn.execute("ALTER TABLE mail_seen ADD COLUMN uid_validity INTEGER NOT NULL DEFAULT 0", []);
-        Ok(Self(Mutex::new(conn)))
+        let users = Self(Mutex::new(conn), Aes256Gcm::new(key.into()));
+        users.seal_old_secrets()?;
+        Ok(users)
+    }
+
+    fn seal(&self, secret: &[u8]) -> Result<String, String> {
+        let mut nonce = [0u8; 12];
+        OsRng.fill_bytes(&mut nonce);
+        let sealed = self.1.encrypt(Nonce::from_slice(&nonce), secret).map_err(|_| "encrypting failed".to_string())?;
+        let both = [&nonce[..], &sealed].concat();
+        Ok(format!("{SEALED}{}", base64::engine::general_purpose::STANDARD.encode(both)))
+    }
+
+    fn unseal(&self, stored: &str) -> Option<Vec<u8>> {
+        let both = base64::engine::general_purpose::STANDARD.decode(stored.strip_prefix(SEALED)?).ok()?;
+        let (nonce, sealed) = both.split_at_checked(12)?;
+        self.1.decrypt(Nonce::from_slice(nonce), sealed).ok()
+    }
+
+    /// Secrets saved before they were encrypted.
+    fn seal_old_secrets(&self) -> Result<(), String> {
+        let old: Vec<(i64, String)> = {
+            let db = self.db();
+            let mut statement = db
+                .prepare("SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL AND totp_secret NOT LIKE 'v1:%'")
+                .map_err(text)?;
+            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(text)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(text)?
+        };
+        for (id, plain) in old {
+            let Ok(secret) = base64::engine::general_purpose::STANDARD.decode(plain) else { continue };
+            let sealed = self.seal(&secret)?;
+            self.db().execute("UPDATE users SET totp_secret = ?1 WHERE id = ?2", params![sealed, id]).map_err(text)?;
+        }
+        Ok(())
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -386,7 +424,7 @@ impl Users {
                 Ok((r.get(0)?, r.get(1)?))
             });
         let Ok((Some(secret), used)) = row else { return false };
-        let Ok(secret) = base64::engine::general_purpose::STANDARD.decode(secret) else { return false };
+        let Some(secret) = self.unseal(&secret) else { return false };
         let Some(step) = totp::verify(&secret, code, used as u64) else { return false };
         db.execute("UPDATE users SET totp_used = ?1 WHERE id = ?2", params![step as i64, id]).is_ok()
     }
@@ -395,7 +433,7 @@ impl Users {
     pub fn start_totp(&self, id: i64) -> Result<String, String> {
         let mut secret = [0u8; 20];
         OsRng.fill_bytes(&mut secret);
-        let stored = base64::engine::general_purpose::STANDARD.encode(secret);
+        let stored = self.seal(&secret)?;
         self.db()
             .execute("UPDATE users SET totp_secret = ?1, totp_on = 0, totp_used = 0 WHERE id = ?2", params![stored, id])
             .map_err(text)?;
@@ -692,7 +730,22 @@ mod tests {
     fn users(name: &str) -> Users {
         let path = std::env::temp_dir().join(format!("blesus-users-{name}-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        Users::open(&path).unwrap()
+        Users::open(&path, &[7; 32]).unwrap()
+    }
+
+    #[test]
+    fn two_step_secrets_are_stored_encrypted() {
+        let users = users("sealed");
+        let sam = users.create("sam", "correct horse battery", true).unwrap();
+        let stored = || -> String { users.db().query_row("SELECT totp_secret FROM users", [], |r| r.get(0)).unwrap() };
+        users.start_totp(sam.id).unwrap();
+        assert!(stored().starts_with(SEALED));
+
+        // One saved by an older version.
+        let plain = base64::engine::general_purpose::STANDARD.encode(b"12345678901234567890");
+        users.db().execute("UPDATE users SET totp_secret = ?1", [&plain]).unwrap();
+        users.seal_old_secrets().unwrap();
+        assert_eq!(users.unseal(&stored()).unwrap(), b"12345678901234567890");
     }
 
     #[test]
