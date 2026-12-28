@@ -33,7 +33,16 @@ type Draft = {
   use: boolean;
 };
 
-const DEFAULT_NAME = "My filters";
+// No spaces: Forward Email refuses them in a script's name.
+const DEFAULT_NAME = "my-filters";
+
+/** A name every server takes, not already used by another script. */
+function plainName(name: string, taken: Script[]): string {
+  const base = name.replace(/[^\w.+-]+/g, "-").replace(/^-+|-+$/g, "") || "filters";
+  let plain = base;
+  for (let n = 2; taken.some((s) => s.name === plain); n++) plain = `${base}-${n}`;
+  return plain;
+}
 
 /** Where to look, most likely first. Forward Email uses 2190 for STARTTLS. */
 function guesses(host: string): Server[] {
@@ -149,7 +158,7 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
 
   function newFilter() {
     let name = DEFAULT_NAME;
-    for (let n = 2; scripts?.some((s) => s.name === name); n++) name = `${DEFAULT_NAME} ${n}`;
+    for (let n = 2; scripts?.some((s) => s.name === name); n++) name = `${DEFAULT_NAME}-${n}`;
     setDraftError("");
     setDraft({ name, isNew: true, rules: [], lists: false, script: "", use: !scripts?.some((s) => s.active) });
   }
@@ -169,18 +178,34 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
     const script = draft.rules ? generate(draft.rules, addresses) : draft.script;
     setBusy(true);
     setDraftError("");
+    const wasOn = !!scripts?.some((s) => s.name === name && s.active);
+    const running = draft.use || wasOn;
+    let saved = name;
     try {
       const signIn = await config(account, server);
-      await ipc.sievePut(signIn, name, script);
-      if (draft.use && !scripts?.some((s) => s.name === name && s.active)) await ipc.sieveActivate(signIn, name);
+      try {
+        await ipc.sievePut(signIn, name, script);
+      } catch (err) {
+        // A script made on the provider's website can have a name that
+        // ManageSieve won't write to, so it's saved under a plainer one.
+        if (!/characters in script name/i.test(String(err))) throw err;
+        saved = plainName(name, scripts ?? []);
+        await ipc.sievePut(signIn, saved, script);
+      }
+      if (running && !(wasOn && saved === name)) await ipc.sieveActivate(signIn, saved);
     } catch (err) {
       // The server checks the script; keep the text so it can be fixed.
       setDraftError(String(err));
       setBusy(false);
       return;
     }
-    const running = draft.use || scripts?.some((s) => s.name === name && s.active);
-    toast.success(running ? "Saved. Your filters are on." : "Saved, but not turned on");
+    if (saved !== name) {
+      toast.success(
+        `Saved as “${saved}”${running ? " and turned on" : ", not turned on"}. Your mail server doesn't allow that name.`,
+      );
+    } else {
+      toast.success(running ? "Saved. Your filters are on." : "Saved, but not turned on");
+    }
     setDraft(null);
     await load(account, server);
   }
@@ -216,7 +241,7 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
             <Input
               value={draft.name}
               disabled={!draft.isNew}
-              placeholder="e.g. Block list"
+              placeholder="e.g. block-list"
               onChange={(e) => setDraft({ ...draft, name: e.target.value })}
             />
           </Field>
