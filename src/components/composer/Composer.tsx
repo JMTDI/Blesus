@@ -683,6 +683,9 @@ function ComposerWindow({ shown }: { shown: number }) {
     {
       extensions: [StarterKit.configure({ paragraph: false }), SignatureParagraph, TextStyleMark, Underline, FlagEmojiNode, InlineImageNode, LinkExtension.configure({ openOnClick: false, HTMLAttributes: { rel: "noopener noreferrer", target: "_blank" } })],
       content: start.prefillBodyHtml || "<p></p>",
+      // On iOS, focusing from a command makes this one dispatch mid-command,
+      // which throws "mismatched transaction". Nothing here reads focus.
+      enableCoreExtensions: { focusEvents: false },
       editorProps: {
         attributes: {
           class: "blesus-editor outline-none min-h-[220px] px-4 py-3 text-[13px] leading-normal",
@@ -786,11 +789,11 @@ function ComposerWindow({ shown }: { shown: number }) {
       setFromAccountId(from);
       // A draft keeps what was saved, and a hidden editor shows no signature.
       if (from != null && prefillDraftId == null && !hideEditor) swapSignatureInEditor(editor, accounts, from);
-      editor.commands.focus("start");
       // Taken after the sender is in place, so choosing it isn't a change.
       latest.current.from = from;
       baseline.current = JSON.stringify(draftInput());
       setReady(true);
+      editor.commands.focus("start");
     })();
     return () => {
       cancelled = true;
