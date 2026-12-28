@@ -690,6 +690,9 @@ async fn security_headers(request: Request, next: Next) -> Response {
     set("x-frame-options", "DENY");
     if api {
         set("cache-control", "no-store");
+    } else if !fixed {
+        // The page names the current scripts, so an old copy means an old app.
+        set("cache-control", "no-cache");
     }
     response
 }

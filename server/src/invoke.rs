@@ -139,9 +139,15 @@ pub async fn invoke(app: &App, user: &User, space: &Arc<Space>, command: &str, a
         // ManageSieve signs in to the mail server the way IMAP does.
         "sieve_list" => reply(sieve::list(&call.imap().await?).await),
         "sieve_get" => reply(sieve::get(&call.imap().await?, &call.arg::<String>("name")?).await),
-        "sieve_put" => reply(
-            sieve::put(&call.imap().await?, &call.arg::<String>("name")?, &call.arg::<String>("script")?).await,
-        ),
+        "sieve_put" => {
+            let name: String = call.arg("name")?;
+            let saved = sieve::put(&call.imap().await?, &name, &call.arg::<String>("script")?).await;
+            // Which name a provider refused can't be seen any other way.
+            if let Some(e) = saved.as_ref().err().filter(|e| e.to_string().contains("script name")) {
+                log::warn!("{e}: {name:?}");
+            }
+            reply(saved)
+        }
         "sieve_activate" => {
             reply(sieve::activate(&call.imap().await?, call.arg::<Option<String>>("name")?.as_deref()).await)
         }
