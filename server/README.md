@@ -50,7 +50,7 @@ website, install [fail2ban](https://github.com/fail2ban/fail2ban):
 ```sh
 sudo apt-get install -y fail2ban
 sudo cp deploy/fail2ban/filter.conf /etc/fail2ban/filter.d/blesus.conf
-sudo cp deploy/fail2ban/jail.local /etc/fail2ban/jail.d/blesus.local
+sudo cp deploy/fail2ban/jail.conf /etc/fail2ban/jail.d/blesus.local
 sudo install -D -m 644 deploy/fail2ban/after-docker.conf /etc/systemd/system/fail2ban.service.d/blesus.conf
 sudo systemctl daemon-reload && sudo systemctl restart fail2ban
 sudo fail2ban-client status blesus    # who is blocked
