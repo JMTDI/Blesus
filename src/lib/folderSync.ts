@@ -379,12 +379,23 @@ function showStored(folderId: number, delay = 500): void {
   }, delay);
 }
 
+/** Folders heard of but not found, so each is only looked for once. */
+const sought = new Set<string>();
+
 async function onStored({ accountId, folder: path, unread }: StoredEvent): Promise<void> {
-  const { folders, activeFolderId } = useAccountsStore.getState();
-  const folder = folders.find((f) => f.accountId === accountId && f.path === path);
+  const find = () => useAccountsStore.getState().folders.find((f) => f.accountId === accountId && f.path === path);
+  let folder = find();
+  // Made elsewhere since the folders were listed. Its new mail must still be
+  // counted, and a background tab doesn't list them again on its own.
+  if (!folder && !sought.has(`${accountId}:${path}`)) {
+    sought.add(`${accountId}:${path}`);
+    await useAccountsStore.getState().loadFoldersFor(accountId);
+    folder = find();
+    if (folder) sought.delete(`${accountId}:${path}`);
+  }
   if (!folder) return;
   if (unread != null) await updateCounts(accountId, [{ folder, status: { unseen: unread } }]);
-  if (folder.id === activeFolderId) showStored(folder.id);
+  if (folder.id === useAccountsStore.getState().activeFolderId) showStored(folder.id);
   else showStarred();
 }
 
