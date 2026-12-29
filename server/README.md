@@ -44,16 +44,18 @@ sudo systemctl restart systemd-resolved
 sudo cp deploy/auto-reboot.conf /etc/apt/apt.conf.d/52blesus-reboot
 ```
 
-To let only your own addresses (and a Tailscale network) reach SSH, put one
-address per line in `/etc/blesus-ssh-allow`, then:
+To block addresses that keep getting a password wrong, on SSH or on the
+website, install [fail2ban](https://github.com/fail2ban/fail2ban):
 
 ```sh
-sudo cp deploy/blesus-ssh-allow.service /etc/systemd/system/
-sudo systemctl enable --now blesus-ssh-allow
+sudo apt-get install -y fail2ban
+sudo cp deploy/fail2ban/filter.conf /etc/fail2ban/filter.d/blesus.conf
+sudo cp deploy/fail2ban/jail.local /etc/fail2ban/jail.d/blesus.local
+sudo install -D -m 644 deploy/fail2ban/after-docker.conf /etc/systemd/system/fail2ban.service.d/blesus.conf
+sudo systemctl daemon-reload && sudo systemctl restart fail2ban
+sudo fail2ban-client status blesus    # who is blocked
+sudo fail2ban-client unban ADDRESS
 ```
-
-Keep a way back in (Tailscale with key expiry off, or the cloud's serial
-console) for when your address changes.
 
 ## Accounts
 

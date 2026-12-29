@@ -17,6 +17,11 @@ services:
       - /tmp:size=256m
     # Leaves the rest of the machine standing if something runs away.
     mem_limit: 3g
+    # In the system journal, where fail2ban looks for failed sign-ins.
+    logging:
+      driver: journald
+      options:
+        tag: blesus
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

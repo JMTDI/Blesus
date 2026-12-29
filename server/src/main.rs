@@ -16,6 +16,7 @@ mod users;
 mod web;
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -190,6 +191,12 @@ async fn main() {
         .filter_module("imap_proto", log::LevelFilter::Warn)
         .filter_module("rustls", log::LevelFilter::Warn)
         .filter_module("sqlx", log::LevelFilter::Warn)
+        // One entry, one line: fail2ban reads the log, so text from a user or a
+        // mail server mustn't be able to start a line of its own.
+        .format(|out, record| {
+            let message = record.args().to_string().replace(['\n', '\r'], " ");
+            writeln!(out, "[{} {:<5} {}] {message}", out.timestamp(), record.level(), record.target())
+        })
         .init();
     if let Err(message) = start().await {
         eprintln!("{message}");

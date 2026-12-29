@@ -163,6 +163,7 @@ async fn setup(State(app): State<Shared>, client: Client, Json(body): Json<Setup
     let mut code = app.setup_code.lock().await;
     if app.users.count() != 0 || code.as_deref() != Some(body.code.trim()) {
         app.limiter.failed(&keys);
+        log_bad_sign_in("failed", &client);
         return Err(denied("That setup code isn't right. It's printed in the server's log."));
     }
     let user = app.users.create(&body.username, &body.password, true)?;
@@ -186,6 +187,9 @@ async fn signup(State(app): State<Shared>, client: Client, Json(body): Json<Sign
     // out. Otherwise each one already used up an invite.
     if open || result.is_err() {
         app.limiter.failed(&keys);
+    }
+    if result.is_err() {
+        log_bad_sign_in("failed", &client);
     }
     signed_in(&app, &result?, &client)
 }
@@ -216,7 +220,10 @@ async fn login(State(app): State<Shared>, client: Client, Json(body): Json<Crede
         format!("ip:{}", client.ip),
         format!("user:{}:{}", client.ip, body.username.to_lowercase()),
     ];
-    too_soon(app.limiter.attempt(&keys))?;
+    if let Err(refused) = too_soon(app.limiter.attempt(&keys)) {
+        log_bad_sign_in("refused", &client);
+        return Err(refused);
+    }
     let turn = app.hashing.acquire().await.map_err(|e| e.to_string())?;
     let worker = app.clone();
     let outcome = tokio::task::spawn_blocking(move || {
@@ -234,8 +241,17 @@ async fn login(State(app): State<Shared>, client: Client, Json(body): Json<Crede
             app.limiter.forgive(&keys);
             Ok(Json(json!({ "needsCode": true })).into_response())
         }
-        Login::Failed => Err(denied("Wrong username, password or code.")),
+        Login::Failed => {
+            log_bad_sign_in("failed", &client);
+            Err(denied("Wrong username, password or code."))
+        }
     }
+}
+
+/// fail2ban watches for these lines (deploy/fail2ban), so keep their wording.
+/// Only the address: a password typed into the name box mustn't end up here.
+fn log_bad_sign_in(what: &str, client: &Client) {
+    log::warn!("sign-in {what} from {}", client.ip);
 }
 
 async fn logout(State(app): State<Shared>, Signed(_, token): Signed) -> Response {
