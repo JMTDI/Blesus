@@ -44,6 +44,17 @@ sudo systemctl restart systemd-resolved
 sudo cp deploy/auto-reboot.conf /etc/apt/apt.conf.d/52blesus-reboot
 ```
 
+To let only your own addresses (and a Tailscale network) reach SSH, put one
+address per line in `/etc/blesus-ssh-allow`, then:
+
+```sh
+sudo cp deploy/blesus-ssh-allow.service /etc/systemd/system/
+sudo systemctl enable --now blesus-ssh-allow
+```
+
+Keep a way back in (Tailscale with key expiry off, or the cloud's serial
+console) for when your address changes.
+
 ## Accounts
 
 Sign-up is off to begin with. The **Admin** page creates accounts and one-time
