@@ -20,8 +20,17 @@ function pick(options: OpenOptions): Promise<File[]> {
     if (extensions.length > 0 && !extensions.includes("*")) {
       input.accept = extensions.map((e) => `.${e}`).join(",");
     }
-    input.onchange = () => resolve([...(input.files ?? [])]);
-    input.oncancel = () => resolve([]);
+    // iPhones can drop the choice made with a picker that isn't in the page.
+    document.querySelector("input[data-picker]")?.remove();
+    input.dataset.picker = "";
+    input.style.cssText = "position:fixed;left:-9999px;opacity:0";
+    document.body.append(input);
+    const chosen = (files: File[]) => {
+      input.remove();
+      resolve(files);
+    };
+    input.onchange = () => chosen([...(input.files ?? [])]);
+    input.oncancel = () => chosen([]);
     input.click();
   });
 }

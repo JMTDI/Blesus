@@ -948,7 +948,7 @@ export function MessageList() {
       <div className="flex-1 min-h-0 flex flex-col">
         {listQuery.trim() ? (
           // ── Search results ────────────────────────────────────────────────
-          <div ref={plainList} className="flex-1 overflow-y-auto">
+          <div ref={plainList} className="flex-1 overflow-y-auto phone:pb-20">
             {__WEB__ && (
               <AskAi
                 question={listQuery.trim()}
@@ -1012,7 +1012,7 @@ export function MessageList() {
             )}
           </div>
         ) : showAll ? (
-          <div ref={plainList} className="flex-1 overflow-y-auto" aria-label="All inboxes">
+          <div ref={plainList} className="flex-1 overflow-y-auto phone:pb-20" aria-label="All inboxes">
             {visible.map((thread, i) => {
               const label = dateGroupLabel(thread.lastMessageAt);
               const previous = visible[i - 1];
@@ -1763,22 +1763,27 @@ function NormalThreadList(props: NormalThreadListProps) {
     hasMore && (listSort !== "oldest" || autoPageHalted) && activeAccountId != null && !!activeFolder && !loading;
 
   const virtuosoComponents = useMemo(() => {
-    if (!showLoadMoreFooter) return {};
     return {
       Footer: () => (
-        <div className="flex items-center justify-center py-4">
-          <button
-            type="button"
-            disabled={loadingMore}
-            onClick={() => {
-              if (autoPageHalted) resumeAutoPage();
-              void loadMore(activeAccountId!, activeFolder!.path, activeFolder!.id);
-            }}
-            className="px-3 py-1.5 text-[12px] text-secondary hover:text-primary hover:bg-hover rounded-md transition-colors disabled:opacity-50"
-          >
-            {loadingMore ? "Loading…" : "Load older messages"}
-          </button>
-        </div>
+        <>
+          {showLoadMoreFooter && (
+            <div className="flex items-center justify-center py-4">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => {
+                  if (autoPageHalted) resumeAutoPage();
+                  void loadMore(activeAccountId!, activeFolder!.path, activeFolder!.id);
+                }}
+                className="px-3 py-1.5 text-[12px] text-secondary hover:text-primary hover:bg-hover rounded-md transition-colors disabled:opacity-50"
+              >
+                {loadingMore ? "Loading…" : "Load older messages"}
+              </button>
+            </div>
+          )}
+          {/* So the last email can scroll out from under the phone's compose button. */}
+          <div className="hidden phone:block h-20" />
+        </>
       ),
     };
   }, [showLoadMoreFooter, loadingMore, autoPageHalted, resumeAutoPage, loadMore, activeAccountId, activeFolder]);

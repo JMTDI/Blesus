@@ -7,6 +7,7 @@ import { TitleBar } from "@/components/layout/TitleBar";
 import { ResizeHandle } from "@/components/layout/ResizeHandle";
 import { SettingsPage } from "@/components/settings/SettingsPage";
 import { Composer } from "@/components/composer/Composer";
+import { ComposeButton } from "@/components/layout/ComposeButton";
 import { CommandPalette } from "@/components/CommandPalette";
 import { MoveToFolderPicker } from "@/components/mail/MoveToFolderPicker";
 import { Toaster } from "@/components/ui/Toaster";
@@ -256,6 +257,7 @@ export function Shell() {
           ) : (
             <MessageList />
           )}
+          {!settingsOpen && selectedThreadId == null && <ComposeButton />}
           {/* Moved aside rather than hidden, so its dialogs still show. */}
           {!settingsOpen && (
             <>

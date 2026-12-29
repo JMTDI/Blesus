@@ -1883,6 +1883,7 @@ function Toolbar({
       }
     } catch (e) {
       console.error("Inline image error:", e);
+      toast.error(`Couldn't add that picture: ${String(e)}`);
     }
   };
 
@@ -1922,6 +1923,7 @@ function Toolbar({
       onAddAttachment(filename, destPath);
     } catch (e) {
       console.error("Camera attach error:", e);
+      toast.error(`Couldn't attach that photo: ${String(e)}`);
     }
   };
 

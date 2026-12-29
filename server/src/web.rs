@@ -448,6 +448,7 @@ async fn upload(
     body: Bytes,
 ) -> Reply {
     let space = app.space(&user).await?;
+    log::info!("user {}: received a {} byte file", user.id, body.len());
     let path = space.upload_path(&format!("upload:/{name}"))?;
     space.has_room(body.len() as u64)?;
     if let Some(parent) = path.parent() {
