@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up Blesus, encrypted, to its backup repository
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=BACKUP_REMOTE=git@github.com:JMTDI/Blesus-backup.git
+ExecStart=/usr/bin/python3 /opt/blesus/deploy/backup.py
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up Blesus every night
+
+[Timer]
+# 2 or 3 in the morning in New York, before any overnight restart.
+OnCalendar=*-*-* 07:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

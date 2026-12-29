@@ -69,6 +69,27 @@ docker compose run --rm --no-deps -T blesus tar -C /data -cz . > blesus-backup.t
 docker compose start blesus
 ```
 
+### Nightly, to a private repository
+
+`deploy/backup.py` saves everything except downloaded mail, encrypted with
+[age](https://age-encryption.org) so only a key you keep elsewhere opens it.
+Restoring is described in [deploy/backup-README.md](../deploy/backup-README.md).
+On Debian, with the server cloned at `/opt/blesus`:
+
+```sh
+sudo apt-get install -y age git
+age-keygen -o Blesus-backup.key    # elsewhere: keep this file off the server
+sudo install -d -m 700 /var/lib/blesus-backup
+sudo nano /var/lib/blesus-backup/recipient.txt    # the public key, "age1..."
+sudo ssh-keygen -t ed25519 -N '' -f /var/lib/blesus-backup/ssh_key
+sudo cp deploy/github_known_hosts /var/lib/blesus-backup/known_hosts
+# Add ssh_key.pub to an empty private repository as a deploy key with write access.
+sudo cp deploy/blesus-backup.service deploy/blesus-backup.timer /etc/systemd/system/
+sudoedit /etc/systemd/system/blesus-backup.service    # BACKUP_REMOTE: your repository
+sudo systemctl enable --now blesus-backup.timer
+sudo systemctl start blesus-backup    # the first backup, now
+```
+
 ## All inboxes
 
 With more than one account, Blesus opens on **All inboxes**, a combined list
