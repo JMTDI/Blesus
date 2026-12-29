@@ -1,10 +1,18 @@
 import { ipc } from "@/lib/ipc";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
+import type { MailFolder } from "@/types";
 
-// Mirrors the unread count shown on Inbox folders across all accounts onto
-// the Windows taskbar as an overlay icon. Subscribes once; fires the IPC
-// only when the effective total actually changes.
+/** Whether unread mail in a folder is news, for the totals. */
+export function countsAsNew(folder: Pick<MailFolder, "name" | "path" | "specialUse">): boolean {
+  if (["sent", "drafts", "trash", "spam", "archive"].includes(folder.specialUse ?? "")) return false;
+  // Gmail's own folders (All Mail, Important, Starred) repeat mail found elsewhere.
+  if (/^\[(Gmail|Google Mail)\]/i.test(folder.path)) return false;
+  return !/\b(spam|junk)\b/i.test(folder.name) && !/\b(spam|junk)\b/i.test(folder.path);
+}
+
+// Mirrors the unread count across all accounts onto the taskbar or app icon.
+// Subscribes once; fires the IPC only when the effective total actually changes.
 export function attachTaskbarBadge(): void {
   let last = -1;
 
@@ -43,21 +51,11 @@ export function attachTaskbarBadge(): void {
     fireIpc(total);
   };
 
-  // Exclude system folders that should never count towards "new mail":
-  // sent, drafts, trash, and anything spam-like. Every other folder
-  // (inbox AND custom rule-destination folders) contributes to the badge.
-  const EXCLUDED_USE = new Set(["sent", "drafts", "trash", "junk"]);
-  const SPAMMY_NAME = /\b(spam|junk)\b/i;
   const computeUnread = (
     folders: ReturnType<typeof useAccountsStore.getState>["folders"],
   ) =>
     folders
-      .filter(
-        (f) =>
-          !EXCLUDED_USE.has(f.specialUse ?? "") &&
-          !SPAMMY_NAME.test(f.name) &&
-          !SPAMMY_NAME.test(f.path),
-      )
+      .filter(countsAsNew)
       .reduce((sum, f) => sum + (f.unreadCount || 0), 0);
 
   const recompute = () => {
@@ -71,12 +69,7 @@ export function attachTaskbarBadge(): void {
     if (total !== last) {
       // Log which folders are contributing (or not) so we can diagnose badge flips
       const breakdown = folders
-        .filter(
-          (f) =>
-            !EXCLUDED_USE.has(f.specialUse ?? "") &&
-            !SPAMMY_NAME.test(f.name) &&
-            !SPAMMY_NAME.test(f.path),
-        )
+        .filter(countsAsNew)
         .map((f) => `${f.name}(${f.unreadCount ?? 0})`)
         .join(" ");
       console.log("[badge] recompute total=", total, "folders:", breakdown, new Error().stack?.split("\n")[2]?.trim());

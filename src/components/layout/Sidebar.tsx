@@ -27,6 +27,7 @@ import { useCombinedInboxAvailable, useShowingAllInboxes } from "@/lib/allInboxe
 import { useOfflineStore } from "@/lib/offline";
 import { formatChord, keysFor } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
+import { countsAsNew } from "@/lib/badge";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import { useComposerStore } from "@/stores/composer";
@@ -169,14 +170,11 @@ export function Sidebar() {
     }
   }, [accounts, activeAccountId]);
 
-  // Sum of unread across every Inbox folder per account — matches what the
-  // taskbar badge uses as "this account has N new messages". Spam/Junk are
-  // excluded both by specialUse and by a name-pattern fallback so quirky
-  // IMAP servers without RFC 6154 attributes still get the right answer.
+  // New mail per account, custom folders included: the same rule as the app
+  // icon's number.
   const unreadByAccountId = new Map<number, number>();
   for (const f of folders) {
-    if (f.specialUse !== "inbox") continue;
-    if (/\b(spam|junk)\b/i.test(f.name) || /\b(spam|junk)\b/i.test(f.path)) continue;
+    if (!countsAsNew(f)) continue;
     unreadByAccountId.set(
       f.accountId,
       (unreadByAccountId.get(f.accountId) ?? 0) + (f.unreadCount ?? 0),
