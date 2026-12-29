@@ -1,0 +1,9 @@
+[Unit]
+Description=Update the Blesus containers
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/blesus/deploy/update.sh

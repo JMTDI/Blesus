@@ -24,7 +24,25 @@ sudo cp deploy/blesus-firewall.service /etc/systemd/system/
 sudo systemctl enable --now blesus-firewall
 ```
 
-Update with `git pull && docker compose up -d --build`.
+Update with `git pull && docker compose up -d --build`. The system's own
+updates don't reach inside the containers; to refresh those weekly (with the
+server cloned at `/opt/blesus`):
+
+```sh
+sudo cp deploy/blesus-update.service deploy/blesus-update.timer /etc/systemd/system/
+sudo systemctl enable --now blesus-update.timer
+```
+
+On Debian, these also tighten SSH (keys only, no root), stop the machine
+answering local name lookups, and let security updates restart it overnight:
+
+```sh
+sudo cp deploy/sshd.conf /etc/ssh/sshd_config.d/10-blesus.conf
+sudo sshd -t && sudo systemctl reload ssh
+sudo install -D -m 644 deploy/resolved.conf /etc/systemd/resolved.conf.d/10-blesus.conf
+sudo systemctl restart systemd-resolved
+sudo cp deploy/auto-reboot.conf /etc/apt/apt.conf.d/52blesus-reboot
+```
 
 ## Accounts
 

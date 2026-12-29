@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the Blesus containers every week
+
+[Timer]
+# 4 or 5 in the morning in New York, after any overnight restart.
+OnCalendar=Sun 09:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
