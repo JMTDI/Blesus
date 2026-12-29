@@ -6,8 +6,9 @@ import type { MailFolder } from "@/types";
 /** Whether unread mail in a folder is news, for the totals. */
 export function countsAsNew(folder: Pick<MailFolder, "name" | "path" | "specialUse">): boolean {
   if (["sent", "drafts", "trash", "spam", "archive"].includes(folder.specialUse ?? "")) return false;
-  // Gmail's own folders (All Mail, Important, Starred) repeat mail found elsewhere.
-  if (/^\[(Gmail|Google Mail)\]/i.test(folder.path)) return false;
+  // Gmail's Important and Starred repeat mail found elsewhere (as All Mail does,
+  // which is an archive). Folders of one's own can live under [Gmail] too.
+  if (/^\[(Gmail|Google Mail)\]\/(All Mail|Important|Starred)$/i.test(folder.path)) return false;
   return !/\b(spam|junk)\b/i.test(folder.name) && !/\b(spam|junk)\b/i.test(folder.path);
 }
 
