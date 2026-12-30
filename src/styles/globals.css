@@ -369,3 +369,12 @@ html.web.black {
     font-size: 16px;
   }
 }
+
+/* Holding a finger on these opens their menu, not the browser's text selection. */
+@media (pointer: coarse) {
+  html.web [data-longpress] {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}

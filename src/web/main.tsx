@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client";
 import "@fontsource-variable/inter";
 import "@/styles/globals.css";
 import { request, type User } from "./api";
+import { installLongPress } from "./longPress";
 import { Account } from "./pages/Account";
 import { Admin } from "./pages/Admin";
 import { Auth, type Status } from "./pages/Auth";
@@ -56,6 +57,7 @@ async function start() {
   }
   await import("@/main");
   mailboxUp = true;
+  installLongPress();
   composeRememberedMailto();
   startNotifications();
 }

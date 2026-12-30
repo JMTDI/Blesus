@@ -178,7 +178,7 @@ These are the defaults; change any of them in Settings → Keyboard.
 - **Accounts for several people**, invite links, storage limits and an admin page (changes to people and sign-up ask for the admin's password)
 - **Two-step sign-in** and a list of signed-in devices
 - **Background sync** and **scheduled send** with no browser open
-- **Phones** — one screen at a time, a compose button, add to the Home Screen
+- **Phones** — one screen at a time, a compose button, press and hold for menus, add to the Home Screen
 - **Push notifications**, email (`mailto:`) links, **app lock**
 - **Ask AI** — answers questions about your mail using a small model on your server
 - Deploy files for HTTPS, a firewall, weekly updates, nightly encrypted backups and fail2ban

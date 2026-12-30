@@ -776,6 +776,7 @@ function NavItem({
     <button
       type="button"
       data-nav
+      data-longpress={onContextMenu ? true : undefined}
       onClick={onClick}
       onContextMenu={onContextMenu}
       className={cn(

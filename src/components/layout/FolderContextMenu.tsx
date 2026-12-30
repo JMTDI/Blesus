@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Pencil, Trash2, Lock, LockOpen } from "lucide-react";
 import type { MailFolder } from "@/types";
 
@@ -37,6 +37,15 @@ export function FolderContextMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null);
 
+  // Opened at a point, so nudge it back if it would run off the screen.
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    if (!menu) return;
+    const fit = (at: number, size: number, room: number) => Math.max(8, Math.min(at, room - size - 8));
+    menu.style.left = `${fit(state.x, menu.offsetWidth, window.innerWidth)}px`;
+    menu.style.top = `${fit(state.y, menu.offsetHeight, window.innerHeight)}px`;
+  }, [state]);
+
   useEffect(() => {
     function onDocDown(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
@@ -44,10 +53,11 @@ export function FolderContextMenu({
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
     }
-    window.addEventListener("mousedown", onDocDown);
+    // Pointer, not mouse: iOS sends no mouse events for a tap on empty space.
+    window.addEventListener("pointerdown", onDocDown);
     window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("pointerdown", onDocDown);
       window.removeEventListener("keydown", onKey);
     };
   }, [onClose]);
