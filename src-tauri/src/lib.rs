@@ -5,6 +5,7 @@ mod file_access;
 mod keystore;
 mod mail_notification;
 mod ocr;
+mod sql_guard;
 #[cfg(windows)]
 mod webview2_check;
 #[cfg(windows)]
@@ -16,7 +17,6 @@ pub use blesus_core::{Error, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sha2::Digest;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -24,6 +24,7 @@ use tauri::{
     Manager, WebviewWindowBuilder,
 };
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_fs::FsExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::imap::idle::IdleManager;
@@ -148,11 +149,7 @@ pub fn run() {
     );
 
     // Must run before the SQL plugin validates migration checksums.
-    let initial_checksum = sha2::Sha384::digest(db::migrations::all()[0].sql.as_bytes());
-    if let Err(err) = tauri::async_runtime::block_on(db::repair::repair_original_initial(
-        &db_url,
-        &initial_checksum,
-    )) {
+    if let Err(err) = tauri::async_runtime::block_on(db::repair::repair_checksums(&db_url)) {
         eprintln!("database repair failed: {err}");
     }
 
@@ -202,11 +199,12 @@ pub fn run() {
                 .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
                 .build(),
         )
-        .plugin(
-            tauri_plugin_sql::Builder::new()
+        .plugin(sql_guard::OnlyDatabase {
+            plugin: tauri_plugin_sql::Builder::new()
                 .add_migrations(&db_url, plugin_migrations())
                 .build(),
-        )
+            url: db_url.clone(),
+        })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
@@ -269,12 +267,21 @@ pub fn run() {
             }
             webview_build_result?;
 
+            // Drafts point at files in here, so it has to be readable again
+            // after a restart.
+            let outgoing = commands::outgoing_dir_of(&app.state::<LogsDir>());
+            let _ = std::fs::create_dir_all(&outgoing);
+            app.fs_scope().allow_directory(&outgoing, false)?;
+
             // The SQL plugin runs migrations on first load, so on a new install
             // there is nothing to read yet; the next launch records it.
             let handle = app.handle().clone();
             let db_url = app.state::<DbUrl>().0.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = file_access::allow_saved_attachments(&handle, &db_url).await {
+                    log::warn!("{err}");
+                }
+                if let Err(err) = file_access::clear_unused_copies(&outgoing, &db_url).await {
                     log::warn!("{err}");
                 }
             });
@@ -372,6 +379,7 @@ pub fn run() {
             commands::backup_read_file,
             commands::log_frontend,
             commands::get_logs_dir,
+            commands::get_outgoing_dir,
             commands::get_attachment_cache_dir,
             commands::attachment_cache_read,
             commands::attachment_cache_write,

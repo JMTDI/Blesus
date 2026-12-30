@@ -11,6 +11,7 @@ import { ComposeButton } from "@/components/layout/ComposeButton";
 import { CommandPalette } from "@/components/CommandPalette";
 import { MoveToFolderPicker } from "@/components/mail/MoveToFolderPicker";
 import { Toaster } from "@/components/ui/Toaster";
+import { modalOpen } from "@/components/ui/modal";
 import { useUiStore } from "@/stores/ui";
 import { useAccountsStore } from "@/stores/accounts";
 import { useMediaPlayerStore } from "@/stores/mediaPlayer";
@@ -210,7 +211,12 @@ export function Shell() {
   useEffect(() => {
     if (!settingsOpen) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") closeSettings();
+      // A popup or dialog takes Escape for itself, and a form being filled in
+      // (marked data-editing) isn't thrown away by it.
+      if (e.key !== "Escape" || e.defaultPrevented || modalOpen() || document.querySelector("[data-editing]")) return;
+      // In a field, the first press only leaves the field.
+      if (e.target instanceof HTMLElement && e.target.matches("input, textarea, select")) e.target.blur();
+      else closeSettings();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -220,7 +226,7 @@ export function Shell() {
   useEffect(() => {
     if (!paneOffOpen) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") selectThread(null);
+      if (e.key === "Escape" && !e.defaultPrevented && !modalOpen()) selectThread(null);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

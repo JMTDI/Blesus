@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::{Duration, SystemTime};
 
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row};
@@ -37,6 +38,40 @@ pub fn ensure_allowed<R: Runtime>(app: &AppHandle<R>, path: &str) -> Result<()> 
             "{} was not chosen in a file dialog; attach or select it again",
             path.display()
         )))
+    }
+}
+
+const UNUSED_COPY_LIFE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Deletes old copies in `dir` that no draft or scheduled email points at.
+pub async fn clear_unused_copies(dir: &Path, db_url: &str) -> Result<()> {
+    let to_error = |e: sqlx::Error| Error::Config(format!("attachment copies: {e}"));
+    let options = SqliteConnectOptions::from_str(db_url).map_err(to_error)?;
+    let mut conn = sqlx::SqliteConnection::connect_with(&options).await.map_err(to_error)?;
+    let in_use: Vec<String> = sqlx::query_scalar(
+        "SELECT attachments_json FROM drafts WHERE attachments_json IS NOT NULL
+         UNION ALL SELECT payload_json FROM scheduled_sends
+         UNION ALL SELECT job_json FROM scheduled_sends WHERE job_json IS NOT NULL",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .map_err(to_error)?;
+    remove_unused(dir, &in_use, SystemTime::now());
+    Ok(())
+}
+
+fn remove_unused(dir: &Path, in_use: &[String], now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > UNUSED_COPY_LIFE));
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if old && !in_use.iter().any(|json| json.contains(name)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -111,6 +146,24 @@ mod tests {
             std::fs::remove_file(&link).unwrap();
             assert!(!escaped);
         }
+    }
+
+    #[test]
+    fn only_old_copies_nothing_points_at_are_removed() {
+        let dir = std::env::temp_dir().join(format!("blesus-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["blesus-1-kept.pdf", "blesus-2-old.pdf"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let in_use = [r#"[{"path":"/data/outgoing/blesus-1-kept.pdf"}]"#.to_string()];
+
+        remove_unused(&dir, &in_use, SystemTime::now());
+        assert!(dir.join("blesus-2-old.pdf").exists(), "recent copies stay");
+
+        remove_unused(&dir, &in_use, SystemTime::now() + UNUSED_COPY_LIFE * 2);
+        assert!(dir.join("blesus-1-kept.pdf").exists());
+        assert!(!dir.join("blesus-2-old.pdf").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

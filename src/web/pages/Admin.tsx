@@ -81,7 +81,7 @@ export function Admin() {
   function invite(event: FormEvent) {
     event.preventDefault();
     void act(async () => {
-      const { code } = await request<{ code: string }>("POST", "/admin/invites", { note, days: 7 });
+      const { code } = await request<{ code: string }>("POST", "/admin/invites", { note, days: 7, adminPassword: mine });
       setLink(`${location.origin}/#invite=${code}`);
       setNote("");
     });
@@ -106,6 +106,12 @@ export function Admin() {
   return (
     <Page title="Admin">
       {message && <p className="text-[13px] text-secondary">{message}</p>}
+
+      <Card title="Your password">
+        <Field label="Asked for before inviting, adding or changing accounts, opening sign-up or changing storage">
+          <Input type="password" value={mine} onChange={(e) => setMine(e.target.value)} autoComplete="current-password" />
+        </Field>
+      </Card>
 
       <Card title="Sign-up">
         <label className="flex items-center gap-2 text-[13px] text-primary">
@@ -179,9 +185,6 @@ export function Admin() {
       </Card>
 
       <Card title="Accounts">
-        <Field label="Your password (to delete, disable or change who's in charge of an account, or open sign-up)">
-          <Input type="password" value={mine} onChange={(e) => setMine(e.target.value)} autoComplete="current-password" />
-        </Field>
         {rows.map(({ user, usedBytes }) => (
           <div key={user.id} className="flex flex-col gap-2 border-b border-soft pb-3 last:border-0 last:pb-0">
             <p className="text-[13px] text-primary">
@@ -226,7 +229,11 @@ export function Admin() {
         <Field label="Storage for new accounts (MB)">
           <div className="flex gap-2">
             <Input type="number" min={50} value={quota} onChange={(e) => setQuota(Number(e.target.value))} />
-            <Button onClick={() => void act(() => request("POST", "/admin/settings", { defaultQuotaMb: quota }), "Saved.")}>
+            <Button
+              onClick={() =>
+                void act(() => request("POST", "/admin/settings", { defaultQuotaMb: quota, adminPassword: mine }), "Saved.")
+              }
+            >
               Save
             </Button>
           </div>

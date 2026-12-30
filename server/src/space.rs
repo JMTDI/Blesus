@@ -196,7 +196,9 @@ async fn migrate(path: &Path) -> Result<(), String> {
 
 async fn apply_migrations(path: &Path, synchronous: SqliteSynchronous) -> Result<(), String> {
     let text = |e: &dyn std::fmt::Display| format!("database setup: {e}");
-    let mut options = SqliteConnectOptions::from_str(&format!("sqlite:{}", path.display()))
+    let url = format!("sqlite:{}", path.display());
+    blesus_core::db::repair::repair_checksums(&url).await.map_err(|e| text(&e))?;
+    let mut options = SqliteConnectOptions::from_str(&url)
         .map_err(|e| text(&e))?
         .synchronous(synchronous)
         .create_if_missing(true);

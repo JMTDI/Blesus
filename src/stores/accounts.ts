@@ -4,23 +4,25 @@ import {
   getAccount,
   getAccountSecrets,
   listAccounts,
+  listFolderLocks,
   listFoldersForAccount,
   pruneFolders,
   setAccountSortOrders,
+  setFolderPasswordHash,
   upsertFolder,
   type StoredAccount,
   type StoredFolder,
 } from "@/lib/db";
 import { flog } from "@/lib/logger";
 import { ipc } from "@/lib/ipc";
+import { matchNameToSpecial, specialUses, type SpecialUse } from "@/lib/specialUse";
+import { useUiStore } from "@/stores/ui";
 
 const DEFAULT_WORKSPACE: Workspace = {
   id: 1,
   name: "Default",
   color: "#5B8DEF",
 };
-
-type SpecialUse = "inbox" | "sent" | "drafts" | "trash" | "archive" | "spam";
 
 const SPECIAL_USE_ORDER: Record<SpecialUse, number> = {
   inbox: 0,
@@ -29,16 +31,6 @@ const SPECIAL_USE_ORDER: Record<SpecialUse, number> = {
   archive: 3,
   spam: 4,
   trash: 5,
-};
-
-const FLAG_TO_SPECIAL: Record<string, SpecialUse> = {
-  "\\Inbox": "inbox",
-  "\\Sent": "sent",
-  "\\Drafts": "drafts",
-  "\\Trash": "trash",
-  "\\Archive": "archive",
-  "\\Junk": "spam",
-  "\\All": "archive",
 };
 
 function accountFromStored(row: StoredAccount): Account {
@@ -72,11 +64,12 @@ function syntheticFolders(accountId: number): MailFolder[] {
 
 function folderFromStored(row: StoredFolder): MailFolder {
   // Use DB value when set; fall back to name-based detection so folders
-  // that were persisted before special_use was populated still work.
-  const specialUse: MailFolder["specialUse"] =
-    (row.special_use as MailFolder["specialUse"]) ??
-    matchNameToSpecial(row.name) ??
-    matchNameToSpecial(row.path.split(/[/.\\ ]/).filter(Boolean).pop() ?? "") ??
+  // that were persisted before special_use was populated still work. ""
+  // means another folder has that use.
+  const specialUse =
+    ((row.special_use as MailFolder["specialUse"] | "") ??
+      matchNameToSpecial(row.name) ??
+      matchNameToSpecial(row.path.split(/[/.\\ ]/).filter(Boolean).pop() ?? "")) ||
     undefined;
   return {
     id: row.id,
@@ -86,50 +79,6 @@ function folderFromStored(row: StoredFolder): MailFolder {
     specialUse,
     unreadCount: row.unread_count,
   };
-}
-
-function matchNameToSpecial(name: string): SpecialUse | undefined {
-  const lower = name.toLowerCase();
-  if (lower === "inbox") return "inbox";
-  if (/^(sent|sent\s*(mail|items|messages))$/i.test(name)) return "sent";
-  if (/^(drafts?)$/i.test(name)) return "drafts";
-  if (/^(trash|deleted(\s*items)?|bin|lixo)$/i.test(name)) return "trash";
-  // Handles Outlook ("Junk E-mail" / "Junk Email"), Gmail ("[Gmail]/Spam" leaf),
-  // generic "Spam Mail", and PT "Lixo Electrónico". Server-flag detection still
-  // wins via FLAG_TO_SPECIAL when the IMAP server advertises \Junk.
-  if (
-    /^(junk(\s*(e-?mail|mail))?|spam(\s*mail)?|bulk\s*mail|lixo\s*electr[oó]nico)$/i.test(
-      name,
-    )
-  )
-    return "spam";
-  if (/^(archive|archived|all\s*mail)$/i.test(name)) return "archive";
-  return undefined;
-}
-
-function detectSpecialUse(
-  path: string,
-  flags: string[],
-  delimiter: string | null,
-): SpecialUse | undefined {
-  // RFC 6154 attributes are the gold standard — use them when the server
-  // advertises them (Dovecot, Gmail, Cyrus, etc.).
-  for (const f of flags) {
-    const known = FLAG_TO_SPECIAL[f];
-    if (known) return known;
-  }
-  // Full-path regex handles unprefixed servers ("Sent", "Drafts").
-  const full = matchNameToSpecial(path);
-  if (full) return full;
-  // Leaf-name fallback handles namespace-prefixed servers ("INBOX.Sent",
-  // "INBOX/Drafts"). Without this, the Sent-folder APPEND from the composer
-  // would silently skip and sent mail would never appear locally.
-  if (delimiter) {
-    const parts = path.split(delimiter);
-    const leaf = parts[parts.length - 1];
-    if (leaf) return matchNameToSpecial(leaf);
-  }
-  return undefined;
 }
 
 function displayNameFor(path: string, delimiter: string | null): string {
@@ -325,16 +274,18 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
       // threads, etc). This is what unlocks T2 persistence — synthetic
       // negative ids would violate the FK on insert.
       const mapped: MailFolder[] = [];
-      for (const f of candidates) {
-        const specialUse = detectSpecialUse(f.path, f.flags, f.delimiter);
-        const name = displayNameFor(f.path, f.delimiter);
+      const uses = specialUses(candidates);
+      for (const [i, f] of candidates.entries()) {
+        const specialUse = uses[i] || undefined;
+        // `path` is as the server spells it; `name` is the same, made readable.
+        const name = displayNameFor(f.name, f.delimiter);
         try {
           const id = await upsertFolder({
             accountId,
             path: f.path,
             name,
             delimiter: f.delimiter,
-            specialUse: specialUse ?? null,
+            specialUse: uses[i] ?? null,
           });
           mapped.push({ id, accountId, name, path: f.path, specialUse, unreadCount: 0 });
         } catch (err) {
@@ -421,7 +372,22 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
 
   renameFolder: async (accountId, from, to) => {
     const config = await imapConfigFor(accountId);
-    await ipc.imapRenameFolder(config, from, to);
+    const locks = await listFolderLocks(accountId, from);
+    const renamed = (await ipc.imapRenameFolder(config, from, to)) ?? to;
+    // A renamed folder is a new row, and the old one takes its lock with it
+    // when it goes, so the lock is put on the new one first.
+    for (const lock of locks) {
+      const path = renamed + lock.path.slice(from.length);
+      const id = await upsertFolder({
+        accountId,
+        path,
+        name: (lock.delimiter && path.split(lock.delimiter).pop()) || path,
+        delimiter: lock.delimiter,
+        specialUse: lock.special_use,
+      });
+      await setFolderPasswordHash(id, lock.password_hash);
+      useUiStore.getState().markFolderProtected(id);
+    }
     await get().loadFoldersFor(accountId);
   },
 

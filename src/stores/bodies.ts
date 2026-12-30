@@ -5,6 +5,7 @@ import {
   getAccountSecrets,
   getMessageBody,
   getSearchIndexBody,
+  replyToOf,
   setMessageBody,
   upsertSearchBody,
 } from "@/lib/db";
@@ -16,6 +17,7 @@ export interface BodyState {
   text: string | null;
   attachments: Attachment[];
   unsubscribe: UnsubscribeInfo | null;
+  replyTo?: string | null;
   /** True when the body came from a stale search-index fallback (IMAP fetch failed). */
   unavailable?: boolean;
 }
@@ -101,6 +103,7 @@ export const useBodiesStore = create<BodiesStore>((set, get) => ({
                   unsubscribe: cached.unsubscribe
                     ? (JSON.parse(cached.unsubscribe) as UnsubscribeInfo)
                     : null,
+                  replyTo: cached.replyTo,
                 },
               },
             }));
@@ -140,6 +143,7 @@ export const useBodiesStore = create<BodiesStore>((set, get) => ({
             text: body.text,
             attachments,
             unsubscribe: body.unsubscribe ?? null,
+            replyTo: replyToOf(body),
           },
         },
         loading: { ...s.loading, [key]: false },

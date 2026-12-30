@@ -1,13 +1,14 @@
 import { create } from "zustand";
 import type { Thread } from "@/types";
 import type { OutgoingAttachment } from "@/lib/ipc";
-import { addDraftAttachments, type StoredDraft } from "@/lib/db";
+import { addDraftAttachments, getMessageSummary, type StoredDraft } from "@/lib/db";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
-import { bodyKey, useBodiesStore, type BodyState } from "@/stores/bodies";
+import { bodyForThread, bodyKey, useBodiesStore, type BodyState } from "@/stores/bodies";
 import { useUiStore } from "@/stores/ui";
 import { toast } from "@/stores/toasts";
 import { copyAttachments } from "@/lib/copyAttachments";
+import { messageParticipants } from "@/lib/recipients";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
 
@@ -58,6 +59,8 @@ interface ComposerState {
     rawBodyHtml?: string;
     /** Hide the empty Tiptap editor area so only the raw preview is visible (used for plain-text Send New). */
     hideEditor?: boolean;
+    /** Send from this account, not the default one. */
+    fromAccountId?: number;
   }) => void;
   openReply: (
     thread: Thread,
@@ -139,19 +142,17 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
         prefillAttachments: prefill.attachments ?? [],
         prefillRawBodyHtml: prefill.rawBodyHtml ?? null,
         prefillHideEditor: prefill.hideEditor ?? false,
+        preferredFromAccountId: prefill.fromAccountId ?? null,
       }),
     ),
 
   openReply: (thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, currentAccountEmail?) => {
-    const selfEmails = buildSelfEmailSet(currentAccountEmail ?? null);
-    const toParticipant = selfEmails.size > 0
-      ? (thread.participants.find((p) => !selfEmails.has(extractEmail(p).toLowerCase())) ?? thread.participants[0] ?? "")
-      : (thread.participants[0] ?? "");
+    const { to } = answerTo(thread, buildSelfEmailSet(currentAccountEmail ?? null));
     set(
       opened({
         mode: "reply",
         inReplyToThread: thread,
-        prefillTo: withTrailingComma(extractEmail(toParticipant)),
+        prefillTo: withTrailingComma(to.join(", ")),
         prefillSubject: withRePrefix(thread.subject),
         prefillBodyHtml: buildReplyQuote(thread, originalHtml, originalText, signatureHtml),
         preferredFromAccountId: preferredFromAccountId ?? null,
@@ -161,17 +162,17 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
 
   openReplyAll: (thread, originalHtml, originalText, currentAccountEmail, signatureHtml, preferredFromAccountId) => {
     const selfEmails = buildSelfEmailSet(currentAccountEmail);
-    const toParticipant = thread.participants.find((p) => !selfEmails.has(extractEmail(p).toLowerCase())) ?? thread.participants[0] ?? "";
-    const toEmail = extractEmail(toParticipant).toLowerCase();
+    const { to, others } = answerTo(thread, selfEmails);
+    const addressed = new Set(to.map((e) => e.toLowerCase()));
     set(
       opened({
         mode: "replyAll",
         inReplyToThread: thread,
-        prefillTo: withTrailingComma(extractEmail(toParticipant)),
+        prefillTo: withTrailingComma(to.join(", ")),
         prefillCc: withTrailingComma(
-          thread.participants
+          others
             .map(extractEmail)
-            .filter((e) => e && !selfEmails.has(e.toLowerCase()) && e.toLowerCase() !== toEmail)
+            .filter((e) => e && !selfEmails.has(e.toLowerCase()) && !addressed.has(e.toLowerCase()))
             .join(", "),
         ),
         prefillSubject: withRePrefix(thread.subject),
@@ -205,42 +206,103 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   openReplyForAttachment: (track, attachment) => {
     const threads = useThreadsStore.getState().threads;
     const selectedId = useUiStore.getState().selectedThreadId;
-    const thread =
+    const listed =
       threads.find((t) => t.id === selectedId) ??
       threads.find((t) => t.messages.some((m) => m.uid === track.uid)) ??
       threads.find((t) => t.id === track.uid) ??
       null;
 
-    if (!thread) {
+    if (!listed) {
       set(opened({ prefillAttachments: [attachment] }));
       return;
     }
 
-    const key = bodyKey(track.accountId, track.folderPath, track.uid);
-    const body = useBodiesStore.getState().bodies[key] ?? null;
-    const accounts = useAccountsStore.getState().accounts;
-    const myEmail = accounts.find((a) => a.id === thread.accountId)?.email ?? null;
-    const selfEmails = buildSelfEmailSet(myEmail);
-    const toParticipant =
-      selfEmails.size > 0
-        ? thread.participants.find((p) => !selfEmails.has(extractEmail(p).toLowerCase())) ??
-          thread.participants[0] ??
-          ""
-        : thread.participants[0] ?? "";
+    const folder = useAccountsStore
+      .getState()
+      .folders.find((f) => f.accountId === track.accountId && f.path === track.folderPath);
+    void storedMessageThread(listed, folder?.id, track.uid).then((thread) => {
+      const key = bodyKey(track.accountId, track.folderPath, track.uid);
+      const body = useBodiesStore.getState().bodies[key] ?? null;
+      const accounts = useAccountsStore.getState().accounts;
+      const myEmail = accounts.find((a) => a.id === thread.accountId)?.email ?? null;
+      const { to } = answerTo(thread, buildSelfEmailSet(myEmail));
 
-    set(
-      opened({
-        mode: "reply",
-        inReplyToThread: thread,
-        prefillTo: withTrailingComma(extractEmail(toParticipant)),
-        prefillSubject: withRePrefix(thread.subject),
-        prefillBodyHtml: buildReplyQuote(thread, body?.html ?? null, body?.text ?? null, null),
-        prefillAttachments: [attachment],
-        preferredFromAccountId: thread.accountId,
-      }),
-    );
+      set(
+        opened({
+          mode: "reply",
+          inReplyToThread: thread,
+          prefillTo: withTrailingComma(to.join(", ")),
+          prefillSubject: withRePrefix(thread.subject),
+          prefillBodyHtml: buildReplyQuote(thread, body?.html ?? null, body?.text ?? null, null),
+          prefillAttachments: [attachment],
+          preferredFromAccountId: thread.accountId,
+        }),
+      );
+    });
   },
 }));
+
+/** One email of a conversation, as replying and forwarding take it. */
+export function messageThread(
+  thread: Thread,
+  message: {
+    uid: number;
+    from: string;
+    to: string;
+    cc: string;
+    /** Unix seconds. */
+    date: number;
+    snippet: string;
+    hasAttachments: boolean;
+  },
+  folderId: number,
+): Thread {
+  return {
+    ...thread,
+    id: message.uid,
+    folderId,
+    participants: messageParticipants(message.from, message.to, message.cc),
+    lastMessageAt: message.date * 1000,
+    snippet: message.snippet,
+    hasAttachments: message.hasAttachments,
+  };
+}
+
+/** The same, for an email known by its number. The conversation as it is, if not stored. */
+async function storedMessageThread(thread: Thread, folderId: number | undefined, uid: number): Promise<Thread> {
+  const row =
+    folderId != null && folderId > 0 && uid > 0
+      ? await getMessageSummary(folderId, uid).catch(() => null)
+      : null;
+  if (!row) return thread;
+  return messageThread(
+    thread,
+    {
+      uid,
+      from: row.from_address ?? "Unknown",
+      to: row.to_addresses ?? "",
+      cc: row.cc_addresses ?? "",
+      date: row.received_at ?? 0,
+      snippet: row.snippet ?? "",
+      hasAttachments: row.has_attachments === 1,
+    },
+    folderId!,
+  );
+}
+
+/** Answers a conversation from the list, the way the reading pane answers its newest email. */
+export async function answerThread(thread: Thread, how: "reply" | "replyAll" | "forward"): Promise<void> {
+  const account = useAccountsStore.getState().accounts.find((a) => a.id === thread.accountId);
+  const body = bodyForThread(thread);
+  const html = body?.html ?? null;
+  const text = body?.text ?? null;
+  const signature = account?.signatureHtml ?? null;
+  const message = await storedMessageThread(thread, thread.folderId, thread.id);
+  const composer = useComposerStore.getState();
+  if (how === "forward") composer.openForward(message, html, text, signature);
+  else if (how === "reply") composer.openReply(message, html, text, signature, null, account?.email ?? null);
+  else composer.openReplyAll(message, html, text, account?.email ?? "", signature);
+}
 
 /** Counts forwards, so a slow one can't add to an email started after it. */
 let forwards = 0;
@@ -369,6 +431,19 @@ async function forward(
     if (open()) toast.error(`The attachments weren't added: ${String(err)}`);
   }
   if (open()) useComposerStore.setState({ attaching: false });
+}
+
+/**
+ * Who an answer goes to: where the sender asked, else the first person who
+ * isn't you. `others` is who else was on the email, for Reply All.
+ */
+function answerTo(thread: Thread, self: Set<string>): { to: string[]; others: string[] } {
+  const [from = "", ...rest] = thread.participants;
+  // Following up on your own email goes to its recipients, not to your Reply-To.
+  const asked = self.has(extractEmail(from).toLowerCase()) ? null : bodyForThread(thread)?.replyTo;
+  if (asked) return { to: asked.split(", "), others: rest };
+  const other = thread.participants.find((p) => !self.has(extractEmail(p).toLowerCase())) ?? from;
+  return { to: [extractEmail(other)].filter(Boolean), others: thread.participants };
 }
 
 function extractEmail(raw: string): string {

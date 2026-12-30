@@ -17,7 +17,8 @@ import {
   type ContactRowFull,
 } from "@/lib/db";
 import { parseVCards, generateVCardFile } from "@/lib/vcard";
-import { initials } from "./shared";
+import { initials, BackToList } from "./shared";
+import { useBackButton, useIsPhone } from "@/lib/phone";
 
 const SEARCH_DEBOUNCE_MS = 150;
 const LIST_LIMIT = 500;
@@ -30,6 +31,11 @@ export function ContactsTab() {
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [loading, setLoading] = useState(false);
+  // A phone shows the list or one contact, not both.
+  const phone = useIsPhone();
+  const detail = adding || selected !== null;
+  const toList = () => { setSelected(null); setAdding(false); setEditing(false); };
+  useBackButton(phone && detail ? toList : null);
 
   const load = async (q = search) => {
     setLoading(true);
@@ -115,7 +121,7 @@ export function ContactsTab() {
   return (
     <div className="flex flex-1 overflow-hidden" style={{ height: "calc(100vh - 220px)", minHeight: 400 }}>
       {/* List panel */}
-      <div className="w-[404px] shrink-0 flex flex-col border-r border-soft overflow-hidden">
+      <div className={cn("w-[404px] shrink-0 flex flex-col border-r border-soft overflow-hidden phone:w-full phone:border-r-0", phone && detail && "hidden")}>
         {/* Toolbar */}
         <div className="flex items-center gap-1 px-3 py-2.5 border-b border-soft shrink-0">
           <div className="relative flex-1">
@@ -181,7 +187,8 @@ export function ContactsTab() {
       </div>
 
       {/* Detail / form panel */}
-      <div className="flex-1 overflow-y-auto px-8 py-6">
+      <div className={cn("flex-1 min-w-0 overflow-y-auto px-8 py-6 phone:px-4", phone && !detail && "hidden")}>
+        {phone && <BackToList label="Contacts" onClick={toList} />}
         {adding && (
           <ContactForm
             contact={null}
@@ -333,7 +340,7 @@ function ContactForm({
   };
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4 max-w-md">
+    <form data-editing onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4 max-w-md">
       <h3 className="text-[14px] font-semibold text-primary">
         {contact ? "Edit Contact" : "New Contact"}
       </h3>

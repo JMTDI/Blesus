@@ -21,6 +21,9 @@ function harness() {
     remove: async (id) => {
       stored.splice(stored.findIndex((s) => s.id === id), 1);
     },
+    setDeadline: async (id, notBefore) => {
+      stored.find((s) => s.id === id)!.notBefore = notBefore;
+    },
     perform: async (_config, action) => {
       atSend.push(stored.length);
       if (state.failure) throw state.failure;
@@ -121,14 +124,40 @@ test("a held change waits, and later ones wait behind it", async () => {
 test("a held change can be cancelled until it is released", async () => {
   const { queue, stored, sent, state } = harness();
   const id = await queue.hold(1, move(1), 7000);
-  assert.equal(await queue.cancel(1, [id]), true);
+  assert.equal(await queue.cancel([{ accountId: 1, id }]), true);
   assert.equal(stored.length, 0);
 
   const late = await queue.hold(1, move(2), 7000);
   state.now = 7000;
-  assert.equal(await queue.cancel(1, [late]), false);
+  assert.equal(await queue.cancel([{ accountId: 1, id: late }]), false);
   await queue.flush(null, 1);
   assert.deepEqual(sent, [move(2)]);
+});
+
+test("a batch is undone whole or not at all", async () => {
+  const { queue, stored, sent, state } = harness();
+  const first = { accountId: 1, id: await queue.hold(1, move(1), 7000) };
+  state.now = 3000;
+  const second = { accountId: 2, id: await queue.hold(2, move(2), 7000) };
+  state.now = 7000;
+  assert.equal(await queue.cancel([first, second]), false);
+  assert.equal(stored.length, 2);
+  await queue.flush(null, 1);
+  await queue.flush(null, 2);
+  state.now = 10000;
+  await queue.flush(null, 2);
+  assert.deepEqual(sent, [move(1), move(2)]);
+});
+
+test("a batch released together can all still be undone", async () => {
+  const { queue, stored, state } = harness();
+  const first = { accountId: 1, id: await queue.hold(1, move(1), 60_000) };
+  state.now = 9000;
+  const second = { accountId: 1, id: await queue.hold(1, move(2), 60_000) };
+  await queue.release([first.id, second.id], 7000);
+  state.now = 15_999;
+  assert.equal(await queue.cancel([first, second]), true);
+  assert.equal(stored.length, 0);
 });
 
 test("a sync doesn't undo changes still waiting", () => {

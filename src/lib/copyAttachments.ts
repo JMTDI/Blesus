@@ -1,9 +1,9 @@
 // Copies of a received email's attachments, ready to be sent again.
 
-import { tempDir } from "@tauri-apps/api/path";
 import { loadAttachmentB64 } from "@/lib/attachmentCache";
 import { getAccount, getAccountSecrets } from "@/lib/db";
 import { ipc, type Attachment, type OutgoingAttachment } from "@/lib/ipc";
+import { outgoingFolder } from "@/lib/outgoingFolder";
 
 /** `bodyHtml` is what will be sent: pictures already shown in it aren't attached again. */
 export async function copyAttachments(
@@ -24,8 +24,7 @@ export async function copyAttachments(
     password: imapPassword,
     security: account.imap_security,
   };
-  const temporary = await tempDir();
-  const folder = /[/\\]$/.test(temporary) ? temporary : `${temporary}/`;
+  const folder = await outgoingFolder();
   const stamp = Date.now();
 
   const copies: OutgoingAttachment[] = [];

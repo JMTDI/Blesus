@@ -1,11 +1,10 @@
 // Archive, delete and move can be taken back for a few seconds: the server
 // change is held in the offline queue, and the local rows are copied first.
 
-import { restoreSnapshot, snapshotConversations } from "@/lib/db";
+import { restoreSnapshot, snapshotMessages } from "@/lib/db";
 import type { HeldChange } from "@/lib/ipc";
-import { afterHold, cancelHeld, UNDO_MS } from "@/lib/offline";
+import { afterHold, cancelHeld, startHold, UNDO_MS } from "@/lib/offline";
 import { useToastsStore, toast } from "@/stores/toasts";
-import type { Thread } from "@/types";
 import { create } from "zustand";
 
 /** Counts undos, so views that keep their own copy of mail know to reload. */
@@ -20,11 +19,12 @@ export function undoLatest(): void {
 }
 
 /**
- * Call before changing anything. Pass `held` to each server change, then
- * `offer` to show the toast with its Undo button.
+ * Call before changing anything, with every message about to change. Pass
+ * `held` to each server change, then `offer` to show the toast with its Undo
+ * button.
  */
-export async function beginUndo(conversations: Array<Pick<Thread, "accountId" | "subject">>) {
-  const snapshot = await snapshotConversations(conversations).catch((err) => {
+export async function beginUndo(changing: Array<{ folderId: number; uid: number }>) {
+  const snapshot = await snapshotMessages(changing).catch((err) => {
     console.warn("undo snapshot failed:", err);
     return null;
   });
@@ -33,11 +33,9 @@ export async function beginUndo(conversations: Array<Pick<Thread, "accountId" | 
   /** Puts the local copies of these messages (`folderId:uid`) back. */
   async function revert(keys: ReadonlySet<string>): Promise<void> {
     if (!snapshot) return;
-    const messages = snapshot.messages.filter((m) => keys.has(`${m.folder_id}:${m.imap_uid}`));
-    const found = new Set(messages.map((m) => `${m.account_id}:${m.imap_uid}`));
     await restoreSnapshot({
-      messages,
-      searchEntries: snapshot.searchEntries.filter((e) => found.has(`${e.account_id}:${e.imap_uid}`)),
+      messages: snapshot.messages.filter((m) => keys.has(`${m.folder_id}:${m.imap_uid}`)),
+      searchEntries: snapshot.searchEntries.filter((e) => keys.has(`${e.snapshot_folder_id}:${e.imap_uid}`)),
     });
   }
 
@@ -45,6 +43,7 @@ export async function beginUndo(conversations: Array<Pick<Thread, "accountId" | 
     message: string,
     { restore, sent }: { restore: () => void; sent?: () => void },
   ): void {
+    if (held.length > 0) void startHold(held).catch((err) => console.warn("couldn't start the undo window", err));
     if (held.length === 0 || !snapshot) {
       toast.success(message);
       return;

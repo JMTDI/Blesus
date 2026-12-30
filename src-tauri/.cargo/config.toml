@@ -2,4 +2,5 @@
 # The database runs in WAL mode. Syncing at checkpoints instead of at every
 # commit stops writers starving each other; a power cut can lose the last few
 # writes, an app crash cannot. The SQL plugin's pool offers no runtime setting.
-LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1"
+# No attached databases: queries from the webview stay inside the one file.
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1 -DSQLITE_MAX_ATTACHED=0"

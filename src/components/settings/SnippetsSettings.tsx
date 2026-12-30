@@ -60,6 +60,7 @@ export function SnippetsSettings() {
 
       {draft ? (
         <form
+          data-editing
           className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();

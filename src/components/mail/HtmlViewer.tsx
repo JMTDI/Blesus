@@ -3,8 +3,8 @@ import DOMPurify from "dompurify";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { Copy, Download, ExternalLink, ImageOff } from "lucide-react";
+import { toast } from "@/stores/toasts";
 import { useUiStore } from "@/stores/ui";
 import { isPhone } from "@/lib/phone";
 import { parseMailto } from "@/lib/mailto";
@@ -287,37 +287,31 @@ interface CtxImage {
 
 async function downloadImage(src: string) {
   try {
-    let bytes: Uint8Array;
-    let defaultName = "image.png";
-
-    if (src.startsWith("data:")) {
-      const _parts = src.split(",", 2);
-      const header: string = _parts[0] ?? "";
-      const b64 = _parts[1] ?? "";
-      const mime = header.match(/data:([^;]+)/)?.[1] ?? "image/png";
-      const ext = mime.split("/")[1]?.split("+")[0] ?? "png";
-      defaultName = `image.${ext}`;
-      const binary = b64 ? atob(b64) : "";
-      bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    } else {
-      // Fetch through Tauri's Rust HTTP client — bypasses WebView2 network stack
-      try { defaultName = new URL(src).pathname.split("/").pop() || "image.jpg"; } catch { /* ignore */ }
-      const resp = await tauriFetch(src);
-      const ab = await resp.arrayBuffer();
-      bytes = new Uint8Array(ab);
+    if (!src.startsWith("data:")) {
+      // Neither app may fetch pictures from other sites itself (no scope on the
+      // desktop, the page's policy on the web), so the browser does the saving.
+      await openUrl(src);
+      toast.info("Opened in your browser, where you can save it.");
+      return;
     }
+    const _parts = src.split(",", 2);
+    const header: string = _parts[0] ?? "";
+    const b64 = _parts[1] ?? "";
+    const mime = header.match(/data:([^;]+)/)?.[1] ?? "image/png";
+    const ext = mime.split("/")[1]?.split("+")[0] ?? "png";
+    const binary = b64 ? atob(b64) : "";
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
 
-    // ext used for file dialog filter
-    void defaultName.split(".").pop();
     const path = await saveDialog({
-      defaultPath: defaultName,
+      defaultPath: `image.${ext}`,
       filters: [{ name: "Image", extensions: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"] }],
     });
     if (!path) return;
     await writeFile(path, bytes);
   } catch (err) {
     flog.error("Save image failed:", err);
+    toast.error(`Couldn't save the image: ${String(err)}`);
   }
 }
 

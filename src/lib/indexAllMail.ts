@@ -43,29 +43,12 @@ import { loadAttachmentB64 } from "@/lib/attachmentCache";
 import { extractAttachmentText } from "@/lib/extractAttachmentText";
 import type { OcrCacheKey } from "@/lib/extractAttachmentText";
 import { useAccountsStore } from "@/stores/accounts";
+import { toMessageRow, toSearchEntry } from "@/stores/threads";
 import { useFullSyncStore } from "@/stores/fullSync";
 import { useUiStore } from "@/stores/ui";
 import { toast } from "@/stores/toasts";
 
 // ---------- helpers ----------
-
-const AUTO_LOCAL =
-  /^(no[-._]?reply|do[-._]?not[-._]?reply|notifications?|alerts?|automated?|auto|system|support|updates?|mailer|postmaster|bounces?|news)$/i;
-
-function isAuto(from: string) {
-  const m = from.match(/<([^>]+)>/);
-  const addr = m?.[1] ?? from;
-  const local = addr.split("@")[0] ?? "";
-  return AUTO_LOCAL.test(local);
-}
-
-function isBulk(flags: string[]) {
-  return flags.some((f) =>
-    ["$NotJunk", "NotJunk", "NonJunk", "$Junk", "Junk", "Bulk"].some(
-      (kw) => f.toLowerCase() === kw.toLowerCase(),
-    ),
-  );
-}
 
 function buildImapConfig(account: Awaited<ReturnType<typeof getAccount>>, password: string): ImapConfig {
   if (!account) throw new Error("account is null");
@@ -184,45 +167,14 @@ export async function indexAllMail(options?: { forceReOcr?: boolean }): Promise<
 
         for (const s of summaries) seenUids.push(s.uid);
 
+        // Mapped as a normal sync does it: these rows overwrite what that saved.
         await upsertMessageSummaries(
-          summaries.map((s) => ({
-            accountId: folder.accountId,
-            folderId: folder.id,
-            imapUid: s.uid,
-            messageIdHeader: s.messageId || null,
-            inReplyTo: s.inReplyTo || null,
-            referencesHeader:
-              (s.references ?? []).length > 0
-                ? (s.references ?? []).join(" ")
-                : null,
-            fromAddress: s.from ?? "",
-            toAddresses: s.to.join(", "),
-            subject: s.subject,
-            snippet: s.snippet,
-            receivedAt: s.date,
-            flags: s.flags,
-            isUnread: !s.flags.includes("Seen"),
-            isStarred: s.flags.includes("Flagged"),
-            isImportant: false,
-            hasAttachments: s.hasAttachments,
-            isBulk: isBulk(s.flags),
-            isAuto: isAuto(s.from ?? ""),
-          })),
+          summaries.map((s) => toMessageRow(s, folder.accountId, folder.id)),
         ).catch(() => {});
 
         // Also keep search_index in lockstep
         await upsertSearchIndexEntries(
-          summaries.map((s) => ({
-            accountId: folder.accountId,
-            folderPath: folder.path,
-            imapUid: s.uid,
-            messageIdHeader: s.messageId || null,
-            subject: s.subject,
-            fromAddress: s.from ?? "",
-            toAddresses: s.to.join(", "),
-            snippet: s.snippet,
-            receivedAt: s.date,
-          })),
+          summaries.map((s) => toSearchEntry(s, folder.accountId, folder.path)),
         ).catch(() => {});
 
         offset += summaries.length || HEADER_BATCH; // avoid infinite loop if server returns nothing
@@ -374,7 +326,7 @@ export async function indexAllMail(options?: { forceReOcr?: boolean }): Promise<
                     b64,
                     att.contentType ?? "",
                     att.filename,
-                    { accountId: folderGroup.accountId, uid: body.uid, attachmentIndex: att.index } satisfies OcrCacheKey,
+                    { accountId: folderGroup.accountId, uid: body.uid, attachmentIndex: att.index, folderPath: folderGroup.folderPath } satisfies OcrCacheKey,
                   );
                   if (attText) attachmentTexts.push(attText);
                 } catch {
@@ -619,7 +571,7 @@ export async function extractAllAttachments(
         );
         const text = await extractAttachmentText(
           b64, att.contentType ?? "", att.filename,
-          { accountId: item.accountId, uid: item.uid, attachmentIndex: att.index, messageIdHeader: item.messageIdHeader } satisfies OcrCacheKey,
+          { accountId: item.accountId, uid: item.uid, attachmentIndex: att.index, folderPath: item.folderPath, messageIdHeader: item.messageIdHeader } satisfies OcrCacheKey,
           options?.forceReOcr,
         );
         console.log(`[extractAllAttachments] ${att.filename}: ${text?.length ?? 0} chars extracted`);
@@ -826,7 +778,7 @@ export async function indexNewArrivals(
                 const b64 = await loadAttachmentB64(accountId, folderPath, uid, att.index);
                 const attText = await extractAttachmentText(
                   b64, att.contentType ?? "", att.filename,
-                  { accountId, uid, attachmentIndex: att.index, messageIdHeader } satisfies OcrCacheKey,
+                  { accountId, uid, attachmentIndex: att.index, folderPath, messageIdHeader } satisfies OcrCacheKey,
                   false,
                   (pageNum, totalPages) => {
                     toast.update(tid, { message: `Scanning \u201c${label}\u201d \u2014 page ${pageNum} / ${totalPages}` });

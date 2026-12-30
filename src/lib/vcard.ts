@@ -20,14 +20,18 @@ function unfold(raw: string): string {
   return raw.replace(/\r\n[ \t]/g, "").replace(/\n[ \t]/g, "");
 }
 
+/** A line's property name, without parameters or a group ("item1.EMAIL"). */
+function propName(line: string, colon: number): string {
+  return line.slice(0, colon).split(";")[0]!.replace(/^.*\./, "").toUpperCase().trim();
+}
+
 /** Extract the text value of the first matching property (ignoring params). */
 function getProp(lines: string[], name: string): string | null {
   const upper = name.toUpperCase();
   for (const line of lines) {
     const colon = line.indexOf(":");
     if (colon < 0) continue;
-    const key = line.slice(0, colon).split(";")[0]!.toUpperCase().trim();
-    if (key === upper) return line.slice(colon + 1);
+    if (propName(line, colon) === upper) return line.slice(colon + 1);
   }
   return null;
 }
@@ -39,8 +43,7 @@ function getAllProps(lines: string[], name: string): string[] {
   for (const line of lines) {
     const colon = line.indexOf(":");
     if (colon < 0) continue;
-    const key = line.slice(0, colon).split(";")[0]!.toUpperCase().trim();
-    if (key === upper) out.push(line.slice(colon + 1));
+    if (propName(line, colon) === upper) out.push(line.slice(colon + 1));
   }
   return out;
 }

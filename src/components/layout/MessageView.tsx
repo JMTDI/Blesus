@@ -31,15 +31,18 @@ import {
 } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { tempDir } from "@tauri-apps/api/path";
+import { outgoingFolder } from "@/lib/outgoingFolder";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { cn } from "@/lib/cn";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
 import { useIsFolderLocked, useUiStore } from "@/stores/ui";
 import { inConversationOf } from "@/lib/conversation";
+import { mergeKey, mergeLookup } from "@/lib/merges";
 import { bodyKey, useBodiesStore } from "@/stores/bodies";
-import { useComposerStore } from "@/stores/composer";
+import { messageThread, useComposerStore } from "@/stores/composer";
+import { parseMailto, type Mailto } from "@/lib/mailto";
 import { Avatar } from "@/components/mail/Avatar";
 import { HtmlViewer } from "@/components/mail/HtmlViewer";
 import { addressName, formatDateStack } from "@/lib/time";
@@ -59,7 +62,7 @@ import { CodeButton } from "@/components/mail/CodeButton";
 import { htmlToText } from "@/lib/preview";
 import { findVerificationCode } from "@/lib/verificationCode";
 import { printPage } from "@/lib/printPage";
-import { splitAddresses } from "@/lib/recipients";
+import { useEscape } from "@/components/ui/modal";
 import type { Thread } from "@/types";
 
 /** Strips Re:/Fwd:/etc. prefixes to get the base subject for DB lookup.
@@ -153,9 +156,10 @@ interface ConvMsg {
   /** Set for locally-stored sent_log entries (uid < 0) — body is pre-seeded. */
   htmlBody?: string | null;
   textBody?: string | null;
+  joinedByHand: boolean;
 }
 
-function convFromRow(r: ConversationMessage): ConvMsg {
+function convFromRow(r: ConversationMessage, merged: (key: string) => string | undefined): ConvMsg {
   let flags: string[] = [];
   try { flags = r.flags ? JSON.parse(r.flags) as string[] : []; } catch { /* */ }
   return {
@@ -172,6 +176,7 @@ function convFromRow(r: ConversationMessage): ConvMsg {
     subject: r.subject ?? "",
     htmlBody: r.html_body,
     textBody: r.text_body,
+    joinedByHand: merged(mergeKey(r.message_id_header, r.folder_id, r.uid)) !== undefined,
   };
 }
 
@@ -191,7 +196,6 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
   const markAsSpam = useThreadsStore((s) => s.markAsSpam);
   const markAsNotSpam = useThreadsStore((s) => s.markAsNotSpam);
   const moveSubjectBetweenGroups = useThreadsStore((s) => s.moveSubjectBetweenGroups);
-  const mergeGroups = useThreadsStore((s) => s.mergeGroups);
   const markStandalone = useThreadsStore((s) => s.markStandalone);
   const selectThread = useUiStore((s) => s.selectThread);
 
@@ -239,9 +243,19 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
   // the initial clear so the reading pane doesn't flash empty during re-anchor.
   const skipClearConvRef = useRef(false);
 
+  // Deleting from Spam is for good, so it is asked about first.
+  const [spamDelete, setSpamDelete] = useState<(() => void) | null>(null);
+  const inSpam = (path: string) =>
+    folders.some((f) => f.accountId === threadAccountId && f.path === path && f.specialUse === "spam");
+
   function msgKey(msg: ConvMsg) { return `${msg.folderPath}:${msg.uid}`; }
 
   function handleDeleteMessage(msg: ConvMsg) {
+    if (inSpam(msg.folderPath)) setSpamDelete(() => () => deleteMessage(msg));
+    else deleteMessage(msg);
+  }
+
+  function deleteMessage(msg: ConvMsg) {
     setConvMessages((prev) => {
       // Filter by the compound key so only the exact message is removed,
       // not every message sharing the same uid in a different folder.
@@ -348,40 +362,18 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
     // Capture the effective account for this load so closures stay consistent.
     const effectAccountId = thread.accountId;
 
-    // All subjects belonging to this thread (primary + any that were merged in)
-    const mergeGroups = useThreadsStore.getState().mergeGroups;
     const threadNorm = normalizeSubject(thread.subject);
-    const myGroup = mergeGroups.find((g) => g.includes(threadNorm));
-    const extraBases = myGroup ? myGroup.filter((s) => s !== threadNorm) : [];
 
-    /** Query every relevant subject in parallel and dedup by uid. */
     async function queryAll(): Promise<ConversationMessage[]> {
-      const results = await Promise.all([
-        listConversationMessages(effectAccountId, base, 300, thread!.id),
-        ...extraBases.map((s) => listConversationMessages(effectAccountId, s, 300)),
-      ]);
-      // Dedup by (uid, folder_id) — IMAP UIDs are per-folder so the same uid
-      // can legitimately appear in both Inbox and Sent with different content.
-      const seen = new Set<string>();
-      const merged: ConversationMessage[] = [];
-      for (const rows of results) {
-        for (const row of rows) {
-          const key = `${row.uid}:${row.folder_id}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            merged.push(row);
-          }
-        }
-      }
+      // Emails joined to these by hand come too, whatever their subject.
+      const rows = await listConversationMessages(effectAccountId, base, 300, thread!.id);
       // Sharing a subject isn't enough to be the same conversation.
-      const related = myGroup
-        ? merged
-        : inConversationOf(
-            merged,
-            thread!.folderId,
-            thread!.messages.length > 0 ? thread!.messages.map((m) => m.uid) : [thread!.id],
-            useThreadsStore.getState().standaloneUids[String(effectAccountId)],
-          );
+      const related = inConversationOf(
+        rows,
+        thread!.folderId,
+        thread!.messages.length > 0 ? thread!.messages.map((m) => m.uid) : [thread!.id],
+        useThreadsStore.getState().standaloneUids[String(effectAccountId)],
+      );
       // Filter out subjects the user has explicitly excluded from this thread.
       const excluded = getExclusionsForThread(effectAccountId, threadNorm);
       const filtered = excluded.length === 0 ? related : related.filter((row) => {
@@ -392,7 +384,8 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
     }
 
     function applyRows(rows: ConversationMessage[]) {
-      const msgs = rows.map(convFromRow);
+      const joined = mergeLookup(effectAccountId);
+      const msgs = rows.map((row) => convFromRow(row, joined));
       const { seedBody } = useBodiesStore.getState();
       for (const msg of msgs) {
         if (msg.uid < 0) {
@@ -483,6 +476,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
             flags: m.flags,
             hasAttachments: m.hasAttachments,
             subject: thread.subject,
+            joinedByHand: false,
           }))
         : [
             {
@@ -497,6 +491,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               flags: thread.hasUnread ? [] : ["Seen"],
               hasAttachments: thread.hasAttachments,
               subject: thread.subject,
+              joinedByHand: false,
             },
           ];
   // The same list unless something in it was deleted, so nothing redraws for it.
@@ -505,10 +500,6 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
     isFolderLocked(folders.find((f) => f.accountId === threadAccountId && f.path === m.folderPath)?.id ?? -1);
   const leftOut = (m: ConvMsg) => isShut(m) || (hidden.size > 0 && isHidden(m));
   const messages = listed.some(leftOut) ? listed.filter((m) => !leftOut(m)) : listed;
-
-  // Determine if this message is already in a merge group (used for toast wording only)
-  const threadNorm = normalizeSubject(thread.subject);
-  void threadNorm; // referenced in queryAll inside the effect
 
   return (
     <section
@@ -552,9 +543,13 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               const msgsToDelete = messages
                 .filter((m) => (viewingBin ? m.folderPath === binFolder?.path : !isBin(m.folderPath)))
                 .map((m) => ({ folderPath: m.folderPath, uid: m.uid }));
-              setConvMessages([]);
-              selectThread(null);
-              void trashMessages(threadAccountId!, msgsToDelete).catch(() => {});
+              const run = () => {
+                setConvMessages([]);
+                selectThread(null);
+                void trashMessages(threadAccountId!, msgsToDelete).catch(() => {});
+              };
+              if (msgsToDelete.some((m) => inSpam(m.folderPath))) setSpamDelete(() => run);
+              else run();
             }}
           >
             <Trash2 size={14} />
@@ -568,7 +563,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               <Ban size={14} />
             </ActionButton>
           )}
-          <ActionButton label="More"><MoreHorizontal size={14} /></ActionButton>
+          <MoreMenu thread={thread} />
         </div>
       </header>
 
@@ -587,20 +582,15 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               onArchive={() => { selectThread(null); void archiveThread(thread.id); }}
               onMoveToThread={(targetId) => {
                 const msgNorm = normalizeSubject(msg.subject);
-                const threadNorm = normalizeSubject(thread.subject);
-                const myGroup = mergeGroups.find((g) => g.includes(threadNorm));
-                const canonicalEntry =
-                  myGroup?.find((s) => s === msgNorm) ??
-                  myGroup?.find((s) => msgNorm.includes(s) && s !== threadNorm) ??
-                  msgNorm;
                 // No-op: can't split the only message in a single-message thread.
                 if (targetId === null && messages.length <= 1) return;
-                if (myGroup) {
-                  moveSubjectBetweenGroups(canonicalEntry, targetId);
-                } else if (targetId === null) {
+                if (targetId === null) {
                   // Message-ID family false-positive or same-subject sibling:
-                  // exclude from pane AND break out as its own thread.
-                  saveExclusion(threadAccountId!, threadNorm, msgNorm);
+                  // exclude from pane AND break out as its own thread. Not for
+                  // a hand merge: that would hide the others sharing a subject.
+                  if (!messages.some((m) => m.joinedByHand)) {
+                    saveExclusion(threadAccountId!, normalizeSubject(thread.subject), msgNorm);
+                  }
                   markStandalone(threadAccountId!, {
                     uid: msg.uid,
                     subject: msg.subject,
@@ -612,7 +602,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
                     folderId: thread.folderId,
                   });
                 } else {
-                  moveSubjectBetweenGroups(canonicalEntry, targetId);
+                  moveSubjectBetweenGroups(msgNorm, targetId);
                 }
                 setConvMessages((prev) =>
                   prev.filter((m) => !(m.uid === msg.uid && m.folderPath === msg.folderPath)),
@@ -632,6 +622,15 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
           )
         )}
       </div>
+      <ConfirmDialog
+        open={spamDelete !== null}
+        title="Delete permanently?"
+        message="Mail deleted from Spam can't be brought back."
+        confirmLabel="Delete"
+        danger
+        onConfirm={() => { spamDelete?.(); setSpamDelete(null); }}
+        onCancel={() => setSpamDelete(null)}
+      />
     </section>
   );
 }
@@ -737,7 +736,8 @@ function CollapsedMessageRow({
         title="Archive thread"
         aria-label="Archive thread"
         onClick={(e) => { e.stopPropagation(); onArchive(); }}
-        className="flex h-7 w-7 items-center justify-center rounded text-muted hover:text-primary hover:bg-hover transition-colors opacity-0 group-hover:opacity-100 shrink-0"
+        // Always there on touch screens, which can't hover.
+        className="flex h-7 w-7 items-center justify-center rounded text-muted hover:text-primary hover:bg-hover transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 shrink-0"
       >
         <Archive size={13} />
       </button>
@@ -746,7 +746,7 @@ function CollapsedMessageRow({
         title="Delete message"
         aria-label="Delete message"
         onClick={(e) => { e.stopPropagation(); onDelete(); }}
-        className="flex h-7 w-7 items-center justify-center rounded text-muted hover:text-primary hover:bg-hover transition-colors opacity-0 group-hover:opacity-100 shrink-0"
+        className="flex h-7 w-7 items-center justify-center rounded text-muted hover:text-primary hover:bg-hover transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 shrink-0"
       >
         <Trash2 size={13} />
       </button>
@@ -756,21 +756,17 @@ function CollapsedMessageRow({
 
 /** Picker popover for moving a message's subject into another thread. */
 function ThreadPickerPopover({
-  currentSubject,
   currentThreadId,
   onPick,
   onMakeStandalone,
   onClose,
 }: {
-  currentSubject: string;
   currentThreadId: number;
   onPick: (threadId: number) => void;
   onMakeStandalone: () => void;
   onClose: () => void;
 }) {
   const threads = useThreadsStore((s) => s.threads);
-  const mergeGroups = useThreadsStore((s) => s.mergeGroups);
-  const currentNorm = normalizeSubject(currentSubject);
   const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
 
@@ -783,18 +779,10 @@ function ThreadPickerPopover({
     return () => document.removeEventListener("mousedown", handler);
   }, [onClose]);
 
-  // Exclude only the thread we're acting from, and threads already in the
-  // same merge group. Same-subject siblings (e.g. standalone splits of a
-  // formerly-merged conversation) must remain visible so the user can pick
-  // them as the merge target.
-  const otherThreads = threads.filter((t) => {
-    if (t.id === currentThreadId) return false;
-    const tNorm = normalizeSubject(t.subject);
-    const inSameGroup = mergeGroups.some(
-      (g) => g.includes(currentNorm) && g.includes(tNorm),
-    );
-    return !inSameGroup;
-  });
+  // Exclude only the thread we're acting from. Same-subject siblings (e.g.
+  // standalone splits of a formerly-merged conversation) must remain visible
+  // so the user can pick them as the merge target.
+  const otherThreads = threads.filter((t) => t.id !== currentThreadId);
 
   const filtered = query
     ? otherThreads.filter((t) =>
@@ -975,7 +963,6 @@ function InlineExpandedMessage({
               </button>
               {pickerOpen && (
                 <ThreadPickerPopover
-                  currentSubject={message.subject}
                   currentThreadId={thread.id}
                   onPick={(targetId) => { onMoveToThread(targetId); }}
                   onMakeStandalone={() => { onMoveToThread(null); }}
@@ -1228,9 +1215,8 @@ function MessageBodyContent({
         <UnsubscribeBanner
           info={body.unsubscribe}
           senderLabel={senderName}
-          onMailto={(to, subject, bodyText) =>
-            openComposeWith({ to, subject, bodyHtml: bodyText ? `<p>${bodyText.replace(/</g, "&lt;")}</p>` : "<p></p>" })
-          }
+          // From the account that gets the list, or it isn't the one unsubscribed.
+          onMailto={(mail) => openComposeWith({ ...mail, fromAccountId: thread.accountId })}
         />
       )}
       {body?.attachments && body.attachments.length > 0 && activeAccountId && folderPath && (
@@ -1357,27 +1343,16 @@ function MessageReplyBar({
   const isLoading = loading[bodyKey(thread.accountId, message.folderPath, message.uid)];
   const canReply = Boolean(_activeAccount && !isLoading);
 
-  // Build participants from THIS specific message's from/to/cc so that
-  // Reply/Reply All target the right people regardless of thread order.
-  const syntheticThread: Thread = (() => {
-    const addrs = [
-      message.from,
-      ...splitAddresses(message.to),
-      ...splitAddresses(message.cc),
-    ];
-    const seen = new Set<string>();
-    const participants = addrs.filter((v) => {
-      const key = v.toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    // The message's own folder: its uid means something else in the list's.
-    const folderId = useAccountsStore
+  // THIS message's people and date, so Reply/Reply All/Forward are about it
+  // regardless of thread order. Its own folder too: its uid means something
+  // else in the list's.
+  const syntheticThread = messageThread(
+    thread,
+    message,
+    useAccountsStore
       .getState()
-      .folders.find((f) => f.accountId === thread.accountId && f.path === message.folderPath)?.id;
-    return { ...thread, id: message.uid, folderId: folderId ?? thread.folderId, participants };
-  })();
+      .folders.find((f) => f.accountId === thread.accountId && f.path === message.folderPath)?.id ?? thread.folderId,
+  );
 
   // Detect which of our accounts was used to send in this thread so that
   // replying from a "send via" account is preserved across turns.
@@ -2096,7 +2071,7 @@ function AttachmentChip({
         folderPath, uid, attachment.index, destPath,
       );
     } catch (e) {
-      toast.error(String(e));
+      toast.error(`Download failed: ${String(e)}`);
     } finally {
       setMediaBusy(null);
     }
@@ -2109,10 +2084,8 @@ function AttachmentChip({
       const account = await getAccount(accountId);
       if (!account) throw new Error(`account ${accountId} not found`);
       const secrets = await getAccountSecrets(accountId);
-      const tmp = await tempDir();
-      const sep = tmp.endsWith("/") || tmp.endsWith("\\") ? "" : "/";
       const safeName = display.replace(/[/\\:*?"<>|]/g, "_");
-      const destPath = `${tmp}${sep}blesus-${Date.now()}-${attachment.index}-${safeName}`;
+      const destPath = `${await outgoingFolder()}blesus-${Date.now()}-${attachment.index}-${safeName}`;
       await ipc.imapSaveAttachment(
         { host: account.imap_host, port: account.imap_port, username: account.imap_username ?? account.email, password: secrets.imapPassword, security: account.imap_security },
         folderPath, uid, attachment.index, destPath,
@@ -2253,6 +2226,7 @@ function AttachmentChip({
       );
     } catch (e) {
       setErr(String(e));
+      toast.error(`Download failed: ${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -2322,6 +2296,8 @@ function DownloadIconButton({
         attachment.index,
         destPath,
       );
+    } catch (e) {
+      toast.error(`Download failed: ${String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -2345,21 +2321,6 @@ function DownloadIconButton({
   );
 }
 
-function parseMailto(uri: string): {
-  to: string;
-  subject: string;
-  body: string;
-} {
-  // RFC 6068: `mailto:<to>?subject=...&body=...&cc=...`
-  const withoutScheme = uri.replace(/^mailto:/i, "");
-  const [toPart, queryPart] = withoutScheme.split("?", 2);
-  const to = decodeURIComponent(toPart ?? "").trim();
-  const params = new URLSearchParams(queryPart ?? "");
-  const subject = params.get("subject") ?? "unsubscribe";
-  const body = params.get("body") ?? "unsubscribe";
-  return { to, subject, body };
-}
-
 function UnsubscribeBanner({
   info,
   senderLabel,
@@ -2367,7 +2328,7 @@ function UnsubscribeBanner({
 }: {
   info: UnsubscribeInfo;
   senderLabel: string;
-  onMailto: (to: string, subject: string, body: string) => void;
+  onMailto: (mail: Mailto) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -2397,9 +2358,9 @@ function UnsubscribeBanner({
     // Fallback 1: mailto URI — pre-fill the composer. Sender usually just
     // wants any reply to their dedicated unsub address; subject/body from
     // the URI are honoured per RFC 6068.
-    if (info.mailto) {
-      const { to, subject, body } = parseMailto(info.mailto);
-      onMailto(to, subject, body);
+    const mail = info.mailto ? parseMailto(/^mailto:/i.test(info.mailto) ? info.mailto : `mailto:${info.mailto}`) : null;
+    if (mail) {
+      onMailto({ subject: "unsubscribe", bodyHtml: "<p>unsubscribe</p>", ...mail });
       return;
     }
 
@@ -2480,8 +2441,9 @@ function SnoozeMenu({ thread }: { thread: Thread }) {
   function pickCustom() {
     setOpen(false);
     // Native datetime-local prompt — keeps the dependency surface small.
-    const now = new Date();
-    const sample = new Date(now.getTime() + 60 * 60 * 1000)
+    const later = new Date(Date.now() + 60 * 60 * 1000);
+    // toISOString is UTC; shifting by the offset makes it the local time.
+    const sample = new Date(later.getTime() - later.getTimezoneOffset() * 60_000)
       .toISOString()
       .slice(0, 16); // YYYY-MM-DDTHH:MM
     const input = window.prompt(
@@ -2537,6 +2499,62 @@ function SnoozeMenu({ thread }: { thread: Thread }) {
               className="flex items-center w-full h-8 rounded-md px-3 text-[12.5px] text-secondary hover:bg-hover hover:text-primary transition-colors text-left"
             >
               Pick a date and time…
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What the list offers on right-click, which some touch screens can't do. */
+function MoreMenu({ thread }: { thread: Thread }) {
+  const [open, setOpen] = useState(false);
+  const markRead = useThreadsStore((s) => s.markRead);
+  const markUnread = useThreadsStore((s) => s.markUnread);
+  const selectThread = useUiStore((s) => s.selectThread);
+  useEscape(open ? () => setOpen(false) : null);
+
+  function run(action: () => void) {
+    setOpen(false);
+    // These find the conversation in the list, where a starred one may not be.
+    useThreadsStore.getState().ensureThread(thread);
+    action();
+  }
+
+  const item = "flex items-center w-full h-8 phone:h-11 rounded-md px-3 text-[12.5px] text-secondary hover:bg-hover hover:text-primary transition-colors text-left";
+  return (
+    <div className="relative">
+      <ActionButton label="More" onClick={() => setOpen((o) => !o)}>
+        <MoreHorizontal size={14} />
+      </ActionButton>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div
+            role="menu"
+            className="absolute right-0 top-full mt-1 z-50 w-[200px] rounded-lg border border-strong bg-raised shadow-soft p-1 fade-in"
+          >
+            <button type="button" role="menuitem" className={item} onClick={() => run(() => useUiStore.getState().openMove(thread.id))}>
+              Move to folder…
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={item}
+              onClick={() =>
+                run(() => {
+                  if (thread.hasUnread) {
+                    void markRead(thread.id, { force: true });
+                  } else {
+                    // Left open, it would count as read again.
+                    selectThread(null);
+                    void markUnread(thread.id);
+                  }
+                })
+              }
+            >
+              {thread.hasUnread ? "Mark as read" : "Mark as unread"}
             </button>
           </div>
         </>

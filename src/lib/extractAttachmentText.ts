@@ -49,13 +49,13 @@ const MAX_B64_LEN = 7_340_032; // 5 MB * (4/3)
 const MAX_CHARS = 20_000;
 
 /** Cache key passed from the indexer so OCR results are stored for the viewer.
- *  folder_path is intentionally excluded — the cache is keyed by imap_uid.
- *  messageIdHeader is stored alongside so the cache can be found by Message-ID
- *  after an IMAP MOVE assigns a new UID (e.g. Archive). */
+ *  The cache is found by Message-ID, which survives an IMAP MOVE; without one,
+ *  by folder and UID, since UIDs repeat between folders. */
 export interface OcrCacheKey {
   accountId: number;
   uid: number;
   attachmentIndex: number;
+  folderPath?: string;
   messageIdHeader?: string | null;
 }
 
@@ -126,7 +126,7 @@ async function extractPdfText(
         setOcrCache(
           cacheKey.accountId, cacheKey.uid,
           cacheKey.attachmentIndex, pageNum, words,
-          cacheKey.messageIdHeader,
+          cacheKey.messageIdHeader, cacheKey.folderPath,
         ).catch(() => {});
       }
       continue;
@@ -136,6 +136,7 @@ async function extractPdfText(
     if (cacheKey && !forceOcr) {
       const cached = await getOcrCache(
         cacheKey.accountId, cacheKey.uid, cacheKey.attachmentIndex, pageNum,
+        cacheKey.folderPath, cacheKey.messageIdHeader,
       ).catch(() => null);
       if (cached && cached.length > 0) {
         parts.push(cached.map((w) => w.text).join(" ").trim());
@@ -177,7 +178,7 @@ async function extractPdfText(
         setOcrCache(
           cacheKey.accountId, cacheKey.uid,
           cacheKey.attachmentIndex, pageNum, normalised,
-          cacheKey.messageIdHeader,
+          cacheKey.messageIdHeader, cacheKey.folderPath,
         ).catch(() => {});
       }
     } catch (err) {

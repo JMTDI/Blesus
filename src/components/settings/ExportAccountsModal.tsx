@@ -3,6 +3,7 @@ import { Download, X } from "lucide-react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/Button";
 import { Field, Input } from "@/components/ui/Field";
+import { useEscape } from "@/components/ui/modal";
 import { ipc } from "@/lib/ipc";
 import { buildAccountsBundle } from "@/lib/db";
 import { toast } from "@/stores/toasts";
@@ -161,12 +162,13 @@ function Backdrop({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  useEscape(onClose);
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
       onClick={onClose}
     >
-      <div onClick={(e) => e.stopPropagation()}>{children}</div>
+      <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>{children}</div>
     </div>
   );
 }

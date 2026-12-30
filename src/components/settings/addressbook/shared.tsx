@@ -1,3 +1,4 @@
+import { ChevronLeft } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { ContactRowFull } from "@/lib/db";
 
@@ -12,6 +13,20 @@ export function initials(c: ContactRowFull): string {
 
 export function secretKeyCardDav(id: number): string {
   return `carddav.${id}`;
+}
+
+/** Phones only: back from a contact or group to the list it was picked from. */
+export function BackToList({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-11 items-center gap-1 mb-2 text-[13px] text-muted hover:text-primary"
+    >
+      <ChevronLeft size={15} />
+      {label}
+    </button>
+  );
 }
 
 export function TabButton({

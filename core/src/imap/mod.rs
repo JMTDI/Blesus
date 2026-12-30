@@ -1,5 +1,6 @@
 pub mod client;
 pub mod idle;
+pub mod mutf7;
 mod auth;
 mod pool;
 #[cfg(test)]

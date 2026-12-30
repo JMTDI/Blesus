@@ -10,6 +10,7 @@ import {
   listPendingActions,
   removePendingAction,
   setFolderUidValidity,
+  setPendingDeadline,
 } from "@/lib/db";
 import { performMailAction, setMailHooks, type HeldChange, type ImapConfig } from "@/lib/ipc";
 import { applyPending, createQueue, type MailAction } from "@/lib/offlineQueue";
@@ -34,6 +35,7 @@ const queue = createQueue<ImapConfig>({
   list: listPendingActions,
   add: addPendingAction,
   remove: removePendingAction,
+  setDeadline: setPendingDeadline,
   perform: performMailAction,
   isOnline: () => navigator.onLine,
   now: Date.now,
@@ -79,15 +81,17 @@ export async function flushPending(): Promise<void> {
 /** How long a move can still be undone; a little longer than its toast. */
 export const UNDO_MS = 6000;
 const HOLD_MS = UNDO_MS + 1000;
+/** Changes are held this long at most while the rest of a batch is queued. */
+const GATHER_MS = 60_000;
 
-/** Drops held changes. False if it was too late for any of them. */
-export async function cancelHeld(held: HeldChange[]): Promise<boolean> {
-  let all = true;
-  for (const accountId of new Set(held.map((h) => h.accountId))) {
-    const ids = held.filter((h) => h.accountId === accountId).map((h) => h.id);
-    all = (await queue.cancel(accountId, ids)) && all;
-  }
-  return all;
+/** Starts one Undo window for all of these, as its toast is shown. */
+export function startHold(held: HeldChange[]): Promise<void> {
+  return queue.release(held.map((h) => h.id), HOLD_MS);
+}
+
+/** Drops held changes. False, dropping none, if it was too late for any. */
+export function cancelHeld(held: HeldChange[]): Promise<boolean> {
+  return queue.cancel(held);
 }
 
 /** Runs once the hold on the latest change has passed and it has been sent. */
@@ -100,7 +104,7 @@ setMailHooks({
     const accountId = await findAccountIdByImap(config.host, config.username);
     if (accountId === null) return performMailAction(config, action);
     if (held) {
-      held.push({ accountId, id: await queue.hold(accountId, action, HOLD_MS) });
+      held.push({ accountId, id: await queue.hold(accountId, action, GATHER_MS) });
       return;
     }
     return queue.submit(config, accountId, action);

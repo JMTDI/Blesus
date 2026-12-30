@@ -1,20 +1,25 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Debug;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use async_imap::imap_proto::{AttributeValue, MailboxDatum, MessageSection, Response, SectionPath, Status};
+use async_imap::types::Flag;
 use async_imap::Session;
+use chrono::DateTime;
 use futures::StreamExt;
 use mail_parser::MessageParser;
 use native_tls::TlsConnector;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at, Instant};
 use tokio_io_timeout::TimeoutStream;
 use tokio_native_tls::TlsStream;
 
 use super::auth;
+use super::mutf7;
 use super::pool;
 use super::types::{
     FlagMode, Folder, FolderStatus, ImapConfig, ImapSecurity, MessageBody, MessageFlags, MessageSummary,
@@ -55,6 +60,11 @@ pub(crate) type TlsSession = Session<TlsStream<Wire>>;
 const STATUS_ITEMS: &str = "(UNSEEN MESSAGES UIDNEXT UIDVALIDITY)";
 /// With the counter that moves whenever anything in a folder changes (RFC 7162).
 const STATUS_ITEMS_CONDSTORE: &str = "(UNSEEN MESSAGES UIDNEXT UIDVALIDITY HIGHESTMODSEQ)";
+
+const SUMMARY_ITEMS: &str = "(UID FLAGS INTERNALDATE RFC822.HEADER)";
+
+/// Servers refuse very long command lines; RFC 7162 suggests 8192 bytes.
+const MOST_SET_LENGTH: usize = 8000;
 
 /// Whether the server numbers changes, asked once per server.
 async fn has_condstore(session: &mut TlsSession, config: &ImapConfig) -> bool {
@@ -102,7 +112,8 @@ pub async fn list_folders(config: &ImapConfig) -> Result<Vec<Folder>> {
     while let Some(item) = stream.next().await {
         let entry = item.map_err(|e| Error::Imap(format!("list item: {e}")))?;
         folders.push(Folder {
-            name: entry.name().to_string(),
+            // For showing; commands and stored rows keep the server's spelling.
+            name: mutf7::decode(entry.name()),
             path: entry.name().to_string(),
             delimiter: entry.delimiter().map(str::to_string),
             flags: entry
@@ -147,7 +158,8 @@ async fn folder_status_inner(config: &ImapConfig, folder: &str) -> Result<Folder
 /// Check the UNSEEN/MESSAGES status of many folders in a single IMAP session,
 /// returning one `FolderStatus` per path in the same order as `folders`.
 /// Individual folder failures are replaced with a status that has no
-/// `uid_validity`, so one bad path does not abort the whole batch.
+/// `uid_validity`, so one bad path does not abort the whole batch. If time runs
+/// out, the folders not reached are reported the same way.
 pub async fn folder_status_batch(
     config: &ImapConfig,
     folders: &[String],
@@ -155,25 +167,27 @@ pub async fn folder_status_batch(
     if folders.is_empty() {
         return Ok(Vec::new());
     }
-    timeout(STATUS_TIMEOUT, folder_status_batch_inner(config, folders))
-        .await
-        .map_err(|_| Error::Imap(format!(
-            "folder status batch timed out after {}s",
-            STATUS_TIMEOUT.as_secs(),
-        )))?
-}
-
-async fn folder_status_batch_inner(
-    config: &ImapConfig,
-    folders: &[String],
-) -> Result<Vec<FolderStatus>> {
-    let mut session = pool::account(config, "folder_status_batch").await?;
-    let items = if has_condstore(&mut session, config).await { STATUS_ITEMS_CONDSTORE } else { STATUS_ITEMS };
+    let timed_out = || Error::Imap("folder status batch timed out".into());
+    let deadline = Instant::now() + STATUS_TIMEOUT + Duration::from_secs(2) * folders.len() as u32;
+    let (mut session, items) = timeout(STATUS_TIMEOUT, async {
+        let mut session = pool::account(config, "folder_status_batch").await?;
+        let items = if has_condstore(&mut session, config).await { STATUS_ITEMS_CONDSTORE } else { STATUS_ITEMS };
+        Ok::<_, Error>((session, items))
+    })
+    .await
+    .map_err(|_| timed_out())??;
     let mut results = Vec::with_capacity(folders.len());
     for folder in folders {
-        let status = match session.status(folder, items).await {
-            Ok(mbox) => status_of(mbox),
-            Err(_) => FolderStatus::default(),
+        let by = deadline.min(Instant::now() + STATUS_TIMEOUT);
+        let status = match timeout_at(by, session.status(folder, items)).await {
+            Ok(Ok(mbox)) => status_of(mbox),
+            Ok(Err(_)) => FolderStatus::default(),
+            // An answer is still due, so the connection is dropped, not reused.
+            Err(_) if results.is_empty() => return Err(timed_out()),
+            Err(_) => {
+                results.resize_with(folders.len(), FolderStatus::default);
+                return Ok(results);
+            }
         };
         results.push(status);
     }
@@ -205,18 +219,14 @@ async fn fetch_flags_inner(config: &ImapConfig, folder: &str, since: Option<u64>
             Some(since) if condstore => format!("(UID FLAGS) (CHANGEDSINCE {since})"),
             _ => "(UID FLAGS)".into(),
         };
-        let mut stream = session
-            .uid_fetch("1:*", query)
-            .await
-            .map_err(|e| Error::Imap(format!("uid_fetch flags: {e}")))?;
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
+        ask_fetch(&mut session, format!("UID FETCH 1:* {query}"), |fetch| {
             if let Some(uid) = fetch.uid {
-                changed.push(MessageFlags { uid, flags: fetch.flags().map(flag_name).collect() });
+                changed.push(MessageFlags { uid, flags: fetch.flags });
             }
-        }
+        })
+        .await??;
     }
-    // A refused request looks like an empty answer.
+    // Some servers say OK to a request they didn't answer.
     if since.is_none() && mailbox.exists > 0 && changed.is_empty() {
         return Err(Error::Imap(format!("no flags received for \"{folder}\"")));
     }
@@ -244,26 +254,25 @@ async fn fetch_since_inner(
         .await
         .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?
         .uid_validity;
-    let found = session
-        .uid_search(format!("UID {from}:*"))
-        .await
-        .map_err(|e| Error::Imap(format!("uid_search: {e}")))?;
+    let found = uid_search(&mut session, &format!("UID {from}:*")).await?;
     // "from:*" always matches the newest message, even one below `from`.
     let mut uids: Vec<u32> = found.into_iter().filter(|&uid| uid >= from).collect();
     uids.sort_unstable();
     uids.truncate(limit as usize);
 
     let mut summaries = Vec::new();
-    if !uids.is_empty() {
-        let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        let mut stream = session
-            .uid_fetch(set, "(UID FLAGS INTERNALDATE RFC822.HEADER)")
-            .await
-            .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-            push_summary(&mut summaries, &fetch, uid_validity);
+    let done = uid_fetch(&mut session, &uids, SUMMARY_ITEMS, |fetch| {
+        push_summary(&mut summaries, &fetch, uid_validity)
+    })
+    .await?;
+    // The caller doesn't ask for these numbers again, so a passing refusal
+    // fails the whole fetch. A lasting one that still gave the others is one
+    // bad message, which mustn't hold up new mail for good.
+    match done {
+        Err(Error::Rejected(why)) if !summaries.is_empty() => {
+            log::warn!("folder \"{folder}\": some messages couldn't be fetched: {why}");
         }
+        other => other?,
     }
     session.release().await;
     summaries.sort_by_key(|m| m.uid);
@@ -346,17 +355,15 @@ async fn fetch_messages_inner(
     let start = end.saturating_sub(limit.saturating_sub(1)).max(1);
     let query = format!("{start}:{end}");
 
-    let mut stream = session
-        .fetch(&query, "(UID FLAGS INTERNALDATE RFC822.HEADER)")
-        .await
-        .map_err(|e| Error::Imap(format!("fetch: {e}")))?;
-
     let mut summaries: Vec<MessageSummary> = Vec::new();
-    while let Some(item) = stream.next().await {
-        let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        push_summary(&mut summaries, &fetch, uid_validity);
+    let done = ask_fetch(&mut session, format!("FETCH {query} {SUMMARY_ITEMS}"), |fetch| {
+        push_summary(&mut summaries, &fetch, uid_validity)
+    })
+    .await?;
+    // Better a page with one message missing than no page.
+    if summaries.is_empty() {
+        done?;
     }
-    drop(stream);
     session.release().await;
 
     summaries.sort_by(|a, b| b.date.cmp(&a.date));
@@ -379,10 +386,7 @@ pub async fn fetch_unread(
         .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?
         .uid_validity;
 
-    let uids = session
-        .uid_search("UNSEEN")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_search UNSEEN: {e}")))?;
+    let mut uids = uid_search(&mut session, "UNSEEN").await?;
 
     if uids.is_empty() {
         session.release().await;
@@ -392,23 +396,17 @@ pub async fn fetch_unread(
     // Cap at `limit` newest UIDs so we don't pull thousands at once for
     // accounts with massive unread counts. Sorted descending so the cap
     // keeps the most recent ones.
-    let mut sorted: Vec<u32> = uids.into_iter().collect();
-    sorted.sort_unstable_by(|a, b| b.cmp(a));
-    let take = limit.min(sorted.len() as u32) as usize;
-    let chosen: Vec<String> = sorted.into_iter().take(take).map(|u| u.to_string()).collect();
-    let query = chosen.join(",");
-
-    let mut stream = session
-        .uid_fetch(&query, "(UID FLAGS INTERNALDATE RFC822.HEADER)")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
+    uids.sort_unstable_by(|a, b| b.cmp(a));
+    uids.truncate(limit as usize);
 
     let mut summaries: Vec<MessageSummary> = Vec::new();
-    while let Some(item) = stream.next().await {
-        let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        push_summary(&mut summaries, &fetch, uid_validity);
+    let done = uid_fetch(&mut session, &uids, SUMMARY_ITEMS, |fetch| {
+        push_summary(&mut summaries, &fetch, uid_validity)
+    })
+    .await?;
+    if summaries.is_empty() {
+        done?;
     }
-    drop(stream);
     session.release().await;
 
     summaries.sort_by(|a, b| b.date.cmp(&a.date));
@@ -428,12 +426,9 @@ pub async fn fetch_all_uids(config: &ImapConfig, folder: &str) -> Result<Vec<u32
         .select(folder)
         .await
         .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
-    let uids = session
-        .uid_search("ALL")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_search ALL: {e}")))?;
+    let uids = uid_search(&mut session, "ALL").await?;
     session.release().await;
-    Ok(uids.into_iter().collect())
+    Ok(uids)
 }
 
 pub async fn search_by_subject(
@@ -453,30 +448,16 @@ pub async fn search_by_subject(
     // spaces / special chars are handled correctly.
     let search_term = subject_search(subject);
 
-    let uids = session
-        .uid_search(&search_term)
-        .await
-        .map_err(|e| Error::Imap(format!("uid_search SUBJECT: {e}")))?;
-
-    if uids.is_empty() {
-        session.release().await;
-        return Ok(Vec::new());
-    }
-
-    let chosen: Vec<String> = uids.into_iter().map(|u| u.to_string()).collect();
-    let query = chosen.join(",");
-
-    let mut stream = session
-        .uid_fetch(&query, "(UID FLAGS INTERNALDATE RFC822.HEADER)")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
+    let uids = uid_search(&mut session, &search_term).await?;
 
     let mut summaries: Vec<MessageSummary> = Vec::new();
-    while let Some(item) = stream.next().await {
-        let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-        push_summary(&mut summaries, &fetch, uid_validity);
+    let done = uid_fetch(&mut session, &uids, SUMMARY_ITEMS, |fetch| {
+        push_summary(&mut summaries, &fetch, uid_validity)
+    })
+    .await?;
+    if summaries.is_empty() {
+        done?;
     }
-    drop(stream);
     session.release().await;
 
     summaries.sort_by(|a, b| b.date.cmp(&a.date));
@@ -518,9 +499,187 @@ mod subject_tests {
 fn command_error(context: impl std::fmt::Display, err: async_imap::error::Error) -> Error {
     use async_imap::error::Error as Imap;
     match err {
-        Imap::No(_) | Imap::Bad(_) => Error::Rejected(format!("{context}: {err}")),
+        Imap::No(ref said) | Imap::Bad(ref said) if !is_temporary(said) => {
+            Error::Rejected(format!("{context}: {err}"))
+        }
         _ => Error::Imap(format!("{context}: {err}")),
     }
+}
+
+/// Whether a refusal is only for now (RFC 5530 codes and throttling), so the
+/// command is worth sending again later.
+fn is_temporary(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    [
+        "[unavailable]",
+        "[inuse]",
+        "[limit]",
+        "[expungeissued]",
+        "[throttled]",
+        "throttl",
+        "rate limit",
+        "try again",
+        "temporarily",
+        "temporary failure",
+        "temporary error",
+        "too many requests",
+        "server busy",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
+}
+
+/// Runs a command, giving each untagged reply to `each`. The outer error is a
+/// lost connection; the inner one is the server refusing, perhaps after sending
+/// part of the answer. async-imap's fetch and search drop that final reply, so
+/// there a refused or cut-off command looks like an empty answer.
+async fn ask<S>(
+    session: &mut Session<S>,
+    command: String,
+    mut each: impl FnMut(&Response<'_>),
+) -> Result<Result<()>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    use async_imap::error::Error as Imap;
+    let name = command_name(&command);
+    let lost = |e: &dyn std::fmt::Display| Error::Imap(format!("{name}: {e}"));
+    let id = session.run_command(&command).await.map_err(|e| lost(&e))?;
+    loop {
+        let Some(reply) = session.read_response().await else {
+            return Err(lost(&"the connection was lost"));
+        };
+        let reply = reply.map_err(|e| lost(&e))?;
+        match reply.parsed() {
+            Response::Done { tag, status, code, information } if *tag == id => {
+                let said = format!("code: {code:?}, info: {information:?}");
+                return Ok(match status {
+                    Status::Ok => Ok(()),
+                    Status::No => Err(command_error(&name, Imap::No(said))),
+                    _ => Err(command_error(&name, Imap::Bad(said))),
+                });
+            }
+            Response::Data { status: Status::Bye, .. } => {
+                return Err(lost(&"the server closed the connection"));
+            }
+            other => each(other),
+        }
+    }
+}
+
+fn command_name(command: &str) -> String {
+    command.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+}
+
+async fn uid_search<S>(session: &mut Session<S>, query: &str) -> Result<Vec<u32>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let mut uids = HashSet::new();
+    ask(session, format!("UID SEARCH {query}"), |reply| {
+        if let Response::MailboxData(MailboxDatum::Search(found)) = reply {
+            uids.extend(found);
+        }
+    })
+    .await??;
+    Ok(uids.into_iter().collect())
+}
+
+/// What a FETCH reply says about one message.
+struct Fetched<'a> {
+    uid: Option<u32>,
+    size: Option<u32>,
+    flags: Vec<String>,
+    internal_date: Option<&'a str>,
+    header: Option<&'a [u8]>,
+    body: Option<&'a [u8]>,
+}
+
+impl<'a> Fetched<'a> {
+    fn new(attributes: &'a [AttributeValue<'a>]) -> Self {
+        let mut fetch =
+            Fetched { uid: None, size: None, flags: Vec::new(), internal_date: None, header: None, body: None };
+        for attribute in attributes {
+            match attribute {
+                AttributeValue::Uid(uid) => fetch.uid = Some(*uid),
+                AttributeValue::Rfc822Size(size) => fetch.size = Some(*size),
+                AttributeValue::Flags(flags) => {
+                    fetch.flags.extend(flags.iter().map(|f| flag_name(Flag::from(f.as_ref()))));
+                }
+                AttributeValue::InternalDate(date) => fetch.internal_date = Some(date),
+                AttributeValue::BodySection {
+                    section: Some(SectionPath::Full(MessageSection::Header)),
+                    data: Some(data),
+                    ..
+                }
+                | AttributeValue::Rfc822Header(Some(data)) => fetch.header = Some(data),
+                AttributeValue::BodySection { section: None, data: Some(data), .. }
+                | AttributeValue::Rfc822(Some(data)) => fetch.body = Some(data),
+                _ => {}
+            }
+        }
+        fetch
+    }
+}
+
+/// [`ask`] for FETCH and UID FETCH.
+async fn ask_fetch<S>(
+    session: &mut Session<S>,
+    command: String,
+    mut each: impl FnMut(Fetched<'_>),
+) -> Result<Result<()>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let done = ask(session, command, |reply| {
+        if let Response::Fetch(_, attributes) = reply {
+            each(Fetched::new(attributes));
+        }
+    })
+    .await?;
+    // Messages deleted meanwhile aren't a failure (RFC 5530).
+    Ok(match done {
+        Err(e) if e.to_string().contains("[EXPUNGEISSUED]") => Ok(()),
+        done => done,
+    })
+}
+
+/// UID FETCH for any number of messages, in as many commands as it takes.
+async fn uid_fetch<S>(
+    session: &mut Session<S>,
+    uids: &[u32],
+    items: &str,
+    mut each: impl FnMut(Fetched<'_>),
+) -> Result<Result<()>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let mut outcome = Ok(());
+    for set in uid_sets(uids) {
+        let done = ask_fetch(session, format!("UID FETCH {set} {items}"), &mut each).await?;
+        outcome = outcome.and(done);
+    }
+    Ok(outcome)
+}
+
+/// The UIDs as ranges ("1:3,7"), split so that each set fits in one command.
+fn uid_sets(uids: &[u32]) -> Vec<String> {
+    let mut sorted = uids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut sets: Vec<String> = Vec::new();
+    for run in sorted.chunk_by(|a, b| *b == a + 1) {
+        let (first, last) = (run[0], run[run.len() - 1]);
+        let range = if first == last { first.to_string() } else { format!("{first}:{last}") };
+        match sets.last_mut() {
+            Some(set) if set.len() + 1 + range.len() <= MOST_SET_LENGTH => {
+                set.push(',');
+                set.push_str(&range);
+            }
+            _ => sets.push(range),
+        }
+    }
+    sets
 }
 
 /// SELECTs `folder` for a change. `uid_validity` is what the folder had when
@@ -544,7 +703,7 @@ async fn select_for_change(
 }
 
 async fn run_checked(session: &mut TlsSession, command: String) -> Result<()> {
-    let name = command.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    let name = command_name(&command);
     session
         .run_command_and_check_ok(command)
         .await
@@ -552,7 +711,7 @@ async fn run_checked(session: &mut TlsSession, command: String) -> Result<()> {
 }
 
 async fn delete_uids(session: &mut TlsSession, uid_set: &str) -> Result<()> {
-    run_checked(session, format!("UID STORE {uid_set} +FLAGS (\\Deleted)")).await?;
+    run_checked(session, format!("UID STORE {uid_set} +FLAGS.SILENT (\\Deleted)")).await?;
     match run_checked(session, format!("UID EXPUNGE {uid_set}")).await {
         // Servers without UIDPLUS: the messages stay marked \Deleted.
         Err(Error::Rejected(reason)) => {
@@ -565,13 +724,15 @@ async fn delete_uids(session: &mut TlsSession, uid_set: &str) -> Result<()> {
 
 /// A change gives up rather than hang on a dead connection, so the queue keeps
 /// moving and retries it later. Dropping the lease discards the connection.
-async fn within_limit(name: &str, change: impl std::future::Future<Output = Result<()>>) -> Result<()> {
-    timeout(STATUS_TIMEOUT, change)
+/// A change that takes several commands gets that much longer.
+async fn within_limit(name: &str, uids: &[u32], change: impl std::future::Future<Output = Result<()>>) -> Result<()> {
+    let commands = uid_sets(uids).len().max(1) as u32;
+    timeout(STATUS_TIMEOUT * commands, change)
         .await
         .map_err(|_| Error::Imap(format!("{name}: timed out")))?
 }
 
-/// Adds or removes flags on a set of UIDs in a single round-trip.
+/// Adds or removes flags on a set of UIDs.
 pub async fn set_flags_multi(
     config: &ImapConfig,
     folder: &str,
@@ -580,7 +741,7 @@ pub async fn set_flags_multi(
     mode: FlagMode,
     uid_validity: Option<u32>,
 ) -> Result<()> {
-    within_limit("set_flags", set_flags_inner(config, folder, uids, flags, mode, uid_validity)).await
+    within_limit("set_flags", uids, set_flags_inner(config, folder, uids, flags, mode, uid_validity)).await
 }
 
 async fn set_flags_inner(
@@ -603,21 +764,23 @@ async fn set_flags_inner(
         FlagMode::Remove => "-FLAGS",
         FlagMode::Replace => "FLAGS",
     };
-    run_checked(&mut session, format!("UID STORE {} {prefix} ({flag_list})", uid_set(uids))).await?;
+    for set in uid_sets(uids) {
+        run_checked(&mut session, format!("UID STORE {set} {prefix}.SILENT ({flag_list})")).await?;
+    }
 
     session.release().await;
     Ok(())
 }
 
 /// Permanently delete a batch of messages in one IMAP session.
-/// Marks all `uids` as `\Deleted` then issues a single `UID EXPUNGE`.
+/// Marks all `uids` as `\Deleted` then issues `UID EXPUNGE`.
 pub async fn expunge_uids(
     config: &ImapConfig,
     folder: &str,
     uids: &[u32],
     uid_validity: Option<u32>,
 ) -> Result<()> {
-    within_limit("expunge", expunge_inner(config, folder, uids, uid_validity)).await
+    within_limit("expunge", uids, expunge_inner(config, folder, uids, uid_validity)).await
 }
 
 async fn expunge_inner(
@@ -631,7 +794,9 @@ async fn expunge_inner(
     }
     let mut session = pool::mailbox(config, "expunge_uids").await?;
     select_for_change(&mut session, folder, uid_validity).await?;
-    delete_uids(&mut session, &uid_set(uids)).await?;
+    for set in uid_sets(uids) {
+        delete_uids(&mut session, &set).await?;
+    }
     session.release().await;
     Ok(())
 }
@@ -645,7 +810,7 @@ pub async fn move_uids(
     uid_validity: Option<u32>,
 ) -> Result<()> {
     let copying = AtomicBool::new(false);
-    within_limit("move", move_inner(config, folder, dest_folder, uids, uid_validity, &copying))
+    within_limit("move", uids, move_inner(config, folder, dest_folder, uids, uid_validity, &copying))
         .await
         .map_err(|e| match e {
             // Once COPY has been sent, running the move again could duplicate
@@ -656,6 +821,15 @@ pub async fn move_uids(
             }
             _ => e,
         })
+}
+
+/// A folder name as a quoted string, for the commands async-imap doesn't quote.
+fn quoted_folder(name: &str) -> Result<String> {
+    // A line break would start the next command.
+    if name.contains(['\r', '\n', '\0']) {
+        return Err(Error::Rejected("that folder name can't be used".into()));
+    }
+    Ok(format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
 async fn move_inner(
@@ -670,23 +844,27 @@ async fn move_inner(
     if uids.is_empty() {
         return Ok(());
     }
-    let uid_set = uid_set(uids);
+    let destination = quoted_folder(dest_folder)?;
     let mut session = pool::mailbox(config, "move_uids").await?;
     select_for_change(&mut session, folder, uid_validity).await?;
 
-    // Try RFC 6851 UID MOVE first (supported by Dovecot, Gmail, Cyrus, etc).
-    match session.uid_mv(&uid_set, dest_folder).await {
-        Ok(_) => {}
-        Err(Imap::No(_) | Imap::Bad(_)) => {
-            // Fallback: COPY + STORE +FLAGS \Deleted + UID EXPUNGE.
-            copying.store(true, Ordering::Relaxed);
-            session
-                .uid_copy(&uid_set, dest_folder)
-                .await
-                .map_err(|e| command_error("uid_copy", e))?;
-            delete_uids(&mut session, &uid_set).await?;
+    for set in uid_sets(uids) {
+        // Try RFC 6851 UID MOVE first (supported by Dovecot, Gmail, Cyrus, etc).
+        let Err(e) = session.uid_mv(&set, dest_folder).await else { continue };
+        match command_error("uid_mv", e) {
+            Error::Rejected(_) => {}
+            e => return Err(e),
         }
-        Err(e) => return Err(command_error("uid_mv", e)),
+        // Fallback: COPY + STORE +FLAGS \Deleted + UID EXPUNGE.
+        let first = !copying.swap(true, Ordering::Relaxed);
+        if let Err(e) = session.run_command_and_check_ok(format!("UID COPY {set} {destination}")).await {
+            // A refused COPY leaves nothing behind (RFC 3501 6.4.7).
+            if first && matches!(e, Imap::No(_) | Imap::Bad(_)) {
+                copying.store(false, Ordering::Relaxed);
+            }
+            return Err(command_error("uid_copy", e));
+        }
+        delete_uids(&mut session, &set).await?;
     }
 
     session.release().await;
@@ -706,20 +884,20 @@ pub async fn threading_headers(config: &ImapConfig, folder: &str, uid: u32) -> R
     timeout(STATUS_TIMEOUT, async {
         let mut session = pool::mailbox(config, "threading_headers").await?;
         session.select(folder).await.map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
-        let mut stream = session
-            .uid_fetch(uid.to_string(), "(UID RFC822.HEADER)")
-            .await
-            .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
         let mut headers = ThreadingHeaders { message_id: None, references: Vec::new() };
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
-            let Some(parsed) = fetch.header().and_then(|bytes| MessageParser::default().parse(bytes)) else {
-                continue;
+        let mut found = false;
+        let done = ask_fetch(&mut session, format!("UID FETCH {uid} (UID RFC822.HEADER)"), |fetch| {
+            let Some(parsed) = fetch.header.and_then(|bytes| MessageParser::default().parse(bytes)) else {
+                return;
             };
+            found = true;
             headers.message_id = parsed.message_id().map(str::to_string);
             headers.references = header_ids(&parsed, "References").into_iter().map(str::to_string).collect();
+        })
+        .await?;
+        if !found {
+            done?;
         }
-        drop(stream);
         session.release().await;
         Ok(headers)
     })
@@ -794,26 +972,22 @@ async fn uids_under(
         .select(folder)
         .await
         .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
-    let mut stream = session
-        .uid_fetch(uid_set(uids), "(UID RFC822.SIZE)")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_fetch sizes: {e}")))?;
     let mut small = Vec::new();
-    while let Some(item) = stream.next().await {
-        let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
+    let mut answered = false;
+    let done = uid_fetch(&mut session, uids, "(UID RFC822.SIZE)", |fetch| {
         if let (Some(uid), Some(size)) = (fetch.uid, fetch.size) {
+            answered = true;
             if size <= max_bytes {
                 small.push(uid);
             }
         }
+    })
+    .await?;
+    if !answered {
+        done?;
     }
-    drop(stream);
     session.release().await;
     Ok(small)
-}
-
-fn uid_set(uids: &[u32]) -> String {
-    uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",")
 }
 
 async fn fetch_message_bodies_batch_inner(
@@ -827,36 +1001,20 @@ async fn fetch_message_bodies_batch_inner(
         .await
         .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
 
-    let uid_set = uids
-        .iter()
-        .map(|u| u.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-
-    let mut stream = session
-        .uid_fetch(&uid_set, "(UID BODY.PEEK[])")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_fetch batch: {e}")))?;
-
     let mut results = Vec::new();
-    while let Some(item) = stream.next().await {
-        let fetch = match item {
-            Ok(f) => f,
-            // A dead connection, not one bad message.
-            Err(e @ async_imap::error::Error::Io(_)) => return Err(Error::Imap(format!("uid_fetch batch: {e}"))),
-            Err(_) => continue, // skip malformed fetch responses
-        };
-        let uid = match fetch.uid {
-            Some(u) if u > 0 => u,
-            _ => continue,
-        };
-        if let Some(body_bytes) = fetch.body() {
+    let done = uid_fetch(&mut session, uids, "(UID BODY.PEEK[])", |fetch| {
+        let Some(uid) = fetch.uid.filter(|&uid| uid > 0) else { return };
+        if let Some(body_bytes) = fetch.body {
             if let Ok(parsed) = crate::parser::parse_raw(body_bytes, uid) {
                 results.push(parsed);
             }
         }
+    })
+    .await?;
+    // A refused message doesn't lose the others; it can be opened later.
+    if results.is_empty() {
+        done?;
     }
-    drop(stream);
     session.release().await;
 
     Ok(results)
@@ -890,22 +1048,36 @@ pub async fn load_attachment_b64(
 pub async fn create_folder(config: &ImapConfig, name: &str) -> Result<()> {
     let mut session = pool::account(config, "create_folder").await?;
     session
-        .create(name)
+        .create(mutf7::encode(name))
         .await
         .map_err(|e| Error::Imap(format!("create {name}: {e}")))?;
     session.release().await;
     Ok(())
 }
 
-pub async fn rename_folder(config: &ImapConfig, from: &str, to: &str) -> Result<()> {
+/// The new name of a folder, spelled for the server. It may start with the
+/// parent part of the old path, which is already encoded and kept as it is.
+fn renamed_path(from: &str, to: &str) -> String {
+    let parent = to
+        .char_indices()
+        .filter(|&(i, c)| matches!(c, '/' | '.') && from.starts_with(&to[..=i]))
+        .map(|(i, _)| i + 1)
+        .last()
+        .unwrap_or(0);
+    format!("{}{}", &to[..parent], mutf7::encode(&to[parent..]))
+}
+
+/// Returns the folder's new path, as the server spells it.
+pub async fn rename_folder(config: &ImapConfig, from: &str, to: &str) -> Result<String> {
     pool::forget_mailboxes(config);
     let mut session = pool::account(config, "rename_folder").await?;
+    let renamed = renamed_path(from, to);
     session
-        .rename(from, to)
+        .rename(from, &renamed)
         .await
         .map_err(|e| Error::Imap(format!("rename {from} -> {to}: {e}")))?;
     session.release().await;
-    Ok(())
+    Ok(renamed)
 }
 
 pub async fn delete_folder(config: &ImapConfig, path: &str) -> Result<()> {
@@ -952,23 +1124,18 @@ async fn fetch_raw_message(config: &ImapConfig, folder: &str, uid: u32) -> Resul
         .await
         .map_err(|e| Error::Imap(format!("select {folder}: {e}")))?;
 
-    let mut stream = session
-        .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")
-        .await
-        .map_err(|e| Error::Imap(format!("uid_fetch: {e}")))?;
-
-    // Read to the end: anything left unread would be taken as the reply to
-    // the connection's next command.
     let mut raw: Option<Vec<u8>> = None;
     let mut items_seen: u32 = 0;
-    while let Some(item) = stream.next().await {
-        let fetch = item.map_err(|e| Error::Imap(format!("fetch item: {e}")))?;
+    let done = ask_fetch(&mut session, format!("UID FETCH {uid} (UID BODY.PEEK[])"), |fetch| {
         items_seen += 1;
         if raw.is_none() {
-            raw = fetch.body().map(<[u8]>::to_vec);
+            raw = fetch.body.map(<[u8]>::to_vec);
         }
+    })
+    .await?;
+    if raw.is_none() {
+        done?;
     }
-    drop(stream);
     session.release().await;
 
     raw.ok_or_else(|| {
@@ -987,12 +1154,8 @@ async fn fetch_raw_message(config: &ImapConfig, folder: &str, uid: u32) -> Resul
 /// Adds a header-fetch response to `summaries`. On a reused connection the
 /// server may slip in flag-only updates for other messages; those carry no
 /// header and must not be saved as blank messages.
-fn push_summary(
-    summaries: &mut Vec<MessageSummary>,
-    fetch: &async_imap::types::Fetch,
-    uid_validity: Option<u32>,
-) {
-    if fetch.header().is_some() {
+fn push_summary(summaries: &mut Vec<MessageSummary>, fetch: &Fetched<'_>, uid_validity: Option<u32>) {
+    if fetch.header.is_some() {
         summaries.push(MessageSummary {
             uid_validity,
             ..summary_from(fetch)
@@ -1002,22 +1165,25 @@ fn push_summary(
 
 /// System flags keep their variant name ("Seen"); keywords are passed through
 /// verbatim so the frontend can match them.
-fn flag_name(flag: async_imap::types::Flag<'_>) -> String {
+fn flag_name(flag: Flag<'_>) -> String {
     match flag {
-        async_imap::types::Flag::Custom(name) => name.into_owned(),
+        Flag::Custom(name) => name.into_owned(),
         other => format!("{other:?}"),
     }
 }
 
-fn summary_from(fetch: &async_imap::types::Fetch) -> MessageSummary {
+fn summary_from(fetch: &Fetched<'_>) -> MessageSummary {
     let uid = fetch.uid.unwrap_or(0);
-    let flags: Vec<String> = fetch.flags().map(flag_name).collect();
-    let internal_date = fetch.internal_date().map(|d| d.timestamp());
+    let flags = fetch.flags.clone();
+    let internal_date = fetch
+        .internal_date
+        .and_then(|date| DateTime::parse_from_str(date, "%d-%b-%Y %H:%M:%S %z").ok())
+        .map(|d| d.timestamp());
 
     // Parse the raw RFC822.HEADER bytes with mail-parser — this handles
     // RFC 2047 encoded-words (`=?utf-8?Q?...?=`) automatically so subject
     // and names come out human-readable.
-    let header_bytes = fetch.header().unwrap_or(&[]);
+    let header_bytes = fetch.header.unwrap_or(&[]);
     let parsed = MessageParser::default().parse(header_bytes);
 
     let subject = parsed
@@ -1132,11 +1298,15 @@ fn header_text<'a>(msg: &'a mail_parser::Message<'_>, name: &'a str) -> Option<&
 }
 
 fn format_mp_addr(a: &mail_parser::Addr<'_>) -> String {
-    let name = a.name.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let name = a.name.as_deref().map(one_line);
+    let name = name.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let address = a.address.as_deref().map(|s| s.trim());
     match (name, address) {
-        // Quoted, or the comma in "Doe, Jane" reads as a second recipient.
-        (Some(n), Some(addr)) if n.contains([',', ';', '<', '>', '"', '@']) => {
+        // Quoted, or the comma in "Doe, Jane" reads as a second recipient and
+        // the other RFC 5322 specials stop a reply from being addressed.
+        (Some(n), Some(addr))
+            if n.contains(['(', ')', '<', '>', '[', ']', ':', ';', '@', '\\', ',', '.', '"']) =>
+        {
             format!("\"{}\" <{addr}>", n.replace('\\', "\\\\").replace('"', "\\\""))
         }
         (Some(n), Some(addr)) => format!("{n} <{addr}>"),
@@ -1153,6 +1323,13 @@ fn name_attribute_label(attr: &async_imap::imap_proto::NameAttribute<'_>) -> Str
         NameAttribute::NoSelect => "\\NoSelect".into(),
         NameAttribute::Marked => "\\Marked".into(),
         NameAttribute::Unmarked => "\\Unmarked".into(),
+        NameAttribute::All => "\\All".into(),
+        NameAttribute::Archive => "\\Archive".into(),
+        NameAttribute::Drafts => "\\Drafts".into(),
+        NameAttribute::Flagged => "\\Flagged".into(),
+        NameAttribute::Junk => "\\Junk".into(),
+        NameAttribute::Sent => "\\Sent".into(),
+        NameAttribute::Trash => "\\Trash".into(),
         NameAttribute::Extension(s) => s.to_string(),
         // The enum is marked non_exhaustive; any newer variant falls back
         // to its debug form so the frontend at least sees something.
@@ -1229,5 +1406,126 @@ async fn finish_login(
             Err(Error::Auth(said))
         }
         Err((e, _)) => Err(Error::Imap(format!("login: {e}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+    /// A signed-in session whose server answers one more command with `reply`,
+    /// "{tag}" standing for that command's tag, and then hangs up.
+    async fn answering(reply: &'static str) -> Session<DuplexStream> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            for reply in ["{tag} OK\r\n", reply] {
+                let mut line = String::new();
+                server.read_line(&mut line).await.unwrap();
+                let tag = line.split(' ').next().unwrap();
+                server.get_mut().write_all(reply.replace("{tag}", tag).as_bytes()).await.unwrap();
+            }
+        });
+        async_imap::Client::new(client).login("u", "p").await.unwrap()
+    }
+
+    /// The UIDs a UID FETCH brought, and how it ended.
+    async fn fetched(reply: &'static str) -> (Vec<u32>, Result<Result<()>>) {
+        let mut session = answering(reply).await;
+        let mut uids = Vec::new();
+        let done = uid_fetch(&mut session, &[1, 2], "(UID)", |fetch| uids.extend(fetch.uid)).await;
+        (uids, done)
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_cut_off_command_is_not_an_empty_answer() {
+        let (uids, done) = fetched("* 1 FETCH (UID 1)\r\n{tag} OK done\r\n").await;
+        assert!(uids == [1] && matches!(done, Ok(Ok(()))));
+
+        let (uids, done) = fetched("* 1 FETCH (UID 1)\r\n{tag} NO nothing more\r\n").await;
+        assert!(uids == [1] && matches!(done, Ok(Err(Error::Rejected(_)))), "{done:?}");
+
+        let (_, done) = fetched("{tag} NO [UNAVAILABLE] later\r\n").await;
+        assert!(matches!(done, Ok(Err(Error::Imap(_)))), "{done:?}");
+
+        let (_, done) = fetched("{tag} NO [EXPUNGEISSUED] some are gone\r\n").await;
+        assert!(matches!(done, Ok(Ok(()))), "{done:?}");
+
+        let (_, done) = fetched("* 1 FETCH (UID 1)\r\n").await;
+        assert!(done.is_err(), "{done:?}");
+
+        let mut session = answering("{tag} BAD no\r\n").await;
+        assert!(uid_search(&mut session, "ALL").await.is_err());
+        let mut session = answering("* SEARCH 3 4\r\n{tag} OK\r\n").await;
+        let mut found = uid_search(&mut session, "ALL").await.unwrap();
+        found.sort_unstable();
+        assert_eq!(found, [3, 4]);
+    }
+
+    #[test]
+    fn only_refusals_that_will_not_pass_are_final() {
+        use async_imap::error::Error as Imap;
+        let error = |said: &str| command_error("move", Imap::No(format!("code: None, info: Some({said:?})")));
+        for said in ["[UNAVAILABLE] x", "[INUSE] x", "[LIMIT] x", "Request is throttled"] {
+            assert!(matches!(error(said), Error::Imap(_)), "{said}");
+        }
+        for said in ["[NONEXISTENT] no such folder", "Mailbox doesn't exist: Temporary"] {
+            assert!(matches!(error(said), Error::Rejected(_)), "{said}");
+        }
+    }
+
+    #[test]
+    fn many_uids_become_ranges_in_commands_of_bounded_length() {
+        assert_eq!(uid_sets(&[7, 1, 2, 3, 9, 10, 2]), ["1:3,7,9:10"]);
+        assert_eq!(uid_sets(&(1..=100_000).collect::<Vec<_>>()), ["1:100000"]);
+
+        let scattered: Vec<u32> = (0..20_000).map(|n| n * 2 + 1).collect();
+        let sets = uid_sets(&scattered);
+        assert!(sets.len() > 1 && sets.iter().all(|set| set.len() <= MOST_SET_LENGTH));
+        let listed: Vec<u32> = sets.iter().flat_map(|set| set.split(',')).map(|n| n.parse().unwrap()).collect();
+        assert_eq!(listed, scattered);
+    }
+
+    #[test]
+    fn folder_names_are_quoted_and_encoded_for_commands() {
+        assert_eq!(quoted_folder("My \"old\" \\ mail").unwrap(), "\"My \\\"old\\\" \\\\ mail\"");
+        assert!(matches!(quoted_folder("a\r\nx DELETE y"), Err(Error::Rejected(_))));
+
+        // The parent stays as the server spells it; only what was typed is encoded.
+        assert_eq!(renamed_path("Envoy&AOk-s/old", "Envoy&AOk-s/Été"), "Envoy&AOk-s/&AMk-t&AOk-");
+        assert_eq!(renamed_path("INBOX.a", "INBOX.R&D"), "INBOX.R&-D");
+        assert_eq!(renamed_path("old", "Été"), "&AMk-t&AOk-");
+    }
+
+    #[test]
+    fn special_folders_keep_their_backslash() {
+        use async_imap::imap_proto::NameAttribute as A;
+        let labels: Vec<String> = [A::All, A::Archive, A::Drafts, A::Flagged, A::Junk, A::Sent, A::Trash]
+            .iter()
+            .map(name_attribute_label)
+            .collect();
+        assert_eq!(labels, ["\\All", "\\Archive", "\\Drafts", "\\Flagged", "\\Junk", "\\Sent", "\\Trash"]);
+    }
+
+    #[test]
+    fn a_reply_can_be_addressed_to_any_name() {
+        for name in [
+            "Jane (Sales)",
+            "[Team] Jane",
+            "Re: Jane",
+            "J. Smith",
+            "back\\slash",
+            "say \"hi\"",
+            "Doe, Jane",
+            "Zoë O'Brien",
+        ] {
+            let addr = mail_parser::Addr {
+                name: Some(name.into()),
+                address: Some("jane@example.com".into()),
+            };
+            let parsed: lettre::message::Mailbox = format_mp_addr(&addr).parse().expect(name);
+            assert_eq!(parsed.name.as_deref(), Some(name));
+        }
     }
 }

@@ -150,11 +150,16 @@ pub fn parse_raw(bytes: &[u8], uid: u32) -> Result<MessageBody> {
     let lup = parsed.header_raw("List-Unsubscribe-Post").unwrap_or("");
     let unsubscribe = extract_unsubscribe(lu, lup);
 
+    let reply_to = parsed
+        .reply_to()
+        .map(|list| list.iter().filter_map(|a| a.address.as_deref()).collect::<Vec<_>>().join(", "))
+        .filter(|list| !list.is_empty());
+
     Ok(MessageBody {
         uid,
         html,
         text,
-        headers: Vec::new(),
+        headers: reply_to.into_iter().map(|list| ("Reply-To".to_string(), list)).collect(),
         attachments,
         unsubscribe,
     })

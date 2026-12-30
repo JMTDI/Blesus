@@ -20,6 +20,7 @@ import {
   listSentSends,
   parseNameEmail,
   releaseScheduledSend,
+  retryScheduledSend,
   setScheduledJob,
   upsertContact,
   type DraftMode,
@@ -27,7 +28,7 @@ import {
   type StoredScheduledSend,
 } from "@/lib/db";
 import type { OutgoingAttachment, OutgoingMessage, SaveToSent, SendResult } from "@/lib/ipc";
-import { createScheduledSendRunner } from "@/lib/scheduledSendRunner";
+import { canRetrySend, createScheduledSendRunner, RETRY_AFTER } from "@/lib/scheduledSendRunner";
 import { useAccountsStore } from "@/stores/accounts";
 import { useComposerStore } from "@/stores/composer";
 import { toast } from "@/stores/toasts";
@@ -207,7 +208,10 @@ const sendDue = createScheduledSendRunner<StoredScheduledSend>({
     try {
       await sendHere(entry);
     } catch (err) {
-      await failScheduledSend(entry.id, String(err));
+      const error = String(err);
+      const wait = canRetrySend(error) ? RETRY_AFTER[entry.attempts] : undefined;
+      if (wait === undefined) await failScheduledSend(entry.id, error);
+      else await retryScheduledSend(entry.id, error, Math.floor(Date.now() / 1000) + wait);
       throw err;
     }
   },

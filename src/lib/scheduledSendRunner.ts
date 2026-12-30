@@ -1,6 +1,19 @@
 // The send-later worker's bookkeeping, kept free of app imports so it can be
 // tested on its own.
 
+/** How long after each failed try the next one waits (seconds), as the server does. */
+export const RETRY_AFTER = [60, 300, 900, 3600];
+
+/**
+ * Whether trying again is safe: only when the mail server certainly didn't take
+ * the message. Matches the server's rule (server/src/outbox.rs), plus lettre's
+ * "Connection error", which it only gives before anything is handed over
+ * (DNS lookup, connecting, TLS).
+ */
+export function canRetrySend(error: string): boolean {
+  return /transient error|connection refused|connection error|connect:/i.test(error);
+}
+
 export interface DueSend {
   id: number;
 }

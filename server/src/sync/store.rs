@@ -134,7 +134,8 @@ pub fn upsert_folder(db: &Database, account: i64, folder: &Folder) -> Result<Opt
     let name = if folder.path.to_uppercase() == "INBOX" {
         "Inbox"
     } else {
-        leaf(&folder.path, folder.delimiter.as_deref()).unwrap_or(&folder.path)
+        // The readable name; the path keeps the server's spelling.
+        leaf(&folder.name, folder.delimiter.as_deref()).unwrap_or(&folder.name)
     };
     db.execute(
         "INSERT INTO folders (account_id, path, name, delimiter, special_use)
@@ -324,7 +325,7 @@ pub fn store_summaries(
 /// email isn't downloaded again.
 fn carry_over_downloads(db: &Database, account: i64, folder: i64, path: &str, uids: &[u32]) -> Result<()> {
     let list = uid_list(uids);
-    let columns = "html_body, text_body, attachments_json, unsubscribe_json, snippet, has_attachments, body_fetched_at";
+    let columns = "html_body, text_body, attachments_json, unsubscribe_json, reply_to, snippet, has_attachments, body_fetched_at";
     let source = "FROM messages AS old
         WHERE old.message_id_header = messages.message_id_header AND old.account_id = messages.account_id
           AND old.id <> messages.id AND old.body_fetched_at IS NOT NULL";
@@ -515,12 +516,14 @@ pub fn store_bodies(
                 .map(serde_json::to_string)
                 .transpose()
                 .map_err(|e| e.to_string())?;
+            let reply_to = body.headers.iter().find(|(name, _)| name == "Reply-To").map(|(_, value)| value);
             let (updated, _) = db.execute(
                 "UPDATE messages SET
                    html_body = $1, text_body = $2, attachments_json = $3,
                    has_attachments = CASE WHEN $3 IS NOT NULL THEN 1 ELSE has_attachments END,
                    unsubscribe_json = $6,
                    snippet = $7,
+                   reply_to = $9,
                    body_fetched_at = unixepoch()
                   WHERE account_id = $8 AND folder_id = $4 AND imap_uid = $5 AND body_fetched_at IS NULL",
                 &[
@@ -532,6 +535,7 @@ pub fn store_bodies(
                     json!(unsubscribe),
                     json!(preview(body.text.as_deref(), body.html.as_deref())),
                     json!(account),
+                    json!(reply_to),
                 ],
             )?;
             if updated == 0 {

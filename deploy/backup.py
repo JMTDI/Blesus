@@ -12,6 +12,7 @@ Docker volume's.
 
 import datetime
 import glob
+import json
 import os
 import shutil
 import sqlite3
@@ -50,9 +51,35 @@ def forget_downloads(db):
         db.execute(f"DELETE FROM {table}")
     db.execute("DELETE FROM settings WHERE key GLOB 'server_sync_*' OR key GLOB 'sync_state_*'")
     for index in ("messages_fts", "search_fts"):
-        db.execute(f"INSERT INTO {index}({index}) VALUES ('rebuild')")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (index,)).fetchone():
+            db.execute(f"INSERT INTO {index}({index}) VALUES ('rebuild')")
     db.commit()
     db.execute("VACUUM")
+
+
+def referring(db):
+    """The text naming the uploaded files still wanted: those of drafts and of
+    email waiting to be sent. None if it can't be told."""
+    try:
+        rows = db.execute(
+            "SELECT attachments_json FROM drafts"
+            " UNION ALL SELECT job_json FROM scheduled_sends WHERE sent_at IS NULL"
+            " UNION ALL SELECT payload_json FROM scheduled_sends WHERE sent_at IS NULL"
+        )
+        return "".join(text for (text,) in rows if text)
+    except sqlite3.OperationalError:
+        # A database from an older version.
+        return None
+
+
+def copy_uploads(source, target, wanted):
+    for folder, _, names in os.walk(source):
+        for name in names:
+            # As it is written inside JSON.
+            if wanted is None or json.dumps(name, ensure_ascii=False)[1:-1] in wanted:
+                kept = os.path.join(target, os.path.relpath(folder, source))
+                os.makedirs(kept, exist_ok=True)
+                shutil.copy2(os.path.join(folder, name), os.path.join(kept, name))
 
 
 def collect(data, staging):
@@ -63,14 +90,35 @@ def collect(data, staging):
     for user in glob.glob(f"{data}/users/*"):
         kept = f"{staging}/users/{os.path.basename(user)}"
         os.makedirs(kept, exist_ok=True)
+        wanted = None
         if os.path.exists(f"{user}/blesus.db"):
             db = snapshot(f"{user}/blesus.db", f"{kept}/blesus.db")
             forget_downloads(db)
+            wanted = referring(db)
             db.close()
         if os.path.exists(f"{user}/secrets.bin"):
             shutil.copy2(f"{user}/secrets.bin", f"{kept}/secrets.bin")
-        if os.path.isdir(f"{user}/uploads"):
-            shutil.copytree(f"{user}/uploads", f"{kept}/uploads")
+        copy_uploads(f"{user}/uploads", f"{kept}/uploads", wanted)
+
+
+def store(encrypted, repo, name):
+    """Puts the backup in the repository, in numbered parts if GitHub wouldn't
+    take it whole."""
+    for earlier in glob.glob(f"{repo}/{name}*"):
+        os.remove(earlier)
+    if os.path.getsize(encrypted) <= LARGEST:
+        os.replace(encrypted, f"{repo}/{name}")
+    else:
+        run("split", f"--bytes={LARGEST}", "--numeric-suffixes", "--suffix-length=3", encrypted, f"{repo}/{name}.")
+
+
+def rotate(repo):
+    """Keeps the newest days' backups, each with all of its parts."""
+    files = glob.glob(f"{repo}/blesus-*.tar.gz.age*")
+    days = sorted({os.path.basename(file).split(".")[0] for file in files})
+    for file in files:
+        if os.path.basename(file).split(".")[0] in days[:-KEEP]:
+            os.remove(file)
 
 
 def publish(repo, remote, home):
@@ -110,12 +158,9 @@ def main():
                 tar.add(settings, arcname="./env")
         run("age", "-R", f"{home}/recipient.txt", "-o", f"{work}/{name}", f"{work}/data.tar.gz")
         size = os.path.getsize(f"{work}/{name}")
-        if size > LARGEST:
-            raise SystemExit(f"the backup is {size >> 20} MB, too big for GitHub")
-        os.replace(f"{work}/{name}", f"{repo}/{name}")
+        store(f"{work}/{name}", repo, name)
 
-    for old in sorted(glob.glob(f"{repo}/blesus-*.tar.gz.age"))[:-KEEP]:
-        os.remove(old)
+    rotate(repo)
     shutil.copyfile(os.path.join(HERE, "backup-README.md"), f"{repo}/README.md")
     if remote:
         publish(repo, remote, home)

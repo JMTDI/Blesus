@@ -15,7 +15,7 @@ pub fn set_unread(hwnd_raw: isize, count: u32) -> Result<()> {
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::ITaskbarList3;
-    use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, HICON};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, HICON};
 
     // CLSID_TaskbarList = {56FDF344-FD6D-11d0-958A-006097C9A090}
     const CLSID_TASKBAR_LIST: GUID = GUID::from_u128(0x56FDF344_FD6D_11d0_958A_006097C9A090);
@@ -51,11 +51,11 @@ pub fn set_unread(hwnd_raw: isize, count: u32) -> Result<()> {
 
         // Best-effort: don't abort the command if SetOverlayIcon happens
         // to fail at a given moment — just surface the error.
-        taskbar
-            .SetOverlayIcon(hwnd, hicon, w!("Unread"))
-            .map_err(|e| Error::Config(format!("SetOverlayIcon: {e}")))?;
+        let shown = taskbar.SetOverlayIcon(hwnd, hicon, w!("Unread"));
+        // The taskbar keeps its own copy.
+        let _ = DestroyIcon(hicon);
+        shown.map_err(|e| Error::Config(format!("SetOverlayIcon: {e}")))?;
         let _ = taskbar.vtable();
-        let _ = hicon;
     }
     Ok(())
 }

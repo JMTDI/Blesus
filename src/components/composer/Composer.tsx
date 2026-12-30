@@ -178,15 +178,18 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { containQuotedHtml, restoreRemoteImages } from "@/lib/quotedHtml";
 import { attachmentName, isInlinePicture, pastedFiles } from "@/lib/pastedFiles";
-import { tempDir } from "@tauri-apps/api/path";
+import { outgoingFolder } from "@/lib/outgoingFolder";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
 import { useComposerStore, savedDrafts, signatureBlock, escapeHtml } from "@/stores/composer";
 import { useBackButton, useIsPhone } from "@/lib/phone";
 import { SnippetMenu } from "@/components/composer/SnippetMenu";
+import { modalOpen, useEscape } from "@/components/ui/modal";
+import { htmlToText } from "@/lib/preview";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import {
+  addDraftAttachments,
   cancelScheduledSend,
   deleteDraft,
   findReplyDraft,
@@ -247,6 +250,7 @@ function morning(days: number): Date {
 }
 
 function SendLaterDialog({ onPick, onClose }: { onPick: (at: Date) => void; onClose: () => void }) {
+  useEscape(onClose);
   const [value, setValue] = useState(() => localTime(new Date(Date.now() + 60 * 60 * 1000)));
   const chosen = new Date(value);
   const valid = !Number.isNaN(chosen.getTime()) && chosen.getTime() > Date.now();
@@ -384,11 +388,10 @@ function LocalFilePreviewModal({
     return () => { cancelled = true; };
   }, [file.path]);
 
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) { if (e.key === "Escape") onClose(); }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
+  // Keys go to the viewer, not to the button behind that opened it.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => panelRef.current?.focus(), []);
 
   const w = expanded ? "calc(100vw - 8px)" : "90vw";
   const h = expanded ? "calc(100vh - 8px)" : "90vh";
@@ -397,7 +400,12 @@ function LocalFilePreviewModal({
     <div className="fixed inset-0 z-[70] flex items-center justify-center">
       <div className="absolute inset-0 bg-black/70" onClick={onClose} />
       <div
-        className="relative z-10 flex flex-col rounded-xl shadow-2xl overflow-hidden transition-all duration-150"
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={file.filename}
+        tabIndex={-1}
+        className="relative z-10 flex flex-col rounded-xl shadow-2xl overflow-hidden transition-all duration-150 outline-none"
         style={{ width: w, height: h, background: "var(--bg-raised)" }}
       >
         {/* Header */}
@@ -626,7 +634,16 @@ function ComposerWindow({ shown }: { shown: number }) {
   );
   // Pasted or dropped files that are still being added.
   const [adding, setAdding] = useState(0);
-  const composition = useRef(0);
+  // Closing waits for those, so none is left out of the draft.
+  const [closing, setClosing] = useState(false);
+  /** False once this window has gone, when another email has opened over it. */
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const pastedNames = useRef<string[]>([]);
   const draggingWithin = useRef(false);
   const [previewFile, setPreviewFile] = useState<PendingAttachment | null>(null);
@@ -661,11 +678,12 @@ function ComposerWindow({ shown }: { shown: number }) {
   const finished = useRef(false);
   // Kept apart from the editor, which is gone by the time a closing window saves.
   const written = useRef<{ doc: ProseNode; schema: Schema } | null>(null);
-  const latest = useRef({ to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready });
-  latest.current = { to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready };
+  const latest = useRef({ to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready, adding });
+  latest.current = { to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready, adding };
 
   // Sync subject state → contenteditable div when changed from outside
-  // (e.g. composer opens with a pre-filled subject). Skip when the change
+  // (e.g. composer opens with a pre-filled subject), and fill it again when
+  // restoring from minimised puts an empty one back. Skip when the change
   // originated from the div itself (subjectFromDiv prevents cursor reset).
   useEffect(() => {
     const div = subjectInputRef.current;
@@ -677,7 +695,7 @@ function ComposerWindow({ shown }: { shown: number }) {
     if (div.textContent !== subject) {
       div.textContent = subject;
     }
-  }, [subject]);
+  }, [subject, minimized]);
 
   const editor = useEditor(
     {
@@ -770,12 +788,26 @@ function ComposerWindow({ shown }: { shown: number }) {
         if (cancelled) return;
         if (draft) {
           finished.current = true;
-          useComposerStore.getState().openFromDraft(draft);
+          // A file to attach goes into the draft, or reopening it would lose it.
+          let reopened = draft;
+          if (start.prefillAttachments.length > 0) {
+            try {
+              await addDraftAttachments(draft.id, start.prefillAttachments);
+              reopened = (await getDraft(draft.id)) ?? draft;
+            } catch (err) {
+              toast.error(`The attachment wasn't added: ${String(err)}`);
+            }
+            if (cancelled) return;
+          }
+          useComposerStore.getState().openFromDraft(reopened);
           return;
         }
       }
-      let from = start.preferredFromAccountId;
-      if (from == null || !accounts.some((a) => a.id === from)) {
+      // A reply or forward goes from the account that got the email.
+      let from = [start.preferredFromAccountId, inReplyToThread?.accountId].find((id) =>
+        accounts.some((a) => a.id === id),
+      ) ?? null;
+      if (from == null) {
         const saved = (await getSettings(["default_compose_account_id"]).catch(() => null))?.[
           "default_compose_account_id"
         ];
@@ -804,7 +836,9 @@ function ComposerWindow({ shown }: { shown: number }) {
   // Closed by something else, another email opening over this one: keep it.
   useEffect(
     () => () => {
-      if (finished.current || !latest.current.ready || !unsaved(draftInput())) return;
+      if (finished.current || !latest.current.ready) return;
+      // Files still being added need a draft to go into.
+      if (latest.current.adding === 0 && !unsaved(draftInput())) return;
       void save().then(
         () => toast.success("Draft saved"),
         (err) => toast.error(`Draft save failed: ${String(err)}`),
@@ -864,12 +898,20 @@ function ComposerWindow({ shown }: { shown: number }) {
 
   // The listener is added once, so it reaches the current handlers through this.
   const keyActions = useRef({ send: () => {}, close: () => {} });
-  keyActions.current = { send: () => void handleSend(), close: () => void handleClose() };
+  // A minimised email is out of the way: keys are for what's being read.
+  keyActions.current = {
+    send: () => { if (!minimized) void handleSend(); },
+    close: () => { if (!minimized) void handleClose(); },
+  };
 
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") keyActions.current.close();
+      // A dialog on top takes these for itself.
+      if (modalOpen()) return;
+      // Escape may already have been used by a popup. Ctrl+Enter is always
+      // marked used by the text boxes, and still sends.
+      if (e.key === "Escape" && !e.defaultPrevented) keyActions.current.close();
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         keyActions.current.send();
       }
@@ -911,8 +953,7 @@ function ComposerWindow({ shown }: { shown: number }) {
   }
 
   async function insertPictures(files: File[], spot: Range | number | null) {
-    const mine = composition.current;
-    const current = () => mine === composition.current && useComposerStore.getState().open;
+    const current = () => alive.current && useComposerStore.getState().open;
     let at = spot;
     setAdding((n) => n + 1);
     setError(null);
@@ -953,15 +994,25 @@ function ComposerWindow({ shown }: { shown: number }) {
         }
       }
     } catch (e) {
-      if (current()) setError(`Couldn't add that picture: ${String(e)}`);
+      if (current()) {
+        setClosing(false);
+        setError(`Couldn't add that picture: ${String(e)}`);
+      }
     } finally {
       setAdding((n) => n - 1);
     }
   }
 
+  /** Files that finished after the window had gone still belong to its draft. */
+  async function keepForDraft(files: Array<{ filename: string; path: string }>) {
+    await saves.current;
+    const draft = savedDrafts.get(shown);
+    if (draft == null) return;
+    await addDraftAttachments(draft, files).catch((err) => toast.error(`The attachment wasn't added: ${String(err)}`));
+  }
+
   async function attachFiles(files: File[]) {
-    const mine = composition.current;
-    const current = () => mine === composition.current && useComposerStore.getState().open;
+    const current = () => alive.current && useComposerStore.getState().open;
     // Chosen before anything is awaited, so two quick pastes can't pick the same name.
     const taken = [...attachments.map((a) => a.filename), ...pastedNames.current];
     const named = files.map((file) => {
@@ -973,16 +1024,18 @@ function ComposerWindow({ shown }: { shown: number }) {
     setAdding((n) => n + 1);
     setError(null);
     try {
-      const temporary = await tempDir();
-      const folder = /[/\\]$/.test(temporary) ? temporary : `${temporary}/`;
+      const folder = await outgoingFolder();
       for (const [index, { file, filename }] of named.entries()) {
         const path = `${folder}blesus-${Date.now()}-${index}-${filename.replace(/[:*?"<>|]/g, "_")}`;
         await writeFile(path, new Uint8Array(await file.arrayBuffer()));
-        if (!current()) return;
-        addAttachmentFromPath(filename, path);
+        if (current()) addAttachmentFromPath(filename, path);
+        else await keepForDraft([{ filename, path }]);
       }
     } catch (e) {
-      if (current()) setError(`Couldn't attach that: ${String(e)}`);
+      if (current()) {
+        setClosing(false);
+        setError(`Couldn't attach that: ${String(e)}`);
+      }
     } finally {
       pastedNames.current = pastedNames.current.filter((n) => !named.some((f) => f.filename === n));
       setAdding((n) => n - 1);
@@ -1008,8 +1061,10 @@ function ComposerWindow({ shown }: { shown: number }) {
         filename: basename(p),
         path: p,
       }));
-      setAttachments((cur) => [...cur, ...next]);
+      if (alive.current) setAttachments((cur) => [...cur, ...next]);
+      else await keepForDraft(next.map(({ filename, path }) => ({ filename, path })));
     } catch (e) {
+      setClosing(false);
       setError(String(e));
     } finally {
       if (uploading) setAdding((n) => n - 1);
@@ -1052,6 +1107,10 @@ function ComposerWindow({ shown }: { shown: number }) {
   }
 
   async function handleClose() {
+    if (adding > 0) {
+      setClosing(true);
+      return;
+    }
     finished.current = true;
     if (latest.current.ready && unsaved(draftInput())) {
       try {
@@ -1066,6 +1125,14 @@ function ComposerWindow({ shown }: { shown: number }) {
     }
     close();
   }
+
+  // Asked to close while files were being added: now they are.
+  useEffect(() => {
+    if (!closing || adding > 0) return;
+    setClosing(false);
+    void handleClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when the adding ends
+  }, [closing, adding]);
 
   const phone = useIsPhone();
   useBackButton(phone && open && !minimized ? () => void handleClose() : null);
@@ -1140,8 +1207,12 @@ function ComposerWindow({ shown }: { shown: number }) {
     };
   }
 
-  /** Saves the email and puts it in the outbox. Once there it can't be lost. */
-  async function enqueue(sendAt: number): Promise<{ id: number; draft: number } | null> {
+  /**
+   * Saves the email and puts it in the outbox. Once there it can't be lost.
+   * `sendAt` is asked once the email is ready, so preparing it takes none of
+   * the time there is to undo.
+   */
+  async function enqueue(sendAt: () => number): Promise<{ id: number; draft: number } | null> {
     const from = effectiveFromAccountId;
     if (!editor || from == null) return null;
     finished.current = true;
@@ -1161,7 +1232,10 @@ function ComposerWindow({ shown }: { shown: number }) {
           bcc: splitAddresses(bcc),
           subject,
           html: await inlineFlagEmojis(html),
-          text: bodyText(),
+          // The quoted preview's words are part of the plain-text copy too.
+          text: [bodyText(), rawBodyHtml ? (rawBodyRef.current?.innerText ?? htmlToText(rawBodyHtml)) : ""]
+            .filter((part) => part.trim())
+            .join("\n\n"),
           attachments: attachments.map(({ filename, path, contentType }) => ({ filename, path, contentType })),
           ...(await threadingHeaders()),
         },
@@ -1169,7 +1243,7 @@ function ComposerWindow({ shown }: { shown: number }) {
         mode as DraftMode,
         inReplyToThread?.id ?? null,
       );
-      return { id: await queueSend(job, draft, sendAt), draft };
+      return { id: await queueSend(job, draft, sendAt()), draft };
     } catch (err) {
       flog.error("compose: queueing failed:", err);
       setError(`Couldn't send: ${String(err)}`);
@@ -1182,7 +1256,7 @@ function ComposerWindow({ shown }: { shown: number }) {
   async function handleSend() {
     if (!readyToSend()) return;
     const undoSec = useUiStore.getState().undoSendSeconds;
-    const queued = await enqueue(Math.floor(Date.now() / 1000) + undoSec);
+    const queued = await enqueue(() => Math.floor(Date.now() / 1000) + undoSec);
     if (!queued) return;
     close();
     bumpDraftKey();
@@ -1199,13 +1273,23 @@ function ComposerWindow({ shown }: { shown: number }) {
         onClick: () => {
           clearInterval(tickId);
           void (async () => {
-            if (!(await cancelScheduledSend(queued.id))) {
-              toast.info("Too late to undo: it's already being sent.");
-              return;
+            let cancelled = false;
+            try {
+              if (!(await cancelScheduledSend(queued.id))) {
+                toast.info("Too late to undo: it's already being sent.");
+                return;
+              }
+              cancelled = true;
+              void refreshOutbox();
+              const draft = await getDraft(queued.draft);
+              if (draft) useComposerStore.getState().openFromDraft(draft);
+            } catch (err) {
+              toast.error(
+                cancelled
+                  ? `Sending was stopped. The email is under Drafts. ${String(err)}`
+                  : `Couldn't cancel the email, so it may still be sent: ${String(err)}`,
+              );
             }
-            void refreshOutbox();
-            const draft = await getDraft(queued.draft);
-            if (draft) useComposerStore.getState().openFromDraft(draft);
           })();
         },
       },
@@ -1223,7 +1307,7 @@ function ComposerWindow({ shown }: { shown: number }) {
 
   async function handleSendLater(at: Date) {
     setScheduling(false);
-    const queued = await enqueue(Math.floor(at.getTime() / 1000));
+    const queued = await enqueue(() => Math.floor(at.getTime() / 1000));
     if (!queued) return;
     const when = at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     toast.success(`Scheduled for ${when}.${__WEB__ ? "" : " Keep Blesus open then."}`);
@@ -1394,7 +1478,9 @@ function ComposerWindow({ shown }: { shown: number }) {
               rawBodyRef={rawBodyRef}
               onRawBodyChange={(h) => setRawBodyHtml(h)}
               onAttach={handlePickAttachment}
-              onAddAttachment={addAttachmentFromPath}
+              onAttachFiles={(files) => void attachFiles(files)}
+              onBusy={(change) => setAdding((n) => n + change)}
+              hideEditor={hideEditor}
               onOpenTemplates={
                 templates.length > 0 ? () => setTemplatesOpen((v) => !v) : null
               }
@@ -1587,7 +1673,9 @@ function Toolbar({
   rawBodyRef,
   onRawBodyChange,
   onAttach,
-  onAddAttachment,
+  onAttachFiles,
+  onBusy,
+  hideEditor,
   onOpenTemplates,
   templatesActive,
 }: {
@@ -1596,7 +1684,11 @@ function Toolbar({
   rawBodyRef?: React.RefObject<HTMLDivElement | null>;
   onRawBodyChange?: (newHtml: string) => void;
   onAttach: () => void;
-  onAddAttachment: (filename: string, path: string) => void;
+  onAttachFiles: (files: File[]) => void;
+  /** Counts a picture on its way in (+1, then -1), which sending waits for. */
+  onBusy: (change: 1 | -1) => void;
+  /** Only the quoted preview shows, so everything goes there. */
+  hideEditor: boolean;
   onOpenTemplates: (() => void) | null;
   templatesActive: boolean;
 }) {
@@ -1640,10 +1732,16 @@ function Toolbar({
     const node = rawBodyRef?.current;
     if (!node) return null;
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return null;
-    const anchor = sel.anchorNode;
-    if (!anchor) return null;
-    return node.contains(anchor) ? node : null;
+    if (sel?.anchorNode && node.contains(sel.anchorNode)) return node;
+    if (!hideEditor) return null;
+    // Anything put in the hidden editor would be sent unseen.
+    node.focus();
+    const end = document.createRange();
+    end.selectNodeContents(node);
+    end.collapse(false);
+    sel?.removeAllRanges();
+    sel?.addRange(end);
+    return node;
   };
 
   // Applies an execCommand to the raw body and reports the new innerHTML so
@@ -1858,14 +1956,24 @@ function Toolbar({
   };
 
   const handleInlineImage = async () => {
+    // Sending waits for a picture still on its way to the server.
+    let busy = false;
+    const started = () => {
+      if (!busy) onBusy(1);
+      busy = true;
+    };
     try {
-      const picked = await openDialog({
+      const options = {
         multiple: false,
         filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "avif"] }],
-      });
+        onPicked: started,
+      };
+      const picked = await openDialog(options);
       if (!picked) return;
+      started();
       const path = Array.isArray(picked) ? picked[0] : picked;
       const bytes = await readFile(path);
+      if (editor?.isDestroyed) return;
       const ext = path.split(".").pop()?.toLowerCase() ?? "jpeg";
       const mime = IMAGE_MIME[ext] ?? "image/jpeg";
       let bin = "";
@@ -1884,6 +1992,8 @@ function Toolbar({
     } catch (e) {
       console.error("Inline image error:", e);
       toast.error(`Couldn't add that picture: ${String(e)}`);
+    } finally {
+      if (busy) onBusy(-1);
     }
   };
 
@@ -1909,22 +2019,11 @@ function Toolbar({
     }
   };
 
-  const handleCameraAttach = async (dataUrl: string) => {
-    try {
-      const tmp = await tempDir();
-      const filename = `photo-${Date.now()}.jpg`;
-      const sep = tmp.endsWith("/") || tmp.endsWith("\\") ? "" : "/";
-      const destPath = `${tmp}${sep}${filename}`;
-      const b64 = dataUrl.split(",")[1] ?? "";
-      const binary = atob(b64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      await writeFile(destPath, bytes);
-      onAddAttachment(filename, destPath);
-    } catch (e) {
-      console.error("Camera attach error:", e);
-      toast.error(`Couldn't attach that photo: ${String(e)}`);
-    }
+  const handleCameraAttach = (dataUrl: string) => {
+    const binary = atob(dataUrl.split(",")[1] ?? "");
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    onAttachFiles([new File([bytes], `photo-${Date.now()}.jpg`, { type: "image/jpeg" })]);
   };
 
   return (
@@ -2059,6 +2158,7 @@ function PortalEmojiPicker({
 }) {
   const portalRef = useRef<HTMLDivElement | null>(null);
   const [coords, setCoords] = useState({ top: 0, left: 0 });
+  useEscape(open ? onClose : null);
 
   useEffect(() => {
     if (!open || !anchorRef.current) return;
@@ -2117,6 +2217,7 @@ function PortalLinkDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const portalRef = useRef<HTMLDivElement | null>(null);
   const [coords, setCoords] = useState({ top: 0, left: 0 });
+  useEscape(open ? onClose : null);
 
   useEffect(() => { setUrl(initialUrl); }, [initialUrl, open]);
 
@@ -2207,8 +2308,12 @@ function CameraModal({
   const [contrast, setContrast] = useState(100);
   const [saturation, setSaturation] = useState(100);
 
+  /** Changes when the camera is stopped, so a stream that arrives late is stopped too. */
+  const wanted = useRef(0);
+
   const startStream = useCallback(async (deviceId?: string) => {
     setCamError(null);
+    const mine = ++wanted.current;
     try {
       const constraints: MediaStreamConstraints = {
         video: deviceId
@@ -2216,6 +2321,10 @@ function CameraModal({
           : { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
       };
       const s = await navigator.mediaDevices.getUserMedia(constraints);
+      if (mine !== wanted.current) {
+        s.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = s;
       if (videoRef.current) {
         videoRef.current.srcObject = s;
@@ -2233,9 +2342,12 @@ function CameraModal({
   }, []);
 
   const stopStream = useCallback(() => {
+    wanted.current++;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
   }, []);
+
+  useEscape(open ? () => { stopStream(); onClose(); } : null);
 
   useEffect(() => {
     if (open) {
@@ -2312,6 +2424,9 @@ function CameraModal({
   return createPortal(
     /* outer: full-screen scrollable backdrop — no flex centering, content stacks from top */
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Take a photo"
       style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999, backgroundColor: "rgba(0,0,0,0.7)", overflowY: "auto", padding: "20px 16px" }}
       onMouseDown={(e) => e.stopPropagation()}
     >
@@ -2477,6 +2592,7 @@ function InlineEmojiButton({ onEmoji }: { onEmoji: (data: EmojiClickData) => voi
 
 function HighlightPicker({ currentHighlight, onHighlight }: { currentHighlight: string | null; onHighlight: (color: string | null) => void }) {
   const [open, setOpen] = useState(false);
+  useEscape(open ? () => setOpen(false) : null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -2554,6 +2670,7 @@ function HighlightPicker({ currentHighlight, onHighlight }: { currentHighlight: 
 
 function ColorPicker({ currentColor, onColor }: { currentColor: string; onColor: (color: string) => void }) {
   const [open, setOpen] = useState(false);
+  useEscape(open ? () => setOpen(false) : null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 

@@ -67,12 +67,11 @@ fn load_legacy_and_migrate(key: &str) -> Result<Option<String>> {
             Err(keyring::Error::NoEntry) => continue,
             Err(e) => return Err(Error::Config(format!("keyring get (legacy): {e}"))),
         };
-        // Promote into the new service. If either side fails, return the value
-        // anyway — losing the secret would be worse than a dangling legacy entry.
-        if let Ok(new_entry) = keyring::Entry::new(SERVICE, key) {
-            let _ = new_entry.set_password(&value);
+        // Promote into the new service. The old entry stays until the new one
+        // holds the value, so a failed write doesn't lose the secret.
+        if keyring::Entry::new(SERVICE, key).is_ok_and(|new_entry| new_entry.set_password(&value).is_ok()) {
+            let _ = legacy.delete_credential();
         }
-        let _ = legacy.delete_credential();
         return Ok(Some(value));
     }
     Ok(None)

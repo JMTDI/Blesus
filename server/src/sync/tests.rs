@@ -150,7 +150,9 @@ async fn bodies_are_searchable_move_with_their_email_and_go_when_renumbered() {
             assert_eq!(to_download(db, inbox, 1)?, [2]);
 
             let text = "The ferry leaves at nine.\n> quoted";
-            assert_eq!(store_bodies(db, 1, inbox, "INBOX", &[body(2, text), body(99, "gone")])?, 1);
+            let mut first = body(2, text);
+            first.headers = vec![("Reply-To".into(), "list@example.com".into())];
+            assert_eq!(store_bodies(db, 1, inbox, "INBOX", &[first, body(99, "gone")])?, 1);
             assert_eq!(to_download(db, inbox, 10)?, [1]);
             let row = select(db, "SELECT * FROM messages WHERE imap_uid = 2").remove(0);
             assert_eq!(row["snippet"], "The ferry leaves at nine.");
@@ -166,8 +168,9 @@ async fn bodies_are_searchable_move_with_their_email_and_go_when_renumbered() {
             let mut moved = summary(2, &[]);
             moved.uid = 40;
             store_summaries(db, 1, archive, "Archive", &[moved])?;
-            let copy = select(db, "SELECT text_body, snippet FROM messages WHERE imap_uid = 40").remove(0);
+            let copy = select(db, "SELECT text_body, snippet, reply_to FROM messages WHERE imap_uid = 40").remove(0);
             assert_eq!(copy["text_body"], text);
+            assert_eq!(copy["reply_to"], "list@example.com");
             let found = select(db, "SELECT rowid FROM search_fts WHERE search_fts MATCH '\"ferry\"'");
             assert_eq!(found.len(), 2);
 

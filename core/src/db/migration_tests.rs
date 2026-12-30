@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::str::FromStr;
 
 use super::migrations::for_sqlx as as_sqlx;
-use super::repair::repair_original_initial;
+use super::repair::repair_checksums;
 
 async fn migrate(pool: &SqlitePool, list: Vec<SqlxMigration>) {
     let mut migrator = Migrator::DEFAULT;
@@ -71,10 +71,37 @@ async fn saved_passwords_are_matched_to_their_servers() {
 #[tokio::test]
 async fn a_new_install_applies_every_migration() {
     let db = TempDb::new("fresh");
-    repair_original_initial(&db.url(), &[]).await.unwrap();
+    repair_checksums(&db.url()).await.unwrap();
     let pool = db.pool().await;
     migrate(&pool, as_sqlx()).await;
     assert_eq!(applied(&pool).await, as_sqlx().len() as i64);
+}
+
+#[tokio::test]
+async fn a_database_made_from_the_other_kind_of_checkout_still_upgrades() {
+    let db = TempDb::new("endings");
+    let pool = db.pool().await;
+    let other: Vec<SqlxMigration> = as_sqlx()
+        .into_iter()
+        .map(|m| {
+            let sql = if m.sql.contains("\r\n") {
+                m.sql.replace("\r\n", "\n")
+            } else {
+                m.sql.replace('\n', "\r\n")
+            };
+            SqlxMigration::new(m.version, m.description.clone(), MigrationType::ReversibleUp, sql.into(), false)
+        })
+        .collect();
+    migrate(&pool, other).await;
+
+    repair_checksums(&db.url()).await.unwrap();
+    migrate(&pool, as_sqlx()).await;
+    assert_eq!(applied(&pool).await, as_sqlx().len() as i64);
+    let unused: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'messages_%'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unused, 0);
 }
 
 #[tokio::test]
@@ -83,7 +110,7 @@ async fn an_install_stuck_before_the_duplicate_column_catches_up() {
     let pool = db.pool().await;
     let early = as_sqlx().into_iter().filter(|m| m.version <= 22).collect();
     migrate(&pool, early).await;
-    repair_original_initial(&db.url(), &as_sqlx()[0].checksum).await.unwrap();
+    repair_checksums(&db.url()).await.unwrap();
     migrate(&pool, as_sqlx()).await;
     assert_eq!(applied(&pool).await, as_sqlx().len() as i64);
 }
@@ -109,7 +136,7 @@ async fn a_database_from_an_early_release_is_repaired() {
     );
     migrate(&pool, early).await;
 
-    repair_original_initial(&db.url(), &as_sqlx()[0].checksum).await.unwrap();
+    repair_checksums(&db.url()).await.unwrap();
     migrate(&pool, as_sqlx()).await;
     assert_eq!(applied(&pool).await, as_sqlx().len() as i64);
     sqlx::query("SELECT is_imap_only FROM accounts").fetch_all(&pool).await.unwrap();

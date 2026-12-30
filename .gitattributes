@@ -1,0 +1,3 @@
+# sqlx checksums each migration as built, so every checkout must give the same
+# bytes. (Databases made by a CRLF build are repaired at start-up.)
+core/migrations/*.sql text eol=lf

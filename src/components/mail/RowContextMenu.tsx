@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Archive,
   Trash2,
@@ -11,8 +11,9 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useThreadsStore } from "@/stores/threads";
-import { useComposerStore } from "@/stores/composer";
-import { bodyForThread } from "@/stores/bodies";
+import { answerThread } from "@/stores/composer";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { deletesForGood } from "@/components/mail/bin";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import type { Thread } from "@/types";
@@ -40,12 +41,15 @@ export function RowContextMenu({
   const activeFolder = folders.find((f) => f.id === activeFolderId);
   const markRead = useThreadsStore((s) => s.markRead);
   const markUnread = useThreadsStore((s) => s.markUnread);
-  const openReply = useComposerStore((s) => s.openReply);
-  const openForward = useComposerStore((s) => s.openForward);
 
   const { thread } = state;
+  const inJunk = folders.find((f) => f.id === thread.folderId)?.specialUse === "spam";
+  const forGood = deletesForGood(folders, thread.folderId);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
+    // While asking, a click or Escape belongs to the question.
+    if (confirming) return;
     function onDocClick(e: MouseEvent) {
       if (!ref.current) return;
       if (!ref.current.contains(e.target as Node)) onClose();
@@ -59,7 +63,7 @@ export function RowContextMenu({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, [onClose]);
+  }, [onClose, confirming]);
 
   // Clamp to viewport so the menu doesn't overflow off-screen.
   const menuWidth = 200;
@@ -75,6 +79,20 @@ export function RowContextMenu({
     } catch (err) {
       console.error("context-menu action failed:", err);
     }
+  }
+
+  if (confirming) {
+    return (
+      <ConfirmDialog
+        open
+        title="Delete permanently"
+        message="Delete this conversation for good? This can't be undone."
+        confirmLabel="Delete"
+        danger
+        onConfirm={() => run(() => trashThread(thread.id))}
+        onCancel={onClose}
+      />
+    );
   }
 
   return (
@@ -97,19 +115,12 @@ export function RowContextMenu({
       <MenuItem
         icon={<CornerUpLeft size={14} />}
         label="Reply"
-        onClick={() => {
-          const body = bodyForThread(thread);
-          const activeAccountEmail = useAccountsStore.getState().accounts.find((a) => a.id === useAccountsStore.getState().activeAccountId)?.email ?? null;
-          run(() => openReply(thread, body?.html ?? null, body?.text ?? null, null, null, activeAccountEmail));
-        }}
+        onClick={() => run(() => answerThread(thread, "reply"))}
       />
       <MenuItem
         icon={<Forward size={14} />}
         label="Forward"
-        onClick={() => {
-          const body = bodyForThread(thread);
-          run(() => openForward(thread, body?.html ?? null, body?.text ?? null, null));
-        }}
+        onClick={() => run(() => answerThread(thread, "forward"))}
       />
       <Divider />
       <MenuItem
@@ -119,9 +130,13 @@ export function RowContextMenu({
       />
       <MenuItem
         icon={<Trash2 size={14} />}
-        label={activeFolder?.specialUse === "trash" || /^(trash|deleted(\s*items?)?)$/i.test(activeFolder?.name ?? "") || /^(trash|deleted(\s*items?)?)$/i.test((activeFolder?.path ?? "").split(/[\/. \\]/).filter(Boolean).pop() ?? "") ? "Delete permanently" : "Move to Trash"}
+        label={forGood ? "Delete permanently" : "Move to Trash"}
         danger
         onClick={() => {
+          if (inJunk) {
+            setConfirming(true);
+            return;
+          }
           const leaf = (activeFolder?.path ?? "").split(/[\/. \\]/).filter(Boolean).pop() ?? "";
           const inTrash = activeFolder?.specialUse === "trash" || /^(trash|deleted(\s*items?)?)$/i.test(activeFolder?.name ?? "") || /^(trash|deleted(\s*items?)?)$/i.test(leaf);
           run(() => inTrash ? permanentDeleteThread(thread.id) : trashThread(thread.id));

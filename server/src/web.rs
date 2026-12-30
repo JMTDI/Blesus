@@ -180,13 +180,24 @@ struct Signup {
 
 async fn signup(State(app): State<Shared>, client: Client, Json(body): Json<Signup>) -> Result<Response, Error> {
     let keys = vec![format!("signup:{}", client.ip)];
-    wait_check(&app, &keys)?;
+    // Counted before the work, so requests sent together can't all get past.
+    if let Err(refused) = too_soon(app.limiter.attempt(&keys)) {
+        log_bad_sign_in("refused", &client);
+        return Err(refused);
+    }
     let open = app.users.signup_open();
-    let result = app.users.sign_up(&body.username, &body.password, body.invite.as_deref());
+    let turn = app.hashing.acquire().await.map_err(|e| e.to_string())?;
+    let worker = app.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        worker.users.sign_up(&body.username, &body.password, body.invite.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    drop(turn);
     // While sign-up is open, successes count too, so accounts can't be churned
     // out. Otherwise each one already used up an invite.
-    if open || result.is_err() {
-        app.limiter.failed(&keys);
+    if !open && result.is_ok() {
+        app.limiter.forgive(&keys);
     }
     if result.is_err() {
         log_bad_sign_in("failed", &client);
@@ -521,9 +532,7 @@ struct NewUser {
 }
 
 async fn admin_create(State(app): State<Shared>, Admin(admin): Admin, Json(body): Json<NewUser>) -> Reply {
-    if body.is_admin {
-        require_password(&app, &admin, &body.admin_password)?;
-    }
+    require_password(&app, &admin, &body.admin_password)?;
     Ok(Json(json!(app.users.create(&body.username, &body.password, body.is_admin)?)))
 }
 
@@ -536,7 +545,7 @@ struct UserChange {
     quota_mb: Option<i64>,
     reset_totp: Option<bool>,
     sign_out: Option<bool>,
-    /// The admin's own, for changes that hand over an account.
+    /// The admin's own, for changes to who can get in and how much they can store.
     admin_password: Option<String>,
 }
 
@@ -549,11 +558,12 @@ async fn admin_change(
     if app.users.get(id).is_none() {
         return Err("No such user.".to_string().into());
     }
-    // Taking over an account, or taking one away, asks again who's asking.
+    // Everything but signing someone out asks again who's asking.
     if change.password.is_some()
         || change.reset_totp == Some(true)
         || change.is_admin.is_some()
-        || change.disabled == Some(true)
+        || change.disabled.is_some()
+        || change.quota_mb.is_some()
     {
         require_password(&app, &admin, change.admin_password.as_deref().unwrap_or_default())?;
     }
@@ -623,10 +633,11 @@ struct Settings {
 }
 
 async fn admin_set_settings(State(app): State<Shared>, Admin(admin): Admin, Json(body): Json<Settings>) -> Reply {
+    // Closing sign-up needs no password; letting more in or changing quotas does.
+    if body.signup_open == Some(true) || body.default_quota_mb.is_some() {
+        require_password(&app, &admin, &body.admin_password)?;
+    }
     if let Some(open) = body.signup_open {
-        if open {
-            require_password(&app, &admin, &body.admin_password)?;
-        }
         app.users.set_signup_open(open)?;
     }
     if let Some(mb) = body.default_quota_mb {
@@ -640,13 +651,17 @@ async fn admin_invites(State(app): State<Shared>, _: Admin) -> Reply {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct NewInvite {
     #[serde(default)]
     note: String,
     days: i64,
+    #[serde(default)]
+    admin_password: String,
 }
 
-async fn admin_invite(State(app): State<Shared>, _: Admin, Json(body): Json<NewInvite>) -> Reply {
+async fn admin_invite(State(app): State<Shared>, Admin(admin): Admin, Json(body): Json<NewInvite>) -> Reply {
+    require_password(&app, &admin, &body.admin_password)?;
     Ok(Json(json!({ "code": app.users.create_invite(&body.note, body.days)? })))
 }
 

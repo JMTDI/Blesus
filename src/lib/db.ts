@@ -1,6 +1,8 @@
 import Database from "@tauri-apps/plugin-sql";
 import { ipc, type MessageBody } from "@/lib/ipc";
 import type { MailAction, QueuedAction } from "@/lib/offlineQueue";
+import { joinMessages, mergedSets, mergeKey } from "@/lib/merges";
+import { onceUnlessFailed } from "@/lib/once";
 import { makePreview } from "@/lib/preview";
 import { ACCOUNT_ON, filterConditions, hasFilters, parseSearchQuery } from "@/lib/searchQuery";
 import { correctSpelling } from "@/lib/spelling";
@@ -382,6 +384,10 @@ export interface AccountBundleEntry {
     fromAddress: string;
   };
   signatureHtml?: string;
+  /** No IMAP inbox: only a From option. */
+  sendOnly?: boolean;
+  /** Only receives: left out of the From list. */
+  imapOnly?: boolean;
 }
 
 export interface AccountsBundle {
@@ -431,6 +437,8 @@ export async function buildAccountsBundle(
       };
     }
     if (a.signature_html) entry.signatureHtml = a.signature_html;
+    if (a.is_send_only) entry.sendOnly = true;
+    if (a.is_imap_only) entry.imapOnly = true;
     items.push(entry);
   }
   return { version: 1, exportedAt: Math.floor(Date.now() / 1000), accounts: items };
@@ -443,17 +451,21 @@ export function entryToAccountInput(e: AccountBundleEntry): AccountInput {
     email: e.email,
     displayName: e.displayName,
     color: e.color,
-    imap: e.imap,
+    imap: e.sendOnly ? undefined : e.imap,
     sendingMode: e.sendingMode,
     smtp: e.smtp,
     resend: e.resend,
     signatureHtml: e.signatureHtml,
+    isSendOnly: e.sendOnly,
+    isImapOnly: e.imapOnly,
   };
 }
 
 export async function deleteAccount(id: number): Promise<void> {
   const db = await getDb();
   await db.execute("DELETE FROM accounts WHERE id = $1", [id]);
+  // The search index has no foreign key, so it doesn't go by itself.
+  await db.execute("DELETE FROM search_index WHERE account_id = $1", [id]);
   await ipc.secretsDelete(secretKeyImap(id)).catch(() => {});
   await ipc.secretsDelete(secretKeySmtp(id)).catch(() => {});
   await ipc.secretsDelete(secretKeyResend(id)).catch(() => {});
@@ -1147,6 +1159,7 @@ export async function getOcrTextByMessageId(
   // needed, so this works even after the source-folder messages row is deleted.
   // If attIndex is provided, filter to that attachment only; otherwise return
   // text for all attachments (used for the cross-folder backfill in fetchFolder).
+  // One row per page: the same email may be cached from two folders.
   const rows = await db.select<{ words_json: string }[]>(
     attIndex !== undefined
       ? `SELECT words_json
@@ -1154,11 +1167,13 @@ export async function getOcrTextByMessageId(
           WHERE account_id = $1
             AND message_id_header = $2
             AND att_index = $3
+          GROUP BY att_index, page_num
           ORDER BY att_index ASC, page_num ASC`
       : `SELECT words_json
            FROM attachment_ocr_cache
           WHERE account_id = $1
             AND message_id_header = $2
+          GROUP BY att_index, page_num
           ORDER BY att_index ASC, page_num ASC`,
     attIndex !== undefined ? [accountId, messageIdHeader, attIndex] : [accountId, messageIdHeader],
   );
@@ -1175,20 +1190,54 @@ export async function getOcrTextByMessageId(
 }
 
 
+/**
+ * Which email an OCR page belongs to. UIDs repeat between folders, so without
+ * the folder one only counts when a single folder has it; null when unsure.
+ */
+async function ocrOwner(
+  accountId: number,
+  imapUid: number,
+  folderPath?: string,
+  messageIdHeader?: string | null,
+): Promise<{ folderPath: string; messageId: string | null } | null> {
+  const db = await getDb();
+  const rows = await db.select<{ path: string; message_id_header: string | null }[]>(
+    `SELECT f.path, m.message_id_header FROM messages m JOIN folders f ON f.id = m.folder_id
+      WHERE m.account_id = $1 AND m.imap_uid = $2 ${folderPath === undefined ? "" : "AND f.path = $3"}
+      LIMIT 2`,
+    folderPath === undefined ? [accountId, imapUid] : [accountId, imapUid, folderPath],
+  );
+  const only = rows.length === 1 ? rows[0] : undefined;
+  const messageId = messageIdHeader || only?.message_id_header || null;
+  const path = folderPath ?? only?.path;
+  if (path === undefined && !messageId) return null;
+  return { folderPath: path ?? "", messageId };
+}
+
 export async function getOcrCache(
   accountId: number,
   imapUid: number,
   attIndex: number,
   pageNum: number,
+  folderPath?: string,
+  messageIdHeader?: string | null,
 ): Promise<OcrWord[] | null> {
+  const owner = await ocrOwner(accountId, imapUid, folderPath, messageIdHeader);
+  if (!owner) return null;
   const db = await getDb();
-  const rows = await db.select<{ words_json: string }[]>(
-    `SELECT words_json FROM attachment_ocr_cache
-      WHERE account_id = $1 AND imap_uid = $2
-        AND att_index = $3 AND page_num = $4`,
-    [accountId, imapUid, attIndex, pageNum],
-  );
-  if (rows.length === 0) return null;
+  const rows = owner.messageId
+    ? await db.select<{ words_json: string }[]>(
+        `SELECT words_json FROM attachment_ocr_cache
+          WHERE account_id = $1 AND message_id_header = $2
+            AND att_index = $3 AND page_num = $4 LIMIT 1`,
+        [accountId, owner.messageId, attIndex, pageNum],
+      )
+    : await db.select<{ words_json: string }[]>(
+        `SELECT words_json FROM attachment_ocr_cache
+          WHERE account_id = $1 AND folder_path = $2 AND imap_uid = $3
+            AND att_index = $4 AND page_num = $5 AND message_id_header IS NULL`,
+        [accountId, owner.folderPath, imapUid, attIndex, pageNum],
+      );
   const first = rows[0];
   if (!first) return null;
   try { return JSON.parse(first.words_json) as OcrWord[]; }
@@ -1203,13 +1252,16 @@ export async function setOcrCache(
   pageNum: number,
   words: OcrWord[],
   messageIdHeader?: string | null,
+  folderPath?: string,
 ): Promise<void> {
+  const owner = await ocrOwner(accountId, imapUid, folderPath, messageIdHeader);
+  if (!owner) return;
   const db = await getDb();
   await db.execute(
     `INSERT OR REPLACE INTO attachment_ocr_cache
-       (account_id, imap_uid, att_index, page_num, words_json, message_id_header, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, unixepoch())`,
-    [accountId, imapUid, attIndex, pageNum, JSON.stringify(words), messageIdHeader ?? null],
+       (account_id, folder_path, imap_uid, att_index, page_num, words_json, message_id_header, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, unixepoch())`,
+    [accountId, owner.folderPath, imapUid, attIndex, pageNum, JSON.stringify(words), owner.messageId],
   );
 }
 
@@ -1584,8 +1636,11 @@ export async function pruneFolders(
   keepPaths: string[],
 ): Promise<void> {
   const db = await getDb();
+  // Search rows are filed by folder path and have no foreign key, so those of
+  // deleted or renamed folders are removed here.
   if (keepPaths.length === 0) {
     await db.execute(`DELETE FROM folders WHERE account_id = $1`, [accountId]);
+    await db.execute(`DELETE FROM search_index WHERE account_id = $1`, [accountId]);
     return;
   }
   // Build a parameter list ($2, $3, ...) for the NOT IN clause.
@@ -1593,6 +1648,11 @@ export async function pruneFolders(
   await db.execute(
     `DELETE FROM folders
        WHERE account_id = $1 AND path NOT IN (${placeholders})`,
+    [accountId, ...keepPaths],
+  );
+  await db.execute(
+    `DELETE FROM search_index
+       WHERE account_id = $1 AND folder_path NOT IN (${placeholders})`,
     [accountId, ...keepPaths],
   );
 }
@@ -1789,13 +1849,21 @@ export async function getMessageSummary(folderId: number, imapUid: number): Prom
 export async function listMessagesForFolder(
   folderId: number,
   limit = 50,
+  /** Also every unread one, however old. */
+  withUnread = false,
 ): Promise<StoredMessageSummary[]> {
   const db = await getDb();
-  return db.select<StoredMessageSummary[]>(
-    `SELECT ${SUMMARY_COLUMNS} FROM messages
+  await migrateSubjectMerges().catch((err) => console.warn("couldn't bring merges up to date", err));
+  const newest = `SELECT ${SUMMARY_COLUMNS} FROM messages
       WHERE folder_id = $1
       ORDER BY received_at DESC NULLS LAST, imap_uid DESC
-      LIMIT $2`,
+      LIMIT $2`;
+  return db.select<StoredMessageSummary[]>(
+    withUnread
+      ? `SELECT ${SUMMARY_COLUMNS} FROM messages
+          WHERE folder_id = $1 AND (is_unread = 1 OR id IN (SELECT id FROM (${newest})))
+          ORDER BY received_at DESC NULLS LAST, imap_uid DESC`
+      : newest,
     [folderId, limit],
   );
 }
@@ -1866,6 +1934,7 @@ export async function listAllStarredMessages(limit = 500): Promise<StoredMessage
  *  JOINs the folders table so each row includes the folder path needed for body fetching.
  *  Results are sorted oldest-first so the reading pane shows chronological order. */
 export interface ConversationMessage {
+  account_id?: number;
   uid: number;
   folder_id: number;
   folder_path: string;
@@ -1896,18 +1965,53 @@ export async function listConversationMessages(
   threadId?: number,
 ): Promise<ConversationMessage[]> {
   const db = await getDb();
+  await migrateSubjectMerges().catch((err) => console.warn("couldn't bring merges up to date", err));
   // Use exact match on subject_normalized (falls back to LOWER(subject) for
   // rows that predate migration 12 where subject_normalized is NULL).
   // If a threadId is provided, also include messages explicitly assigned to
   // that thread (handles merged threads whose secondary emails may differ).
-  const threadClause = threadId != null
-    ? `(COALESCE(m.subject_normalized, LOWER(m.subject)) = $2 OR m.thread_id = $4)`
-    : `COALESCE(m.subject_normalized, LOWER(m.subject)) = $2`;
-  const params: unknown[] = threadId != null
-    ? [accountId, baseSubject, limit, threadId]
-    : [accountId, baseSubject, limit];
+  const params: unknown[] = [accountId, baseSubject, limit];
+  const clauses = [`COALESCE(m.subject_normalized, LOWER(m.subject)) = $2`];
+  if (threadId != null) clauses.push(`m.thread_id = $${params.push(threadId)}`);
+
+  // Emails joined to these by hand, whatever their subject says.
+  const sets = mergedSets(accountId);
+  if (sets.length > 0) {
+    const here = await db.select<{ message_id_header: string | null; folder_id: number; imap_uid: number }[]>(
+      `SELECT message_id_header, folder_id, imap_uid FROM messages
+        WHERE account_id = $1 AND COALESCE(subject_normalized, LOWER(subject)) = $2`,
+      [accountId, baseSubject],
+    );
+    const keys = new Set(here.map((r) => mergeKey(r.message_id_header, r.folder_id, r.imap_uid)));
+    const joined = sets.filter((set) => set.some((key) => keys.has(key))).flat();
+    if (joined.length > 0) {
+      const ids: string[] = [];
+      const places: Array<[number, number]> = [];
+      for (const key of joined) {
+        const at = /^uid:(\d+):(\d+)$/.exec(key);
+        if (at) places.push([Number(at[1]), Number(at[2])]);
+        else ids.push(`$${params.push(key)}`);
+      }
+      const wanted = (table: string) =>
+        [
+          ...(ids.length > 0 ? [`${table}message_id_header IN (${ids.join(",")})`] : []),
+          ...places.map(([folder, uid]) => `(${table}folder_id = ${folder} AND ${table}imap_uid = ${uid})`),
+        ].join(" OR ");
+      // With the rest of their subjects, for replies that came after.
+      clauses.push(
+        wanted("m."),
+        `COALESCE(m.subject_normalized, LOWER(m.subject)) IN (
+           SELECT COALESCE(subject_normalized, LOWER(subject)) FROM messages
+            WHERE account_id = $1 AND (${wanted("")}))`,
+      );
+    }
+  }
+
+  // The newest `limit`, shown oldest first.
   return db.select<ConversationMessage[]>(
-    `SELECT
+    `SELECT * FROM (
+     SELECT
+       m.account_id,
        m.imap_uid      AS uid,
        m.folder_id,
        f.path          AS folder_path,
@@ -1930,7 +2034,7 @@ export async function listConversationMessages(
      FROM messages m
      JOIN folders f ON m.folder_id = f.id
      WHERE m.account_id = $1
-       AND ${threadClause}
+       AND (${clauses.join(" OR ")})
 
      UNION ALL
 
@@ -1938,6 +2042,7 @@ export async function listConversationMessages(
      -- the Sent IMAP folder yet (uid is stored as 0 - sent_log.id so it's
      -- always negative and never collides with real IMAP UIDs).
      SELECT
+       sl.account_id,
        0 - sl.id       AS uid,
        0               AS folder_id,
        ''              AS folder_path,
@@ -1983,11 +2088,44 @@ export async function listConversationMessages(
            AND ABS(m2.received_at - sl.sent_at) <= 120
        )
 
-     ORDER BY received_at ASC, uid ASC
-     LIMIT $3`,
+     ORDER BY received_at DESC, uid DESC
+     LIMIT $3
+     ) ORDER BY received_at ASC, uid ASC`,
     params,
   );
 }
+
+const LEGACY_MERGES_KEY = "blesus:mergeGroups";
+
+/**
+ * Merges used to be lists of subjects, which took in every later email with one
+ * of them. The mail they join today is noted down by Message-ID instead.
+ */
+export const migrateSubjectMerges = onceUnlessFailed(async () => {
+  const raw = localStorage.getItem(LEGACY_MERGES_KEY);
+  if (!raw) return;
+  let groups: unknown = [];
+  try { groups = JSON.parse(raw); } catch { /* unreadable: nothing to keep */ }
+  const db = await getDb();
+  for (const group of Array.isArray(groups) ? (groups as unknown[]) : []) {
+    if (!Array.isArray(group) || group.length === 0) continue;
+    const rows = await db.select<
+      { account_id: number; message_id_header: string | null; folder_id: number; imap_uid: number }[]
+    >(
+      `SELECT account_id, message_id_header, folder_id, imap_uid FROM messages
+        WHERE COALESCE(subject_normalized, LOWER(subject)) IN (${group.map((_, i) => `$${i + 1}`).join(",")})`,
+      group,
+    );
+    const byAccount = new Map<number, string[]>();
+    for (const row of rows) {
+      const keys = byAccount.get(row.account_id) ?? [];
+      keys.push(mergeKey(row.message_id_header, row.folder_id, row.imap_uid));
+      byAccount.set(row.account_id, keys);
+    }
+    for (const [accountId, keys] of byAccount) joinMessages(accountId, keys);
+  }
+  localStorage.removeItem(LEGACY_MERGES_KEY);
+});
 
 export async function deleteMessage(
   folderId: number,
@@ -2032,46 +2170,6 @@ export async function deleteSentLogForFolderMatches(
        )`,
     [accountId, folderId],
   );
-}
-
-/**
- * Merges one or more threads into a primary thread locally (no IMAP changes).
- * All messages from the secondary thread IDs are re-assigned to the primary
- * thread ID, then the secondaries are deleted and the primary's metadata
- * (count, last_message_at, has_unread, participants) is recalculated.
- */
-export async function mergeThreadsInDb(
-  primaryId: number,
-  secondaryIds: number[],
-): Promise<void> {
-  if (secondaryIds.length === 0) return;
-  const db = await getDb();
-  for (const secId of secondaryIds) {
-    await db.execute(
-      `UPDATE messages SET thread_id = $1 WHERE thread_id = $2`,
-      [primaryId, secId],
-    );
-    await db.execute(`DELETE FROM threads WHERE id = $1`, [secId]);
-  }
-  // Recompute primary thread stats from its messages
-  const stats = await db.select<{
-    cnt: number;
-    has_unread: number;
-    last_at: number | null;
-  }[]>(
-    `SELECT COUNT(*) AS cnt,
-            MAX(is_unread) AS has_unread,
-            MAX(received_at) AS last_at
-       FROM messages WHERE thread_id = $1`,
-    [primaryId],
-  );
-  if (stats[0]) {
-    const { cnt, has_unread, last_at } = stats[0];
-    await db.execute(
-      `UPDATE threads SET message_count = $1, has_unread = $2, last_message_at = $3 WHERE id = $4`,
-      [cnt, has_unread, last_at ?? 0, primaryId],
-    );
-  }
 }
 
 /**
@@ -2161,7 +2259,7 @@ export async function carryOverDownloads(folderId: number, folderPath: string, a
   if (uids.length === 0) return;
   const db = await getDb();
   const list = uids.map((uid) => Math.trunc(uid)).join(",");
-  const columns = "html_body, text_body, attachments_json, unsubscribe_json, snippet, has_attachments, body_fetched_at";
+  const columns = "html_body, text_body, attachments_json, unsubscribe_json, reply_to, snippet, has_attachments, body_fetched_at";
   const source = `FROM messages AS old
     WHERE old.message_id_header = messages.message_id_header AND old.account_id = messages.account_id
       AND old.id <> messages.id AND old.body_fetched_at IS NOT NULL`;
@@ -2317,6 +2415,7 @@ export interface StoredMessageBody {
   text: string | null;
   attachments: string | null; // JSON
   unsubscribe: string | null; // JSON
+  replyTo: string | null;
 }
 
 export async function getMessageBody(
@@ -2326,7 +2425,7 @@ export async function getMessageBody(
   const db = await getDb();
   const rows = await db.select<StoredMessageBody[]>(
     `SELECT html_body AS html, text_body AS text, attachments_json AS attachments,
-            unsubscribe_json AS unsubscribe
+            unsubscribe_json AS unsubscribe, reply_to AS "replyTo"
        FROM messages
       WHERE folder_id = $1 AND imap_uid = $2 AND body_fetched_at IS NOT NULL`,
     [folderId, imapUid],
@@ -2334,11 +2433,15 @@ export async function getMessageBody(
   return rows[0] ?? null;
 }
 
+export function replyToOf(body: Partial<Pick<MessageBody, "headers">>): string | null {
+  return body.headers?.find(([name]) => name === "Reply-To")?.[1] ?? null;
+}
+
 /** Stores a downloaded body and returns the preview line taken from it. */
 export async function setMessageBody(
   folderId: number,
   imapUid: number,
-  body: Pick<MessageBody, "html" | "text" | "attachments" | "unsubscribe">,
+  body: Pick<MessageBody, "html" | "text" | "attachments" | "unsubscribe"> & Partial<Pick<MessageBody, "headers">>,
 ): Promise<string> {
   const db = await getDb();
   const attachments = body.attachments?.length ? JSON.stringify(body.attachments) : null;
@@ -2349,6 +2452,7 @@ export async function setMessageBody(
        has_attachments = CASE WHEN $3 IS NOT NULL THEN 1 ELSE has_attachments END,
        unsubscribe_json = $6,
        snippet = $7,
+       reply_to = $8,
        body_fetched_at = unixepoch()
       WHERE folder_id = $4 AND imap_uid = $5`,
     [
@@ -2359,6 +2463,7 @@ export async function setMessageBody(
       imapUid,
       body.unsubscribe ? JSON.stringify(body.unsubscribe) : null,
       preview,
+      replyToOf(body),
     ],
   );
   return preview;
@@ -2490,6 +2595,8 @@ export interface StoredScheduledSend {
   failed: number;
   last_error: string | null;
   sent_at: number | null;
+  /** Failed tries so far. */
+  attempts: number;
 }
 
 export async function insertScheduledSend(input: ScheduledSendInput): Promise<number> {
@@ -2560,6 +2667,16 @@ export async function sendScheduledNow(id: number): Promise<void> {
     `UPDATE scheduled_sends SET failed = 0, attempts = 0, last_error = NULL, scheduled_at = unixepoch()
       WHERE id = $1 AND claimed_at IS NULL AND sent_at IS NULL`,
     [id],
+  );
+}
+
+/** Puts it back to be tried again at `at` (seconds). */
+export async function retryScheduledSend(id: number, error: string, at: number): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE scheduled_sends SET claimed_at = NULL, attempts = attempts + 1, last_error = $1, scheduled_at = $2
+      WHERE id = $3`,
+    [error, at, id],
   );
 }
 
@@ -2961,6 +3078,22 @@ export async function removeFolderPasswordHash(folderId: number): Promise<void> 
   await db.execute(`DELETE FROM folder_passwords WHERE folder_id = $1`, [folderId]);
 }
 
+/** The locks on a folder and on the folders inside it. */
+export async function listFolderLocks(accountId: number, path: string) {
+  const db = await getDb();
+  const rows = await db.select<
+    { path: string; delimiter: string | null; special_use: string | null; password_hash: string }[]
+  >(
+    `SELECT f.path, f.delimiter, f.special_use, p.password_hash
+       FROM folders f JOIN folder_passwords p ON p.folder_id = f.id
+      WHERE f.account_id = $1`,
+    [accountId],
+  );
+  return rows.filter(
+    (r) => r.path === path || (r.delimiter && r.path.startsWith(path + r.delimiter)),
+  );
+}
+
 /** Returns the set of folder IDs that currently have a password set. */
 export async function listProtectedFolderIds(): Promise<number[]> {
   const db = await getDb();
@@ -3083,6 +3216,15 @@ export async function removePendingAction(id: number): Promise<void> {
   await db.execute(`DELETE FROM pending_actions WHERE id = $1`, [id]);
 }
 
+/** Changes when a held change is sent. */
+export async function setPendingDeadline(id: number, notBefore: number): Promise<void> {
+  const db = await getDb();
+  await db.execute(`UPDATE pending_actions SET action = json_set(action, '$.notBefore', $2) WHERE id = $1`, [
+    id,
+    notBefore,
+  ]);
+}
+
 /** Changes waiting on the server, leaving out ones still open to undo. */
 export async function countPendingActions(): Promise<Array<{ accountId: number; count: number }>> {
   const db = await getDb();
@@ -3101,47 +3243,38 @@ export interface MailSnapshot {
   searchEntries: Record<string, unknown>[];
 }
 
-/** Copies the local rows of whole conversations, to put back if a change is undone. */
-export async function snapshotConversations(
-  conversations: Array<{ accountId: number; subject: string }>,
+/** Copies the local rows of these messages, to put back if a change is undone. */
+export async function snapshotMessages(
+  messages: Array<{ folderId: number; uid: number }>,
 ): Promise<MailSnapshot> {
   const db = await getDb();
   const snapshot: MailSnapshot = { messages: [], searchEntries: [] };
-  for (const { accountId, subject } of conversations) {
-    const match = `m.account_id = $1 AND COALESCE(m.subject_normalized, LOWER(m.subject), '') = $2`;
-    const params = [accountId, normalizeSubject(subject)];
-    snapshot.messages.push(
-      ...(await db.select<Record<string, unknown>[]>(`SELECT m.* FROM messages m WHERE ${match}`, params)),
-    );
-    snapshot.searchEntries.push(
-      ...(await db.select<Record<string, unknown>[]>(
-        `SELECT si.* FROM search_index si
-           JOIN folders f ON f.account_id = si.account_id AND f.path = si.folder_path
-           JOIN messages m ON m.folder_id = f.id AND m.imap_uid = si.imap_uid
-          WHERE ${match}`,
-        params,
-      )),
-    );
+  const folders = new Map<number, Set<number>>();
+  for (const { folderId, uid } of messages) {
+    const uids = folders.get(folderId);
+    if (uids) uids.add(uid);
+    else folders.set(folderId, new Set([uid]));
+  }
+  for (const [folderId, uids] of folders) {
+    for (const part of chunk([...uids], 500)) {
+      const list = part.map((_, i) => `$${i + 2}`).join(",");
+      snapshot.messages.push(
+        ...(await db.select<Record<string, unknown>[]>(
+          `SELECT * FROM messages WHERE folder_id = $1 AND imap_uid IN (${list})`,
+          [folderId, ...part],
+        )),
+      );
+      snapshot.searchEntries.push(
+        ...(await db.select<Record<string, unknown>[]>(
+          `SELECT si.*, f.id AS snapshot_folder_id FROM search_index si
+             JOIN folders f ON f.account_id = si.account_id AND f.path = si.folder_path
+            WHERE f.id = $1 AND si.imap_uid IN (${list})`,
+          [folderId, ...part],
+        )),
+      );
+    }
   }
   return snapshot;
-}
-
-/** The subjects of particular messages, for snapshotting their conversations. */
-export async function listSubjects(
-  accountId: number,
-  messages: Array<{ folderPath: string; uid: number }>,
-): Promise<string[]> {
-  const db = await getDb();
-  const subjects = new Set<string>();
-  for (const { folderPath, uid } of messages) {
-    const rows = await db.select<{ subject: string | null }[]>(
-      `SELECT m.subject FROM messages m JOIN folders f ON f.id = m.folder_id
-        WHERE f.account_id = $1 AND f.path = $2 AND m.imap_uid = $3`,
-      [accountId, folderPath, uid],
-    );
-    for (const row of rows) subjects.add(row.subject ?? "");
-  }
-  return [...subjects];
 }
 
 /** Re-inserts whichever snapshot rows were deleted since. */
@@ -3154,11 +3287,11 @@ export async function restoreSnapshot(snapshot: MailSnapshot): Promise<void> {
   for (const [table, rows] of tables) {
     for (const row of rows) {
       // Column names come from our own SELECT, so they're safe to interpolate.
-      const columns = Object.keys(row);
+      const columns = Object.keys(row).filter((column) => column !== "snapshot_folder_id");
       await db.execute(
         `INSERT OR IGNORE INTO ${table} (${columns.join(", ")})
          VALUES (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
-        Object.values(row),
+        columns.map((column) => row[column]),
       );
     }
   }
@@ -3181,6 +3314,11 @@ export async function setFolderUidValidity(
       accountId,
       path,
     ]);
+    await db.execute(
+      `DELETE FROM attachment_ocr_cache
+        WHERE account_id = $1 AND folder_path = $2 AND message_id_header IS NULL`,
+      [accountId, path],
+    );
   }
   await db.execute(
     `UPDATE folders SET uid_validity = $1

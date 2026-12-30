@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X, Users } from "lucide-react";
 import { searchContacts, searchContactGroups, type ContactRow, type ContactGroupSearchResult } from "@/lib/db";
-import { splitAddresses } from "@/lib/recipients";
+import { isFullAddress, splitAddresses, splitDraft } from "@/lib/recipients";
 
 type HitContact = { kind: "contact"; data: ContactRow };
 type HitGroup   = { kind: "group";   data: ContactGroupSearchResult };
@@ -47,16 +47,17 @@ export function RecipientsField({
   spellCheck = false,
 }: Props) {
   const [hits, setHits] = useState<Hit[]>([]);
+  /** The search `hits` answer. Until it is the current one, they're out of date. */
+  const [hitsFor, setHitsFor] = useState("");
   const [idx, setIdx] = useState(0);
   const [open, setOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** A suggestion was chosen with the arrow keys. */
+  const arrowed = useRef(false);
 
   // Split value into confirmed chips + the currently-being-typed token.
-  const endsWithSep = /[,;]\s*$/.test(value);
-  const allTokens = splitAddresses(value);
-  const confirmed = endsWithSep ? allTokens : allTokens.slice(0, -1);
-  const typing = endsWithSep ? "" : (allTokens[allTokens.length - 1] ?? "");
+  const { chips: confirmed, draft: typing } = splitDraft(value);
   const query = typing.trim();
 
   function removeChip(i: number) {
@@ -67,28 +68,36 @@ export function RecipientsField({
 
   // Debounced query against the contacts table and groups.
   useEffect(() => {
+    arrowed.current = false;
     if (!query) {
       setHits([]);
       setOpen(false);
       return;
     }
+    // A reply that arrives after the query has changed is for something else.
+    let stale = false;
     const handle = setTimeout(() => {
       void Promise.all([
         searchContacts(query, 6),
         searchContactGroups(query),
       ]).then(([contacts, groups]) => {
+        if (stale) return;
         const combined: Hit[] = [
           ...groups.map((g): Hit => ({ kind: "group", data: g })),
           ...contacts.map((c): Hit => ({ kind: "contact", data: c })),
         ];
         setHits(combined);
+        setHitsFor(query);
         setIdx(0);
         if (document.activeElement === inputRef.current) {
           setOpen(combined.length > 0);
         }
       });
     }, 120);
-    return () => clearTimeout(handle);
+    return () => {
+      stale = true;
+      clearTimeout(handle);
+    };
   }, [query]);
 
   function accept(hit: Hit) {
@@ -115,11 +124,23 @@ export function RecipientsField({
     if (!open || hits.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      arrowed.current = true;
       setIdx((i) => (i + 1) % hits.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      arrowed.current = true;
       setIdx((i) => (i - 1 + hits.length) % hits.length);
-    } else if (e.key === "Enter" || e.key === "Tab") {
+    } else if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) {
+      // A whole address is what was meant, unless a suggestion was picked out.
+      if (!arrowed.current && isFullAddress(typing)) {
+        if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          onChange(buildValue([...confirmed, query], ""));
+          setOpen(false);
+        }
+        return;
+      }
+      if (hitsFor !== query) return;
       e.preventDefault();
       // Stop propagation so the outer composer's Ctrl+Enter listener
       // doesn't also fire a send while the user is just picking a contact.

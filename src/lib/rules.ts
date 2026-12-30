@@ -46,24 +46,35 @@ function fieldValue(s: MessageSummary, field: RuleField): string | boolean {
   }
 }
 
+/** A field that is yes or no, not text. */
+export const isFlagField = (field: RuleField) => field === "hasAttachment" || field === "isBulk";
+
+/** A condition as it's saved, or null if it has nothing to look for. */
+export function completeCondition(cond: RuleCondition): RuleCondition | null {
+  if (isFlagField(cond.field)) {
+    return { field: cond.field, op: "is", value: String(cond.value).trim().toLowerCase() !== "false" };
+  }
+  return String(cond.value).trim() ? cond : null;
+}
+
 export function conditionMatches(s: MessageSummary, cond: RuleCondition): boolean {
   const v = fieldValue(s, cond.field);
+  // Rules saved earlier hold "true" as text, with whichever comparison.
+  if (typeof v === "boolean") return String(v) === String(cond.value).trim().toLowerCase();
+  // Nothing to look for would match everything.
+  if (typeof cond.value !== "string" || !cond.value.trim()) return false;
   switch (cond.op) {
     case "contains":
-      if (typeof v !== "string" || typeof cond.value !== "string") return false;
       return v.includes(cond.value.toLowerCase());
     case "equals":
-      if (typeof v !== "string" || typeof cond.value !== "string") return false;
+    case "is":
       return v === cond.value.toLowerCase();
     case "regex":
-      if (typeof v !== "string" || typeof cond.value !== "string") return false;
       try {
         return new RegExp(cond.value, "i").test(v);
       } catch {
         return false;
       }
-    case "is":
-      return v === cond.value;
   }
 }
 

@@ -175,7 +175,7 @@ These are the defaults; change any of them in Settings → Keyboard.
 - Rotating log files (`logs/` in the data folder, max 2 MB × 5 files); open the logs folder from Settings
 
 ### Self-hosted only
-- **Accounts for several people**, invite links, storage limits and an admin page
+- **Accounts for several people**, invite links, storage limits and an admin page (changes to people and sign-up ask for the admin's password)
 - **Two-step sign-in** and a list of signed-in devices
 - **Background sync** and **scheduled send** with no browser open
 - **Phones** — one screen at a time, a compose button, add to the Home Screen

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Lock, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
+import { useEscape } from "@/components/ui/modal";
 
 export type FolderPasswordMode = "unlock" | "set" | "remove";
 
@@ -44,14 +45,7 @@ export function FolderPasswordDialog({
     }
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onCancel();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onCancel]);
+  useEscape(open ? onCancel : null);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -195,7 +189,7 @@ function PasswordInput({
   onChange,
   show,
   onToggleShow,
-  inputRef: _inputRef,
+  inputRef,
   placeholder,
 }: {
   label: string;
@@ -213,6 +207,7 @@ function PasswordInput({
       </span>
       <div className="relative">
         <Input
+          ref={inputRef}
           type={show ? "text" : "password"}
           value={value}
           onChange={(e) => onChange(e.target.value)}

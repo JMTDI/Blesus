@@ -283,7 +283,7 @@ pub async fn imap_rename_folder(
     config: ImapConfig,
     from: String,
     to: String,
-) -> Result<()> {
+) -> Result<String> {
     imap::client::rename_folder(&config, &from, &to).await
 }
 
@@ -494,6 +494,16 @@ pub fn log_frontend(level: String, message: String) {
 #[tauri::command]
 pub fn get_logs_dir(state: tauri::State<'_, crate::LogsDir>) -> String {
     state.0.to_string_lossy().into_owned()
+}
+
+/// Where copies of files about to be sent are kept.
+pub fn outgoing_dir_of(state: &crate::LogsDir) -> std::path::PathBuf {
+    state.0.parent().unwrap_or(&state.0).join("outgoing")
+}
+
+#[tauri::command]
+pub fn get_outgoing_dir(state: tauri::State<'_, crate::LogsDir>) -> String {
+    outgoing_dir_of(&state).to_string_lossy().into_owned()
 }
 
 fn attachment_cache_of(state: &crate::LogsDir) -> std::path::PathBuf {

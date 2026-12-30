@@ -8,14 +8,12 @@ import {
   deleteSentLogForFolderMatches,
   deleteSearchIndexEntry,
   pruneSearchIndex,
-  mergeThreadsInDb,
   getAccount,
   getAccountSecrets,
   listMessagesForFolder,
   getMessageSummary,
   listAllStarredMessages,
   listConversationMessages,
-  listSubjects,
   listRules,
   parseNameEmail,
   getOcrTextByMessageId,
@@ -32,7 +30,8 @@ import {
   type StoredRule,
   type ConversationMessage,
 } from "@/lib/db";
-import { conversations, inConversationOf } from "@/lib/conversation";
+import { conversations, followRenamed, inConversationOf } from "@/lib/conversation";
+import { joinMessages, mergeKey, mergeLookup, unjoinMessages } from "@/lib/merges";
 import { splitAddresses } from "@/lib/recipients";
 import { beginUndo } from "@/lib/undo";
 import { onRefused } from "@/lib/offline";
@@ -55,6 +54,10 @@ export const starInFlight = new Map<string, boolean>();
 /** Tracks thread IDs currently being starred/unstarred. Prevents double-clicks
  *  from firing a second IMAP call before the first has completed. */
 const starToggleInFlight = new Set<number>();
+/** Folders whose older unread mail was asked for, so reloads keep showing it. */
+const unreadShown = new Set<number>();
+/** The open conversation's new id, when an arriving reply has just renamed it. */
+let renamed: number | null = null;
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import { toast } from "@/stores/toasts";
@@ -159,10 +162,10 @@ interface ThreadsState {
   trashMessages: (accountId: number, messages: Array<{ folderPath: string; uid: number }>) => Promise<void>;
   emptyTrash: (accountId: number, folderPath: string, folderId: number) => Promise<void>;
   mergeThreads: (primaryId: number, secondaryIds: number[]) => Promise<void>;
-  /** Move a subject out of its current merge group and into the group of targetThreadId.
-   *  Pass targetThreadId = null to split it out into its own standalone thread. */
+  /** Move the open conversation's emails with this subject into targetThreadId's.
+   *  Pass targetThreadId = null to take them out of what they were merged into. */
   moveSubjectBetweenGroups: (subject: string, targetThreadId: number | null) => void;
-  /** Persisted merge groups: each inner array is a set of normalised subjects that form one merged thread. */
+  /** Always empty: merges are kept by Message-ID (see @/lib/merges). */
   mergeGroups: string[][];
   /** Per-account UIDs that should be broken out of their message-ID family and shown as standalone threads. */
   standaloneUids: Record<string, number[]>;
@@ -177,7 +180,6 @@ interface ThreadsState {
 }
 
 const PAGE_SIZE = 50;
-const MERGE_GROUPS_KEY = "blesus:mergeGroups";
 const STANDALONE_KEY = "blesus:standaloneUids";
 
 function loadStandaloneUids(): Record<string, number[]> {
@@ -207,26 +209,6 @@ function removeStandaloneUids(accountId: number, uids: number[]): Record<string,
   return map;
 }
 
-function loadMergeGroups(): string[][] {
-  try {
-    const raw = localStorage.getItem(MERGE_GROUPS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return (parsed as unknown[]).filter((g): g is string[] =>
-      Array.isArray(g) && g.every((s) => typeof s === "string"),
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveMergeGroups(groups: string[][]): void {
-  try {
-    localStorage.setItem(MERGE_GROUPS_KEY, JSON.stringify(groups));
-  } catch { /* quota — ignore */ }
-}
-
 /**
  * An email opened from outside the list, a search result say. It's often older
  * than what the folder loads, so reloads have to put it back while it's open.
@@ -245,42 +227,50 @@ function keepOpened(threads: Thread[]): Thread[] {
   return threads;
 }
 
-/**
- * Collapse secondary threads into their primary for any persisted merge groups.
- * The thread with the latest lastMessageAt in each group becomes the primary.
- */
-function applyMergeGroups(threads: Thread[], groups: string[][], standaloneUids: Record<string, number[]> = {}): Thread[] {
-  if (groups.length === 0) return threads;
-  let result = [...threads];
-  for (const group of groups) {
-    const groupSet = new Set(group);
-    const matching = result.filter((t) => {
-      if (!groupSet.has(normaliseSubject(t.subject))) return false;
-      // Don't pull a standalone singleton into a merge group — the user
-      // explicitly broke it out and it must stay separate.
-      const isolated = standaloneUids[String(t.accountId)] ?? [];
-      if (t.messageCount === 1 && isolated.includes(t.id)) return false;
-      return true;
-    });
-    if (matching.length < 2) continue;
-    matching.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
-    const [primary, ...rest] = matching as [Thread, ...Thread[]];
-    const secondaryIds = new Set(rest.map((t) => t.id));
-    const totalCount = matching.reduce((s, t) => s + t.messageCount, 0);
-    const mergedParticipants = Array.from(new Set(matching.flatMap((t) => t.participants)));
-    const anyUnread = matching.some((t) => t.hasUnread);
-    // What's done to the row is done to all it stands for.
-    const messages = matching.flatMap((t) => t.messages);
-    result = result
-      .filter((t) => !secondaryIds.has(t.id))
-      .map((t) =>
-        t.id === primary.id
-          ? { ...t, messages, messageCount: totalCount, participants: mergedParticipants, hasUnread: anyUnread }
-          : t,
-      );
-  }
-  return result;
+/** The rows of these emails of a thread that are stored. */
+async function storedRows(thread: Thread): Promise<StoredMessageSummary[]> {
+  const rows = await Promise.all(threadUids(thread).map((uid) => getMessageSummary(thread.folderId, uid)));
+  return rows.filter((row) => row != null);
 }
+
+const rowKey = (row: StoredMessageSummary) => mergeKey(row.message_id_header, row.folder_id, row.imap_uid);
+
+/** Several rows as the one they're listed as once merged. */
+function joinThreads(threads: Thread[]): Thread {
+  const sorted = [...threads].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+  return {
+    ...sorted[0]!,
+    messages: sorted.flatMap((t) => t.messages).sort((a, b) => b.date - a.date),
+    messageCount: sorted.reduce((sum, t) => sum + t.messageCount, 0),
+    participants: dedupeAddresses(sorted.flatMap((t) => t.participants)).slice(0, 10),
+    hasUnread: sorted.some((t) => t.hasUnread),
+    isPinned: sorted.some((t) => t.isPinned),
+    hasAttachments: sorted.some((t) => t.hasAttachments),
+  };
+}
+
+/** The thread with `\Flagged` set on the messages `flagged` answers for. */
+function withStars(thread: Thread, pinned: boolean, flagged: (uid: number) => boolean | undefined): Thread {
+  return {
+    ...thread,
+    isPinned: pinned,
+    messages: thread.messages.map((m) => {
+      const on = flagged(m.uid);
+      if (on === undefined) return m;
+      const rest = m.flags.filter((f) => f !== "Flagged");
+      return { ...m, flags: on ? [...rest, "Flagged"] : rest };
+    }),
+  };
+}
+
+/** Which of these messages were starred before a toggle. */
+const starredBefore = (thread: Thread, uid: number) =>
+  thread.messages.find((m) => m.uid === uid)?.flags.includes("Flagged") ?? thread.isPinned;
+
+function listFolder(folderId: number, limit: number): Promise<StoredMessageSummary[]> {
+  return listMessagesForFolder(folderId, limit, unreadShown.has(folderId));
+}
+
 // Per (account, folder) page counter. fetchFolder resets to 1; loadMore
 // increments. The next IMAP fetch uses (pageCount - 1) * PAGE_SIZE as offset.
 // Persisted to localStorage so Phase 1 (cold-start DB read) remains fast
@@ -346,6 +336,7 @@ function groupByMessageIdFamily<T extends ThreadMember & {
   messageId: string;
   inReplyTo: string;
   references: string[];
+  merge?: string;
 }>(items: T[], isolatedUids?: Set<number>): Map<string, T[]> {
   // Grouped without regard to isolation, which is applied afterwards.
   const groups = new Map(conversations(items).map((group, i) => [`group:${i}`, group]));
@@ -458,7 +449,9 @@ function groupSummariesIntoThreads(
 ): Thread[] {
   // Hide messages whose Blesus-SnoozedUntil deadline is still in the future.
   const visible = summaries.filter((s) => !isSnoozedNow(s.flags));
+  const mergeOf = mergeLookup(accountId);
   const items = visible.map((s) => ({
+    merge: mergeOf(mergeKey(s.messageId, folderId, s.uid)),
     uid: s.uid,
     date: s.date ?? 0,
     subject: s.subject ?? "(no subject)",
@@ -490,7 +483,9 @@ function groupMessagesIntoThreads(
 ): Thread[] {
   const parsed = rows.map((r) => ({ r, raw: r.flags ? safeParseFlags(r.flags) : [] }));
   const visible = parsed.filter(({ raw }) => !isSnoozedNow(raw));
+  const mergeOf = mergeLookup(accountId);
   const items = visible.map(({ r, raw }) => ({
+    merge: mergeOf(mergeKey(r.message_id_header, folderId, r.imap_uid)),
     uid: r.imap_uid,
     date: r.received_at ?? 0,
     subject: r.subject ?? "(no subject)",
@@ -572,12 +567,10 @@ async function applyRulesToFresh(
   folderPath: string,
   fresh: MessageSummary[],
 ): Promise<void> {
-  // Rules should only fire on incoming mail, never on Trash/Sent/Drafts/Spam.
-  // Without this guard, trashing an email causes it to land in Trash as
-  // "fresh", match a move-to rule, and get sent right back to its origin.
+  // Rules only fire on incoming mail, so on the Inbox. Anywhere else they'd move
+  // back mail the user has just trashed, archived or filed by hand.
   const folderMeta = useAccountsStore.getState().folders.find((f) => f.id === folderId);
-  const skipUses = ["trash", "sent", "drafts", "spam", "junk"];
-  if (folderMeta && folderMeta.specialUse && skipUses.includes(folderMeta.specialUse)) return;
+  if (folderMeta?.specialUse !== "inbox" && folderPath.toUpperCase() !== "INBOX") return;
 
   const stored = await listRules(accountId).catch(() => [] as StoredRule[]);
   const rules = rulesFromStored(stored);
@@ -634,8 +627,7 @@ async function applyRulesToFresh(
     if (activeFolderId === folderId) {
       useThreadsStore.setState((state) => {
         const newRaw = state.rawThreads.filter((t) => !movedSet.has(t.id));
-        const newThreads = applyMergeGroups(newRaw, state.mergeGroups, state.standaloneUids);
-        return { threads: newThreads, rawThreads: newRaw };
+        return { threads: newRaw, rawThreads: newRaw };
       });
     }
 
@@ -742,37 +734,48 @@ export function withoutHidden(list: Thread[], hidden: ReadonlySet<string>): Thre
   return list.filter((t) => !threadKeys(t).every((key) => hidden.has(key)));
 }
 
-/** A delete that didn't happen: says so, then shows the mail again. */
-function reportNotDeleted(subject: string | null, error: unknown): void {
+/** Which change didn't happen. */
+type Change = "delete" | "archive" | "move";
+
+/** A change that didn't happen: says so, then shows the mail again. */
+function reportRefused(change: Change, subject: string | null, error: unknown): void {
   const said = String(error);
   const why = /failed to fetch|load failed|networkerror/i.test(said)
     ? "Blesus couldn't reach the server."
     : said.replace(/^rejected: /, "The mail server said: ");
-  toast.error(`Couldn't delete “${subject || "(no subject)"}”, so it's back where it was. ${why}`);
+  toast.error(`Couldn't ${change} “${subject || "(no subject)"}”, so it's back where it was. ${why}`);
 }
 
 type Undo = Awaited<ReturnType<typeof beginUndo>>;
 
-/** Puts back what a delete took locally, for the messages the server kept. */
+/** Puts back what a change took locally, for the messages the server kept. */
 async function bringBack(
   undo: Undo | null | undefined,
   keys: ReadonlySet<string>,
   originals: Thread[],
   unread: Thread[],
   error: unknown,
+  change: Change = "delete",
 ): Promise<void> {
   const back = originals.filter((t) => threadKeys(t).some((key) => keys.has(key)));
-  await undo?.revert(keys).catch((err) => console.warn("couldn't restore deleted mail locally", err));
+  await undo?.revert(keys).catch((err) => console.warn("couldn't restore mail locally", err));
   unhide(keys);
   putBack(back, unread.filter((t) => back.includes(t)));
-  reportNotDeleted((back[0] ?? originals[0])?.subject ?? null, error);
+  reportRefused(change, (back[0] ?? originals[0])?.subject ?? null, error);
 }
 
 /** Held moves are sent after the Undo window; hears if the server then refuses. */
-function watchDelete(accountId: number, undo: Undo, originals: Thread[], unread: Thread[] = []): void {
+function watchRefusal(
+  accountId: number,
+  undo: Undo,
+  originals: Thread[],
+  unread: Thread[] = [],
+  change: Change = "delete",
+): void {
   onRefused(undo.held, (action, error) => {
     const folderId = useAccountsStore.getState().folders.find((f) => f.accountId === accountId && f.path === action.folder)?.id ?? -1;
-    void bringBack(undo, new Set(action.uids.map((uid) => messageKey(folderId, uid))), originals, unread, error);
+    const keys = new Set(action.uids.map((uid) => messageKey(folderId, uid)));
+    void bringBack(undo, keys, originals, unread, error, change);
   });
 }
 
@@ -786,7 +789,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   hasMore: false,
   error: null,
   reloaded: 0,
-  mergeGroups: loadMergeGroups(),
+  mergeGroups: [],
   standaloneUids: loadStandaloneUids(),
   convCounts: {},
   setConvCounts: (counts) => set((state) => ({ convCounts: { ...state.convCounts, ...counts } })),
@@ -803,11 +806,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   reloadFolder: async (accountId, folderId) => {
     if (useAccountsStore.getState().activeFolderId !== folderId) return;
     const pages = pageCountByFolder.get(`${accountId}:${folderId}`) ?? 1;
-    const all = await listMessagesForFolder(folderId, Math.max(1000, pages * PAGE_SIZE * 4));
+    const all = await listFolder(folderId, Math.max(1000, pages * PAGE_SIZE * 4));
     if (useAccountsStore.getState().activeFolderId !== folderId) return;
     const raw = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
     set((state) => ({
-      threads: keepOpened(applyMergeGroups(raw, get().mergeGroups, get().standaloneUids)),
+      threads: keepOpened(raw),
       rawThreads: raw,
       reloaded: state.reloaded + 1,
     }));
@@ -855,11 +858,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     if (folderId > 0 && !silent && !rulesOnly) {
       try {
         const phase1Limit = Math.max(500, prevPageCount * PAGE_SIZE);
-        const cached = await listMessagesForFolder(folderId, phase1Limit);
+        const cached = await listFolder(folderId, phase1Limit);
         if (!isStale() && (cached.length > 0 || lastShown.has(folderId))) {
           const rawPhase1 = groupMessagesIntoThreads(cached, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
           set({
-            threads: keepOpened(applyMergeGroups(rawPhase1, get().mergeGroups, get().standaloneUids)),
+            threads: keepOpened(rawPhase1),
             rawThreads: rawPhase1,
             error: null,
           });
@@ -879,8 +882,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
       const summaries = await ipc.imapFetchMessages(config, folderPath, PAGE_SIZE, 0);
 
-      const rawImap = groupSummariesIntoThreads(summaries, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-      const threads = applyMergeGroups(rawImap, get().mergeGroups, get().standaloneUids);
+      const threads = groupSummariesIntoThreads(summaries, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
 
       // Whether a "Load more" button makes sense: if the page came back
       // full (50), there's likely more behind it.
@@ -1037,10 +1039,10 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
         syncSoon(accountId);
 
         if (!rulesOnly) try {
-          const all = await listMessagesForFolder(folderId, dbReadLimit);
+          const all = await listFolder(folderId, dbReadLimit);
           if (all.length > 0 && !isStale()) {
             const rawSync = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-            set({ threads: keepOpened(applyMergeGroups(rawSync, get().mergeGroups, get().standaloneUids)), rawThreads: rawSync });
+            set({ threads: keepOpened(rawSync), rawThreads: rawSync });
             // If DB returned fewer rows than the limit the DB is fully
             // covered — no more rows exist. Fast-forward pageCountByFolder
             // so the oldest-first auto-pager jumps straight to the IMAP
@@ -1071,8 +1073,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
               const GAP_THRESHOLD_SECS = 7 * 24 * 3600; // 7 days min gap to fill
               const MAX_GAP_PAGES = 60; // up to 3000 messages per fill session
 
-              // Sort all DB rows by received_at DESC (already sorted, but ensure)
-              const sortedRows = all.filter((r) => (r.received_at ?? 0) > 0)
+              // Sort all DB rows by received_at DESC (already sorted, but ensure).
+              // Older unread mail loaded on request doesn't make a gap to fill.
+              const sortedRows = all.slice(0, dbReadLimit).filter((r) => (r.received_at ?? 0) > 0)
                 .map((r) => r.received_at as number)
                 .sort((a, b) => b - a);
 
@@ -1165,10 +1168,10 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
                   if (!isStale()) {
                     try {
                       const newLimit = Math.max(dbReadLimit, (pageCountByFolder.get(key) ?? 1) * PAGE_SIZE * 2);
-                      const gapFilled = await listMessagesForFolder(folderId, newLimit);
+                      const gapFilled = await listFolder(folderId, newLimit);
                       if (gapFilled.length > 0 && !isStale()) {
                         const rawGap = groupMessagesIntoThreads(gapFilled, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-                        set({ threads: keepOpened(applyMergeGroups(rawGap, get().mergeGroups, get().standaloneUids)), rawThreads: rawGap });
+                        set({ threads: keepOpened(rawGap), rawThreads: rawGap });
                       }
                     } catch { /* best-effort */ }
                   }
@@ -1249,7 +1252,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // Persist into the same messages table so the cache picks them up on
       // next cold-start. Same shape as fetchFolder's persist branch.
       if (folderId > 0) {
-        void upsertMessageSummaries(
+        // Waited for, or the re-read below misses what was just fetched.
+        await upsertMessageSummaries(
           summaries.map((s) => toMessageRow(s, accountId, folderId)),
         ).catch(() => {});
         void upsertSearchIndexEntries(
@@ -1260,15 +1264,26 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // Re-cohort the merged set (cached + just-fetched) so threading is
       // consistent across the boundary. The DB read covers everything.
       if (folderId > 0) {
-        const all = await listMessagesForFolder(folderId, 1000);
+        // Every unread row, so older ones aren't cut off by the newest-N limit.
+        unreadShown.add(folderId);
+        const all = await listFolder(folderId, dbReadFloorByFolder.get(`${accountId}:${folderId}`) ?? 1000);
+        // Another folder may have been opened meanwhile: leave its list alone.
+        if (useAccountsStore.getState().activeFolderId !== folderId) {
+          set({ loadingMore: false });
+          return;
+        }
         const rawUnread = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
         set({
-          threads: keepOpened(applyMergeGroups(rawUnread, get().mergeGroups, get().standaloneUids)),
+          threads: keepOpened(rawUnread),
           rawThreads: rawUnread,
           loadingMore: false,
         });
       } else {
         // Synthetic folder: just merge into RAM.
+        if (useAccountsStore.getState().activeFolderId !== folderId) {
+          set({ loadingMore: false });
+          return;
+        }
         const newThreads = groupSummariesIntoThreads(summaries, accountId, folderId);
         const knownIds = new Set(get().threads.map((t) => t.id));
         const append = newThreads.filter((t) => !knownIds.has(t.id));
@@ -1323,16 +1338,22 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // when an old reply belongs to an already-loaded family. Limit grows
       // each page and never falls below the floor set by the last fetchFolder
       // call, so messages already visible are never truncated away.
+      // The list on screen is only touched while this folder is still the one open.
+      const isStale = () => useAccountsStore.getState().activeFolderId !== folderId;
       if (folderId > 0) {
         const dbFloor = dbReadFloorByFolder.get(key) ?? 1000;
-        const all = await listMessagesForFolder(folderId, Math.max(dbFloor, (currentPage + 1) * PAGE_SIZE * 4));
+        const all = await listFolder(folderId, Math.max(dbFloor, (currentPage + 1) * PAGE_SIZE * 4));
         const rawMore = groupMessagesIntoThreads(all, accountId, folderId, new Set(get().standaloneUids[String(accountId)] ?? []));
-        set({
-          threads: keepOpened(applyMergeGroups(rawMore, get().mergeGroups, get().standaloneUids)),
-          rawThreads: rawMore,
-          loadingMore: false,
-          hasMore: summaries.length >= PAGE_SIZE,
-        });
+        set(isStale()
+          ? { loadingMore: false }
+          : {
+              threads: keepOpened(rawMore),
+              rawThreads: rawMore,
+              loadingMore: false,
+              hasMore: summaries.length >= PAGE_SIZE,
+            });
+      } else if (isStale()) {
+        set({ loadingMore: false });
       } else {
         // Synthetic folder — no DB to re-read. Append to existing threads
         // (no re-cohorting; threading might be slightly off but acceptable
@@ -1430,59 +1451,33 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // Add a synthetic standalone thread so it appears immediately.
       newRaw = [...rawPrev, standaloneEntry];
     }
-    set({ standaloneUids: newMap, rawThreads: newRaw, threads: applyMergeGroups(newRaw, get().mergeGroups, newMap) });
+    set({ standaloneUids: newMap, rawThreads: newRaw, threads: newRaw });
+    // Split off for good, so a later merge of it doesn't bring the others along.
+    void getMessageSummary(msg.folderId, msg.uid)
+      .then((row) => { if (row) unjoinMessages(accountId, [rowKey(row)]); })
+      .catch((err) => console.warn("couldn't undo a merge", err));
   },
 
   moveSubjectBetweenGroups: (subject, targetThreadId) => {
-    const norm = normaliseSubject(subject);
-    const prevGroups = get().mergeGroups;
-    // Remove norm from whichever group currently contains it
-    const withoutSource: string[][] = [];
-    for (const g of prevGroups) {
-      if (g.includes(norm)) {
-        const remainder = g.filter((s) => s !== norm);
-        if (remainder.length >= 2) withoutSource.push(remainder);
-        // If only 1 subject remains it's a single thread — drop the group entry
-      } else {
-        withoutSource.push(g);
+    const bare = (s: string) => normaliseSubject(s).replace(/^\(no subject\)$/, "");
+    const selected = useUiStore.getState().selectedThreadId;
+    const source = get().threads.find((t) => t.id === selected);
+    if (!source) return;
+    const { accountId, folderId } = source;
+    const target = get().threads.find((t) => t.id === targetThreadId && t.accountId === accountId);
+    void (async () => {
+      const rows = (await storedRows(source)).filter((r) => bare(r.subject ?? "") === bare(subject));
+      const keys = rows.map(rowKey);
+      unjoinMessages(accountId, keys);
+      if (target) {
+        // Standalone marks keep messages apart; merging by hand lifts them.
+        set({
+          standaloneUids: removeStandaloneUids(accountId, [...rows.map((r) => r.imap_uid), ...threadUids(target)]),
+        });
+        joinMessages(accountId, [...keys, ...(await storedRows(target)).map(rowKey)]);
       }
-    }
-    let newGroups = withoutSource;
-    let newStandaloneUids = get().standaloneUids;
-    if (targetThreadId !== null) {
-      const targetThread = get().threads.find((t) => t.id === targetThreadId);
-      if (targetThread) {
-        const targetNorm = normaliseSubject(targetThread.subject);
-        const existingIdx = newGroups.findIndex((g) => g.includes(targetNorm));
-        if (existingIdx >= 0) {
-          newGroups = newGroups.map((g, i) =>
-            i === existingIdx ? Array.from(new Set([...g, norm])) : g,
-          );
-        } else {
-          // Dedup so same-subject merges (two standalone splits of one
-          // conversation) collapse into a single-entry group; applyMergeGroups
-          // still uses that subject to pull matching rawThreads together.
-          newGroups = [...newGroups, Array.from(new Set([targetNorm, norm]))];
-        }
-        // Standalone marks suppress merge-group collapse in applyMergeGroups.
-        // When the user explicitly merges via the picker, clear any standalone
-        // marks on threads whose subject is now part of this merge group so
-        // the merge actually takes effect in the list.
-        const groupSet = new Set([targetNorm, norm]);
-        const uidsToUnmark = get().rawThreads
-          .filter((t) => groupSet.has(normaliseSubject(t.subject)))
-          .map((t) => t.id);
-        if (uidsToUnmark.length > 0) {
-          newStandaloneUids = removeStandaloneUids(targetThread.accountId, uidsToUnmark);
-        }
-      }
-    }
-    saveMergeGroups(newGroups);
-    set({
-      mergeGroups: newGroups,
-      standaloneUids: newStandaloneUids,
-      threads: applyMergeGroups(get().rawThreads, newGroups, newStandaloneUids),
-    });
+      await get().reloadFolder(accountId, folderId);
+    })().catch((err) => toast.error(`Move failed: ${err}`));
   },
 
   mergeThreads: async (primaryId, secondaryIds) => {
@@ -1490,59 +1485,30 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const all = get().threads;
     const primary = all.find((t) => t.id === primaryId);
     if (!primary) return;
-    const secondaries = all.filter((t) => secondaryIds.includes(t.id));
-    // Remove all merged UIDs from standaloneUids so the post-processing no longer splits them
-    const allMergedUids = [primaryId, ...secondaryIds];
-    const newStandaloneUids = removeStandaloneUids(primary.accountId, allMergedUids);
-    // Build the new merge group (union of any existing groups touching these subjects)
-    const primaryNorm = normaliseSubject(primary.subject);
-    const secondaryNorms = secondaries.map((t) => normaliseSubject(t.subject));
-    const involved = new Set([primaryNorm, ...secondaryNorms]);
-    const prevGroups = get().mergeGroups;
-    const untouched: string[][] = [];
-    const touchedSubjects = new Set<string>();
-    for (const g of prevGroups) {
-      if (g.some((s) => involved.has(s))) {
-        for (const s of g) touchedSubjects.add(s);
-      } else {
-        untouched.push(g);
-      }
-    }
-    const newGroup = Array.from(new Set([...involved, ...touchedSubjects]));
-    const newGroups = [...untouched, newGroup];
-    saveMergeGroups(newGroups);
-    // Optimistic update
-    const mergedCount = secondaries.reduce((s, t) => s + t.messageCount, 0);
-    const latestAt = Math.max(primary.lastMessageAt, ...secondaries.map((t) => t.lastMessageAt));
-    const anyUnread = primary.hasUnread || secondaries.some((t) => t.hasUnread);
-    const mergedParticipants = Array.from(
-      new Set([...primary.participants, ...secondaries.flatMap((t) => t.participants)]),
-    );
-    set((state) => ({
-      mergeGroups: newGroups,
-      standaloneUids: newStandaloneUids,
-      threads: state.threads
-        .filter((t) => !secondaryIds.includes(t.id))
-        .map((t) =>
-          t.id === primaryId
-            ? { ...t, messageCount: t.messageCount + mergedCount, lastMessageAt: latestAt, hasUnread: anyUnread, participants: mergedParticipants }
-            : t,
-        ),
-    }));
+    const chosen = [
+      primary,
+      ...all.filter(
+        (t) => secondaryIds.includes(t.id) && t.accountId === primary.accountId && t.folderId === primary.folderId,
+      ),
+    ];
+    if (chosen.length < 2) return;
     try {
-      await mergeThreadsInDb(primaryId, secondaryIds);
-      toast.success(
-        secondaryIds.length === 1
-          ? "Threads merged"
-          : `Merged ${secondaryIds.length + 1} threads`,
-      );
-    } catch (err) {
-      // Revert threads but keep the group (merge groups are intentional)
+      const rows = (await Promise.all(chosen.map(storedRows))).flat();
+      joinMessages(primary.accountId, rows.map(rowKey));
+      const newStandaloneUids = removeStandaloneUids(primary.accountId, chosen.flatMap(threadUids));
+      const merged = joinThreads(chosen);
+      const replace = (list: Thread[]) =>
+        [
+          ...list.filter((t) => !chosen.some((c) => c.id === t.id && c.folderId === t.folderId)),
+          merged,
+        ].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
       set((state) => ({
-        threads: [...state.threads, ...secondaries].sort(
-          (a, b) => b.lastMessageAt - a.lastMessageAt,
-        ),
+        standaloneUids: newStandaloneUids,
+        rawThreads: replace(state.rawThreads),
+        threads: replace(state.threads),
       }));
+      toast.success(chosen.length === 2 ? "Threads merged" : `Merged ${chosen.length} threads`);
+    } catch (err) {
       toast.error(`Merge failed: ${err}`);
     }
   },
@@ -1616,8 +1582,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   },
 
   trashMessage: async (accountId, folderPath, uid) => {
+    const { folders } = useAccountsStore.getState();
+    const folder = folders.find((f) => f.accountId === accountId && f.path === folderPath);
+    const folderId = folder?.id ?? -1;
     // Not to be put back by the next reload.
-    if (opened?.accountId === accountId && opened.id === uid) opened = null;
+    if (opened?.accountId === accountId && opened.folderId === folderId && opened.id === uid) opened = null;
     console.log(`[trashMessage] uid=${uid} folder="${folderPath}"`);
     // Sent-log entries use a negative synthetic UID (0 - sent_log.id).
     // They have no IMAP representation, so just delete the DB row and remove
@@ -1636,9 +1605,6 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       toast.success("Deleted");
       return;
     }
-    const { folders } = useAccountsStore.getState();
-    const folder = folders.find((f) => f.accountId === accountId && f.path === folderPath);
-    const folderId = folder?.id ?? -1;
     const folderLeaf = folderPath.split(/[\/. \\]/).filter(Boolean).pop() ?? "";
     const isInTrash =
       folder?.specialUse === "trash" ||
@@ -1649,7 +1615,9 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     // Off the screen before anything is asked of the server.
     const keys = new Set([messageKey(folderId, uid)]);
     hide([...keys]);
-    const affected = get().threads.filter((t) => t.messages?.some((m) => m.uid === uid));
+    // UIDs repeat between folders, so the folder has to match too.
+    const holds = (t: Thread) => t.folderId === folderId && t.messages?.some((m) => m.uid === uid);
+    const affected = get().threads.filter(holds);
     // Remove the message from thread state. If the deleted message was the
     // thread's representative (thread.id === uid, i.e. it was the newest
     // message), re-key the thread to the next newest message so the reading
@@ -1657,7 +1625,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     let newThreadId: number | undefined;
     set((state) => ({
       threads: state.threads.map((t) => {
-        if (!t.messages?.some((m) => m.uid === uid)) return t;
+        if (!holds(t)) return t;
         const msgs = t.messages.filter((m) => m.uid !== uid);
         const newId = t.id === uid && msgs.length > 0 ? (msgs[0]?.uid ?? t.id) : t.id;
         if (t.id === uid && msgs.length > 0) newThreadId = newId;
@@ -1675,12 +1643,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       const secrets = await getAccountSecrets(accountId);
       const config = imapConfigFor(account, secrets.imapPassword);
       // Snapshot before the local row goes, for Undo and in case the server refuses.
-      undo = await beginUndo(
-        (await listSubjects(accountId, [{ folderPath, uid }])).map((subject) => ({ accountId, subject })),
-      );
+      undo = await beginUndo([{ folderId, uid }]);
       if (folderId > 0) {
         await deleteMessage(folderId, uid).catch(() => {});
       }
+      await deleteSearchIndexEntry(accountId, folderPath, uid).catch(() => {});
       if (isInTrash) {
         console.log(`[trashMessage] expunging uid=${uid} from "${folderPath}"`);
         await ipc.imapExpungeUids(config, folderPath, [uid]);
@@ -1692,7 +1659,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       console.log(`[trashMessage] moving uid=${uid} from "${folderPath}" to "${trashPath}"`);
       await ipc.imapMoveUids(config, folderPath, trashPath, [uid], undo.held);
       console.log(`[trashMessage] move OK`);
-      watchDelete(accountId, undo, affected);
+      watchRefusal(accountId, undo, affected);
       undo.offer("Moved to Trash", {
         restore: () => {
           unhide(keys);
@@ -1710,10 +1677,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
   trashMessages: async (accountId, msgs) => {
     if (msgs.length === 0) return;
-    if (opened?.accountId === accountId && msgs.some((m) => m.uid === opened!.id)) opened = null;
-    console.log(`[trashMessages] ${msgs.length} messages:`, msgs.map((m) => `${m.folderPath}:${m.uid}`));
     const { folders } = useAccountsStore.getState();
     const folderOf = (folderPath: string) => folders.find((f) => f.accountId === accountId && f.path === folderPath);
+    if (
+      opened?.accountId === accountId &&
+      msgs.some((m) => m.uid === opened!.id && folderOf(m.folderPath)?.id === opened!.folderId)
+    ) opened = null;
+    console.log(`[trashMessages] ${msgs.length} messages:`, msgs.map((m) => `${m.folderPath}:${m.uid}`));
     const inTrash = (folderPath: string) => {
       const folder = folderOf(folderPath);
       const folderLeaf = folderPath.split(/[\/. \\]/).filter(Boolean).pop() ?? "";
@@ -1754,7 +1724,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
       // Snapshot before the rows go, for Undo and in case the server refuses.
       undo = await beginUndo(
-        (await listSubjects(accountId, msgs)).map((subject) => ({ accountId, subject })),
+        msgs.map(({ folderPath, uid }) => ({ folderId: folderOf(folderPath)?.id ?? -1, uid })),
       );
 
       // DB cleanup for every message up-front (before IMAP to avoid race re-adds).
@@ -1801,7 +1771,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
 
     if (failed.size > 0) await bringBack(undo, failed, affected, [], why);
     if (!undo || failed.size === keys.size) return;
-    watchDelete(accountId, undo, affected);
+    watchRefusal(accountId, undo, affected);
     if (anyInTrash && !anyMoved) toast.success("Deleted permanently");
     else {
       undo.offer("Moved to Trash", {
@@ -1822,6 +1792,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     })),
 
   markRead: async (id, opts) => {
+    // The open conversation's id changed because a reply arrived, which
+    // selects it "again". That isn't the user opening the new reply.
+    const arrived = renamed === id;
+    renamed = null;
+    if (arrived && opts?.force !== true) return;
     const thread = get().threads.find((t) => t.id === id);
     if (!thread) {
       console.log(`[markRead] skip id=${id} thread=missing`);
@@ -2054,21 +2029,27 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     // Always include thread.id as a fallback so at least one UID is operated on.
     if (uidsToFlag.length === 0) uidsToFlag.push(thread.id);
 
+    // Each message is marked too, or an immediate unstar finds nothing to clear.
+    const flag = (t: Thread) =>
+      withStars(t, nextPinned, (uid) => (allUids.includes(uid) ? nextPinned : undefined));
+    const unflag = (t: Thread) =>
+      withStars(t, thread.isPinned, (uid) => (allUids.includes(uid) ? starredBefore(thread, uid) : undefined));
+
     // Ids repeat between folders, so the starred list is matched on both.
     const same = (t: Thread) =>
       t.folderId === thread.folderId && (t.id === id || t.messages.some((m) => allUids.includes(m.uid)));
-    const starred = (list: Thread[], on: boolean) =>
+    const starred = (list: Thread[], on: boolean, change: (t: Thread) => Thread) =>
       !on
         ? list.filter((t) => !same(t))
         : list.some(same)
-          ? list.map((t) => (same(t) ? { ...t, isPinned: true } : t))
-          : [{ ...thread, isPinned: true }, ...list].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+          ? list.map((t) => (same(t) ? change(t) : t))
+          : [change(thread), ...list].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
 
     set((state) => ({
       threads: state.threads.map((t) =>
-        t.id === id && t.folderId === thread.folderId ? { ...t, isPinned: nextPinned } : t),
+        t.id === id && t.folderId === thread.folderId ? flag(t) : t),
       // Keep starredThreads in sync: add when starring, remove when unstarring.
-      starredThreads: starred(state.starredThreads, nextPinned),
+      starredThreads: starred(state.starredThreads, nextPinned, flag),
     }));
     // Guard all UIDs against background upserts overwriting is_starred while
     // the IMAP UID STORE round-trip is in progress (IDLE can race us).
@@ -2104,13 +2085,13 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       // Revert on failure.
       set((state) => ({
         threads: state.threads.map((t) =>
-          t.id === id && t.folderId === thread.folderId ? { ...t, isPinned: !nextPinned } : t,
+          t.id === id && t.folderId === thread.folderId ? unflag(t) : t,
         ),
-        starredThreads: starred(state.starredThreads, !nextPinned),
+        starredThreads: starred(state.starredThreads, thread.isPinned, unflag),
       }));
       if (thread.folderId > 0) {
         for (const uid of allUids) {
-          void updateMessageFlags(thread.folderId, uid, { isStarred: !nextPinned }).catch(() => {});
+          void updateMessageFlags(thread.folderId, uid, { isStarred: starredBefore(thread, uid) }).catch(() => {});
         }
       }
       console.error("toggleStar failed:", err);
@@ -2187,7 +2168,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -unreadDelta);
     }
     try {
-      const undo = await beginUndo(related);
+      const undo = await beginUndo(uidsToMove.map((uid) => ({ folderId: thread.folderId, uid })));
       const { config, folderPath } = await sessionFor(thread);
       await ipc.imapMoveUids(config, folderPath, destPath, uidsToMove, undo.held);
       if (thread.folderId > 0) {
@@ -2196,6 +2177,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
           void deleteSearchIndexEntry(thread.accountId, folderPath, uid).catch(() => {});
         }
       }
+      watchRefusal(thread.accountId, undo, related, related, "move");
       // Silently fetch the destination folder so the new UID is upserted into
       // the DB immediately — this ensures indexNewArrivals can OCR the moved
       // attachment without waiting for the user to open that folder.
@@ -2225,7 +2207,8 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const thread = get().threads.find((t) => t.id === id);
     if (!thread) return;
     const dest = findFolderPath(thread.accountId, "archive") ?? "Archive";
-
+    // Already there: "moving" it would only remove the local copy.
+    if (useAccountsStore.getState().folders.find((f) => f.id === thread.folderId)?.path === dest) return;
     const related = [thread];
     const relatedIds = related.map((t) => t.id);
     const uidsToMove: number[] = [];
@@ -2246,7 +2229,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -unreadDelta);
     }
     try {
-      const undo = await beginUndo(related);
+      const undo = await beginUndo(uidsToMove.map((uid) => ({ folderId: thread.folderId, uid })));
       const { config, folderPath } = await sessionFor(thread);
       await ipc.imapMoveUids(config, folderPath, dest, uidsToMove, undo.held);
       if (thread.folderId > 0) {
@@ -2255,6 +2238,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
           void deleteSearchIndexEntry(thread.accountId, folderPath, uid).catch(() => {});
         }
       }
+      watchRefusal(thread.accountId, undo, related, related, "archive");
       // Silently fetch destination so moved attachments get indexed immediately.
       const archiveFolder = useAccountsStore.getState().folders.find(
         (f) => f.accountId === thread.accountId && f.path === dest,
@@ -2311,7 +2295,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     } catch (err) {
       console.error("[trashThread] sessionFor failed:", err);
       unhide(keys);
-      reportNotDeleted(thread.subject, err);
+      reportRefused("delete", thread.subject, err);
       return;
     }
     const allFoldersList = useAccountsStore.getState().folders;
@@ -2356,7 +2340,10 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     let undo: Undo | undefined;
     try {
       // Before anything is deleted locally.
-      undo = await beginUndo([thread]);
+      undo = await beginUndo([
+        ...primaryUids.map((uid) => ({ folderId: thread.folderId, uid })),
+        ...[...otherFolders.values()].flatMap(({ folderId, uids }) => uids.map((uid) => ({ folderId, uid }))),
+      ]);
       // Delete from DB and search index BEFORE the IMAP call so that any
       // fetchFolder triggered by the IMAP IDLE notification doesn't read
       // stale DB rows and re-add the message to the thread list.
@@ -2383,7 +2370,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
             .catch((err) => { console.error(`[trashThread] related from "${fp}" FAILED:`, err); });
         }),
       );
-      watchDelete(thread.accountId, undo, removed, [thread]);
+      watchRefusal(thread.accountId, undo, removed, [thread]);
       // Silently fetch destination so moved attachments get indexed immediately.
       const trashFolder = useAccountsStore.getState().folders.find(
         (f) => f.accountId === thread.accountId && f.path === dest,
@@ -2504,7 +2491,11 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
     }
     // A copy, in case the server refuses.
-    const copy = folderMap.size > 0 ? await beginUndo([thread]) : null;
+    const copy = folderMap.size > 0
+      ? await beginUndo(
+          [...folderMap.values()].flatMap(({ folderId, uids }) => uids.map((uid) => ({ folderId, uid }))),
+        )
+      : null;
     // Delete all from local DB, search index, and sent_log before the IMAP round-trip.
     await Promise.all([
       ...([...folderMap.values()].map(({ path: fp, folderId, uids }) =>
@@ -2574,69 +2565,14 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
       toast.error("No Spam folder found for this account");
       return;
     }
-    // Optimistic: remove from list.
-    set((state) => ({ threads: state.threads.filter((t) => t.id !== id) }));
-    if (thread.hasUnread) {
-      useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
-    }
-    try {
-      const { config, folderPath } = await sessionFor(thread);
-      // Keyword contract per IANA: set $Junk, remove $NotJunk, then move.
-      // Two calls because imap_set_flags takes a single mode; the extra
-      // round-trip isn't noticeable in practice.
-      await ipc.imapSetFlags(config, folderPath, thread.id, ["$Junk"], "add");
-      await ipc
-        .imapSetFlags(config, folderPath, thread.id, ["$NotJunk"], "remove")
-        .catch(() => {});
-      await ipc.imapMoveUid(config, folderPath, dest, thread.id);
-      if (thread.folderId > 0) {
-        void deleteMessage(thread.folderId, thread.id).catch(() => {});
-        void deleteSearchIndexEntry(thread.accountId, folderPath, thread.id).catch(() => {});
-      }
-      toast.success("Moved to Spam");
-    } catch (err) {
-      restoreThread(set, get, thread);
-      if (thread.hasUnread) {
-        useAccountsStore.getState().adjustFolderUnread(thread.folderId, +1);
-      }
-      console.error("markAsSpam failed:", err);
-      toast.error(`Mark as spam failed: ${err}`);
-      throw err;
-    }
+    await moveJunk(thread, dest, "$Junk", "$NotJunk", "Moved to Spam", "Mark as spam");
   },
 
   markAsNotSpam: async (id) => {
     const thread = get().threads.find((t) => t.id === id);
     if (!thread) return;
     const dest = findFolderPath(thread.accountId, "inbox") ?? "INBOX";
-    // Optimistic: remove from Junk list.
-    set((state) => ({ threads: state.threads.filter((t) => t.id !== id) }));
-    if (thread.hasUnread) {
-      useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
-    }
-    try {
-      const { config, folderPath } = await sessionFor(thread);
-      // Correction before the move so server-side filters can pick up the
-      // $NotJunk signal while the message is still in the Junk folder.
-      await ipc.imapSetFlags(config, folderPath, thread.id, ["$NotJunk"], "add");
-      await ipc
-        .imapSetFlags(config, folderPath, thread.id, ["$Junk"], "remove")
-        .catch(() => {});
-      await ipc.imapMoveUid(config, folderPath, dest, thread.id);
-      if (thread.folderId > 0) {
-        void deleteMessage(thread.folderId, thread.id).catch(() => {});
-        void deleteSearchIndexEntry(thread.accountId, folderPath, thread.id).catch(() => {});
-      }
-      toast.success("Moved to Inbox");
-    } catch (err) {
-      restoreThread(set, get, thread);
-      if (thread.hasUnread) {
-        useAccountsStore.getState().adjustFolderUnread(thread.folderId, +1);
-      }
-      console.error("markAsNotSpam failed:", err);
-      toast.error(`Mark as not spam failed: ${err}`);
-      throw err;
-    }
+    await moveJunk(thread, dest, "$NotJunk", "$Junk", "Moved to Inbox", "Mark as not spam");
   },
 
   archiveMany: (ids) => moveMany(ids, "archive"),
@@ -2764,7 +2700,7 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
     const nextPinned = anyUnstarred;
     set((state) => ({
       threads: state.threads.map((t) =>
-        idSet.has(t.id) ? { ...t, isPinned: nextPinned } : t,
+        idSet.has(t.id) ? withStars(t, nextPinned, () => nextPinned) : t,
       ),
     }));
 
@@ -2828,6 +2764,26 @@ export const useThreadsStore = create<ThreadsState>((set, get) => ({
   },
 }));
 
+// A conversation's id is its newest email's, so an arriving reply renames it.
+// The selection goes along, or the open conversation would be lost.
+useThreadsStore.subscribe((state, before) => {
+  if (state.threads === before.threads) return;
+  const { selectedThreadId: selected, selectedIds, selectionAnchorId: anchor } = useUiStore.getState();
+  if (selected == null && selectedIds.length === 0) return;
+  const moved = followRenamed(before.threads, state.threads, [
+    ...selectedIds,
+    ...(selected == null ? [] : [selected]),
+  ]);
+  if (moved.size === 0) return;
+  const now = (id: number) => moved.get(id) ?? id;
+  if (selected != null && moved.has(selected)) renamed = now(selected);
+  useUiStore.setState({
+    selectedThreadId: selected == null ? null : now(selected),
+    selectedIds: [...new Set(selectedIds.map(now))],
+    selectionAnchorId: anchor == null ? null : now(anchor),
+  });
+});
+
 // Keeps up with what's done to a list, so a remembered one isn't out of date.
 useThreadsStore.subscribe((state, before) => {
   if (state.threads === before.threads) return;
@@ -2880,17 +2836,16 @@ function putBack(originals: Thread[], unread: Thread[] = originals): void {
 }
 
 /**
- * Stored mail in the same conversation as `thread`, in any folder. Subjects
- * joined by hand are one conversation whoever wrote them.
+ * Stored mail in the same conversation as `thread`, in any folder, including
+ * what was joined to it by hand.
  */
 async function conversationRows(thread: Thread): Promise<ConversationMessage[]> {
   const base = normaliseSubject(thread.subject);
-  const { mergeGroups, standaloneUids } = useThreadsStore.getState();
+  const { standaloneUids } = useThreadsStore.getState();
   // A locked folder's mail isn't shown, so it isn't moved or deleted either.
   const { protectedFolderIds, unlockedFolderIds } = useUiStore.getState();
   const rows = (await listConversationMessages(thread.accountId, base))
     .filter((row) => !protectedFolderIds.has(row.folder_id) || unlockedFolderIds.has(row.folder_id));
-  if (mergeGroups.some((group) => group.includes(base))) return rows;
   return inConversationOf(rows, thread.folderId, threadUids(thread), standaloneUids[String(thread.accountId)]);
 }
 
@@ -2905,27 +2860,70 @@ export async function loadInboxThreads(
   inboxes: { id: number; accountId: number }[],
   perInbox: number,
 ): Promise<Thread[]> {
-  const { mergeGroups, standaloneUids } = useThreadsStore.getState();
+  const { standaloneUids } = useThreadsStore.getState();
   const lists = await Promise.all(
     inboxes.map(async (folder) => {
       const rows = await listMessagesForFolder(folder.id, perInbox);
       const isolated = new Set(standaloneUids[String(folder.accountId)] ?? []);
-      return applyMergeGroups(
-        groupMessagesIntoThreads(rows, folder.accountId, folder.id, isolated),
-        mergeGroups,
-        standaloneUids,
-      );
+      return groupMessagesIntoThreads(rows, folder.accountId, folder.id, isolated);
     }),
   );
   return lists.flat().sort((a, b) => b.lastMessageAt - a.lastMessageAt);
 }
 
+/** Moves every message of a conversation into or out of Spam, marking which it is. */
+async function moveJunk(
+  thread: Thread,
+  dest: string,
+  mark: string,
+  unmark: string,
+  done: string,
+  label: string,
+): Promise<void> {
+  // Already there: "moving" it would only remove the local copy.
+  if (useAccountsStore.getState().folders.find((f) => f.id === thread.folderId)?.path === dest) return;
+  useThreadsStore.setState((state) => ({ threads: state.threads.filter((t) => t.id !== thread.id) }));
+  if (thread.hasUnread) {
+    useAccountsStore.getState().adjustFolderUnread(thread.folderId, -1);
+  }
+  try {
+    const { config, folderPath } = await sessionFor(thread);
+    const uids = threadUids(thread);
+    // Keyword contract per IANA. Set before the move, so server-side filters see
+    // it while the mail is still where it was.
+    await ipc.imapSetFlagsMulti(config, folderPath, uids, [mark], "add");
+    await ipc.imapSetFlagsMulti(config, folderPath, uids, [unmark], "remove").catch(() => {});
+    await ipc.imapMoveUids(config, folderPath, dest, uids);
+    if (thread.folderId > 0) {
+      for (const uid of uids) {
+        void deleteMessage(thread.folderId, uid).catch(() => {});
+        void deleteSearchIndexEntry(thread.accountId, folderPath, uid).catch(() => {});
+      }
+    }
+    toast.success(done);
+  } catch (err) {
+    restoreThread(null, null, thread);
+    if (thread.hasUnread) {
+      useAccountsStore.getState().adjustFolderUnread(thread.folderId, +1);
+    }
+    console.error(`${label} failed:`, err);
+    toast.error(`${label} failed: ${err}`);
+    throw err;
+  }
+}
+
 /** Moves several conversations at once, with one Undo for all of them. */
 async function moveMany(ids: number[], kind: "archive" | "trash"): Promise<void> {
   const idSet = new Set(ids);
-  const targets = useThreadsStore.getState().threads.filter((t) => idSet.has(t.id));
+  const destOf = (accountId: number) =>
+    findFolderPath(accountId, kind) ?? (kind === "archive" ? "Archive" : "Trash");
+  const { folders } = useAccountsStore.getState();
+  // What's already there stays: "moving" it would only remove the local copy.
+  const targets = useThreadsStore.getState().threads.filter(
+    (t) => idSet.has(t.id) && folders.find((f) => f.id === t.folderId)?.path !== destOf(t.accountId),
+  );
   if (targets.length === 0) return;
-  useThreadsStore.setState((state) => ({ threads: state.threads.filter((t) => !idSet.has(t.id)) }));
+  useThreadsStore.setState((state) => ({ threads: state.threads.filter((t) => !targets.includes(t)) }));
   // Deleted mail stays off every list, not just this one.
   const keys = new Set(kind === "trash" ? targets.flatMap(threadKeys) : []);
   hide([...keys]);
@@ -2933,11 +2931,13 @@ async function moveMany(ids: number[], kind: "archive" | "trash"): Promise<void>
     if (t.hasUnread) useAccountsStore.getState().adjustFolderUnread(t.folderId, -1);
   }
 
-  const undo = await beginUndo(targets);
+  const undo = await beginUndo(
+    targets.flatMap((t) => threadUids(t).map((uid) => ({ folderId: t.folderId, uid }))),
+  );
   const failed: Thread[] = [];
   await runBulk(targets, async (thread) => {
     try {
-      const dest = findFolderPath(thread.accountId, kind) ?? (kind === "archive" ? "Archive" : "Trash");
+      const dest = destOf(thread.accountId);
       const { config, folderPath } = await sessionFor(thread);
       const uids = threadUids(thread);
       await ipc.imapMoveUids(config, folderPath, dest, uids, undo.held);
@@ -2965,13 +2965,11 @@ async function moveMany(ids: number[], kind: "archive" | "trash"): Promise<void>
   }
   if (moved.length === 0) return;
   const count = moved.length === 1 ? "" : ` ${moved.length} conversations`;
-  if (kind === "trash") {
-    // One refusal handler per account: folder paths repeat across accounts.
-    for (const accountId of new Set(moved.map((t) => t.accountId))) {
-      const held = undo.held.filter((h) => h.accountId === accountId);
-      const own = moved.filter((t) => t.accountId === accountId);
-      watchDelete(accountId, { ...undo, held }, own, own);
-    }
+  // One refusal handler per account: folder paths repeat across accounts.
+  for (const accountId of new Set(moved.map((t) => t.accountId))) {
+    const held = undo.held.filter((h) => h.accountId === accountId);
+    const own = moved.filter((t) => t.accountId === accountId);
+    watchRefusal(accountId, { ...undo, held }, own, own, kind === "trash" ? "delete" : "archive");
   }
   undo.offer(kind === "archive" ? `Archived${count}` : `Moved${count} to Trash`, {
     restore: () => {

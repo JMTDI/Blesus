@@ -4,8 +4,8 @@ import { cn } from "@/lib/cn";
 import { filterCommands, type Command } from "@/lib/commandFilter";
 import { formatChord, keysFor, type ShortcutId } from "@/lib/shortcuts";
 import { useAccountsStore } from "@/stores/accounts";
-import { bodyForThread } from "@/stores/bodies";
-import { useComposerStore } from "@/stores/composer";
+import { answerThread, useComposerStore } from "@/stores/composer";
+import { deletesForGood } from "@/components/mail/bin";
 import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
 import type { Theme } from "@/types";
@@ -46,9 +46,6 @@ function buildCommands(): Command[] {
       ? undefined
       : threads.threads.find((t) => t.id === ui.selectedThreadId);
   if (selected) {
-    const body = bodyForThread(selected);
-    const html = body?.html ?? null;
-    const text = body?.text ?? null;
     const leave = (action: (id: number) => unknown) => () => {
       ui.selectThread(null);
       void action(selected.id);
@@ -60,15 +57,14 @@ function buildCommands(): Command[] {
         title: "Reply",
         hint: about,
         shortcut: shortcut("reply"),
-        run: () =>
-          composer.openReply(selected, html, text, signature, null, account?.email ?? null),
+        run: () => void answerThread(selected, "reply"),
       },
       {
         id: "forward",
         title: "Forward",
         hint: about,
         shortcut: shortcut("forward"),
-        run: () => composer.openForward(selected, html, text, signature),
+        run: () => void answerThread(selected, "forward"),
       },
       { id: "archive", title: "Archive", hint: about, shortcut: shortcut("archive"), run: leave(threads.archiveThread) },
       {
@@ -92,12 +88,11 @@ function buildCommands(): Command[] {
         title: "Reply all",
         hint: about,
         shortcut: shortcut("replyAll"),
-        run: () =>
-          composer.openReplyAll(selected, html, text, account.email, account.signatureHtml),
+        run: () => void answerThread(selected, "replyAll"),
       });
     }
-    // Deleting from Trash is permanent, so it stays a deliberate key press.
-    if (activeFolder?.specialUse !== "trash") {
+    // Deleting from Trash or Spam is permanent, so it stays a deliberate key press.
+    if (activeFolder?.specialUse !== "trash" && !deletesForGood(folders, selected.folderId)) {
       commands.push({
         id: "trash",
         title: "Move to Trash",

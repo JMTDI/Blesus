@@ -245,5 +245,17 @@ pub fn all() -> Vec<Migration> {
             sql: include_str!("../../migrations/36_outbox_and_drafts.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 37,
+            description: "drop the unused message search index",
+            sql: include_str!("../../migrations/37_drop_messages_fts.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 38,
+            description: "keep where an email asks for replies",
+            sql: include_str!("../../migrations/38_reply_to.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }

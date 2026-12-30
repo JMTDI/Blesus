@@ -12,6 +12,7 @@ import type { Thread } from "@/types";
 import { renderWithFlags } from "@/lib/flagEmoji";
 import { CodeButton } from "@/components/mail/CodeButton";
 import { useCodesStore } from "@/stores/codes";
+import { deletesForGood } from "@/components/mail/bin";
 
 function MessageRowImpl({
   thread,
@@ -42,6 +43,7 @@ function MessageRowImpl({
   const extraCount = thread.participants.length - 1;
 
   const toggleStar = useThreadsStore((s) => s.toggleStar);
+  const forGood = useAccountsStore((s) => deletesForGood(s.folders, thread.folderId));
   const convCountKey = `${thread.accountId}:${thread.folderId}:${thread.id}`;
   const convCount = useThreadsStore((s) => s.convCounts[convCountKey]);
   const displayCount = convCount ?? thread.messageCount;
@@ -225,7 +227,7 @@ function MessageRowImpl({
           </IconToggle>
         )}
         {onTrash && (
-          <IconToggle label="Move to Trash" onClick={onTrash}>
+          <IconToggle label={forGood ? "Delete permanently" : "Move to Trash"} onClick={onTrash}>
             <Trash2 size={16} />
           </IconToggle>
         )}

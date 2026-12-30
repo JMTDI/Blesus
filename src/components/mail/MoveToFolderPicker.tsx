@@ -3,6 +3,7 @@ import { Folder as FolderIcon } from "lucide-react";
 import { useUiStore } from "@/stores/ui";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
+import { useEscape } from "@/components/ui/modal";
 import type { MailFolder } from "@/types";
 
 /**
@@ -50,6 +51,8 @@ export function MoveToFolderPicker() {
     if (highlighted >= candidates.length) setHighlighted(Math.max(0, candidates.length - 1));
   }, [candidates.length, highlighted]);
 
+  useEscape(targetId != null && thread ? close : null);
+
   if (targetId == null || !thread) return null;
 
   function commit(folder: MailFolder | undefined) {
@@ -59,10 +62,7 @@ export function MoveToFolderPicker() {
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-    } else if (e.key === "ArrowDown") {
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       setHighlighted((i) => Math.min(i + 1, candidates.length - 1));
     } else if (e.key === "ArrowUp") {
@@ -81,6 +81,9 @@ export function MoveToFolderPicker() {
       onMouseDown={close}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Move to folder"
         onMouseDown={(e) => e.stopPropagation()}
         className="w-[440px] max-w-[90vw] rounded-xl border overflow-hidden fade-in"
         style={{

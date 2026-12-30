@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { useLockStore } from "@/lib/appLock";
 import { useAccountsStore } from "@/stores/accounts";
-import { bodyForThread } from "@/stores/bodies";
-import { useComposerStore } from "@/stores/composer";
+import { answerThread, useComposerStore } from "@/stores/composer";
+import { MODAL, modalOpen } from "@/components/ui/modal";
 import { useThreadsStore } from "@/stores/threads";
 import { useUiStore } from "@/stores/ui";
 import { ipc } from "@/lib/ipc";
@@ -44,23 +44,27 @@ export function useKeyboardShortcuts(): void {
         return;
       }
       if (useLockStore.getState().locked) return;
+      // A dialog or viewer is in front: keys are for it, not the mail behind.
+      // The target is checked too, for a dialog that this key has just closed.
+      const covered = modalOpen() || (e.target instanceof Element && e.target.closest(MODAL) !== null);
       if (action === "palette" && anywhere) {
         e.preventDefault();
         // The composer is modal: palette commands would act behind it.
         if (useComposerStore.getState().open) return;
         const ui = useUiStore.getState();
+        if (!ui.paletteOpen && covered) return;
         ui.setPaletteOpen(!ui.paletteOpen);
         return;
       }
-      if (useUiStore.getState().paletteOpen) return;
+      if (useUiStore.getState().paletteOpen || covered) return;
 
       // Below this point: skip if typing in an input / contenteditable.
       if (action === null || isEditableTarget(e.target)) return;
 
-      // Enter on a button or link, or in a dialog, is for that, not the list.
+      // Enter on a button or link is for that, not the list.
       if (
         action === "open" && e.key === "Enter" && e.target instanceof Element &&
-        e.target.closest("button, a, summary, [role=button], [role=menuitem], [role=dialog]")
+        e.target.closest("button, a, summary, [role=button], [role=menuitem]")
       ) {
         return;
       }
@@ -181,49 +185,12 @@ export function useKeyboardShortcuts(): void {
           useComposerStore.getState().openCompose(activeAccount?.signatureHtml ?? null);
           return;
         }
-        case "reply": {
-          if (!selected) return;
-          e.preventDefault();
-          const body = bodyForThread(selected);
-          useComposerStore
-            .getState()
-            .openReply(
-              selected,
-              body?.html ?? null,
-              body?.text ?? null,
-              activeAccount?.signatureHtml ?? null,
-              null,
-              activeAccount?.email ?? null,
-            );
-          return;
-        }
-        case "replyAll": {
-          if (!selected || !activeAccount) return;
-          e.preventDefault();
-          const body = bodyForThread(selected);
-          useComposerStore
-            .getState()
-            .openReplyAll(
-              selected,
-              body?.html ?? null,
-              body?.text ?? null,
-              activeAccount.email,
-              activeAccount.signatureHtml,
-            );
-          return;
-        }
+        case "reply":
+        case "replyAll":
         case "forward": {
           if (!selected) return;
           e.preventDefault();
-          const body = bodyForThread(selected);
-          useComposerStore
-            .getState()
-            .openForward(
-              selected,
-              body?.html ?? null,
-              body?.text ?? null,
-              activeAccount?.signatureHtml ?? null,
-            );
+          void answerThread(selected, action);
           return;
         }
 

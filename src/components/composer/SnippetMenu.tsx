@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { TextQuote } from "lucide-react";
 import { listSnippets, type Snippet } from "@/lib/db";
 import { cn } from "@/lib/cn";
+import { useEscape } from "@/components/ui/modal";
 
 /** Toolbar button that drops a saved reply into the message. */
 export function SnippetMenu({ onInsert }: { onInsert: (text: string) => void }) {
@@ -11,24 +12,17 @@ export function SnippetMenu({ onInsert }: { onInsert: (text: string) => void }) 
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const open = anchor !== null;
+  useEscape(open ? () => setAnchor(null) : null);
 
   useEffect(() => {
     if (!open) return;
     void listSnippets().then(setSnippets);
     const close = (e: Event) => {
       const target = e.target as Node;
-      if (e instanceof KeyboardEvent) {
-        if (e.key === "Escape") setAnchor(null);
-      } else if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) {
-        setAnchor(null);
-      }
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setAnchor(null);
     };
     document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", close);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", close);
-    };
+    return () => document.removeEventListener("mousedown", close);
   }, [open]);
 
   return (

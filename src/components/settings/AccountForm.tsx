@@ -305,7 +305,7 @@ export function AccountForm({ editing, onSaved, onCancel }: Props) {
   }
 
   return (
-    <div className="flex flex-col gap-6 max-w-2xl">
+    <div data-editing className="flex flex-col gap-6 max-w-2xl">
       <section className="flex flex-col gap-4">
         <SectionTitle>Identity</SectionTitle>
         <div className="grid grid-cols-2 gap-4 phone:grid-cols-1">

@@ -46,7 +46,6 @@ tokio = { version = "1", features = ["net", "io-util", "sync", "macros", "rt", "
 base64 = "0.22"
 # Same version tauri-plugin-sql uses.
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
-sha2 = "0.10"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 # 2.4 and later need a newer Tauri than the one locked here.
 tauri-plugin-clipboard-manager = "~2.3"

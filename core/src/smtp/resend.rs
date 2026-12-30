@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use base64::{engine::general_purpose, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -7,6 +9,10 @@ use crate::error::{Error, Result};
 use crate::secrets;
 
 const BASE: &str = "https://api.resend.com";
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+/// Longer, as large attachments may be going up a slow line.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +35,6 @@ pub async fn send(
     save_to_sent: Option<&SaveToSent>,
 ) -> Result<SendResult> {
     let api_key = &secrets::reveal(api_key, secrets::Use::resend()).await?;
-    let client = reqwest::Client::new();
     let mut body = json!({
         "from": outgoing.from,
         "to": outgoing.to,
@@ -89,20 +94,8 @@ pub async fn send(
         body["attachments"] = json!(items);
     }
 
-    let response = client
-        .post(format!("{BASE}/emails"))
-        .bearer_auth(api_key)
-        .json(&body)
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        return Err(Error::Resend(format!("{status}: {text}")));
-    }
-
-    let parsed: ResendSendResponse = response.json().await?;
+    let response: ResendSendResponse =
+        post_email(&format!("{BASE}/emails"), api_key, &body, SEND_TIMEOUT).await?;
 
     let imap_appended = if let Some(sent) = save_to_sent {
         // Resend's API doesn't return the raw MIME, so re-build it locally via
@@ -135,9 +128,36 @@ pub async fn send(
     };
 
     Ok(SendResult {
-        message_id: Some(parsed.id),
+        message_id: Some(response.id),
         imap_appended,
     })
+}
+
+/// A client that gives up after `limit`: one stalled request would otherwise
+/// hold up everything waiting to be sent.
+fn client(limit: Duration) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).timeout(limit).build()?)
+}
+
+async fn post_email(url: &str, api_key: &str, body: &serde_json::Value, limit: Duration) -> Result<ResendSendResponse> {
+    // The send queues try again only after "connect:", which is when the
+    // request never reached Resend. Anything later may have been taken.
+    let failed = |e: reqwest::Error| {
+        if e.is_connect() {
+            Error::Resend(format!("connect: {e}"))
+        } else if e.is_timeout() {
+            Error::Resend("no answer in time. The email may have been sent, so check before sending it again".into())
+        } else {
+            e.into()
+        }
+    };
+    let response = client(limit)?.post(url).bearer_auth(api_key).json(body).send().await.map_err(failed)?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        return Err(Error::Resend(format!("{status}: {text}")));
+    }
+    response.json().await.map_err(failed)
 }
 
 pub async fn send_template(
@@ -148,38 +168,22 @@ pub async fn send_template(
     variables: &serde_json::Value,
 ) -> Result<SendResult> {
     let api_key = &secrets::reveal(api_key, secrets::Use::resend()).await?;
-    let client = reqwest::Client::new();
     let body = json!({
         "from": from,
         "to": to,
         "template_id": template_id,
         "variables": variables,
     });
-
-    let response = client
-        .post(format!("{BASE}/emails"))
-        .bearer_auth(api_key)
-        .json(&body)
-        .send()
-        .await?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        return Err(Error::Resend(format!("{status}: {text}")));
-    }
-
-    let parsed: ResendSendResponse = response.json().await?;
+    let response = post_email(&format!("{BASE}/emails"), api_key, &body, TIMEOUT).await?;
     Ok(SendResult {
-        message_id: Some(parsed.id),
+        message_id: Some(response.id),
         imap_appended: None,
     })
 }
 
 pub async fn list_templates(api_key: &str) -> Result<Vec<ResendTemplateSummary>> {
     let api_key = &secrets::reveal(api_key, secrets::Use::resend()).await?;
-    let client = reqwest::Client::new();
-    let response = client
+    let response = client(TIMEOUT)?
         .get(format!("{BASE}/templates"))
         .bearer_auth(api_key)
         .send()
@@ -198,4 +202,23 @@ pub async fn list_templates(api_key: &str) -> Result<Vec<ResendTemplateSummary>>
 
     let parsed: Wrapped = response.json().await?;
     Ok(parsed.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_send_that_never_arrived_reads_as_safe_to_repeat() {
+        // Connects, then never says anything.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/emails", silent.local_addr().unwrap());
+        let error = post_email(&url, "key", &json!({}), Duration::from_millis(300)).await.unwrap_err().to_string();
+        assert!(error.contains("may have been sent") && !error.contains("connect:"), "{error}");
+
+        // Nothing listens there any more.
+        drop(silent);
+        let error = post_email(&url, "key", &json!({}), Duration::from_secs(5)).await.unwrap_err().to_string();
+        assert!(error.starts_with("resend: connect: "), "{error}");
+    }
 }

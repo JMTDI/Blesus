@@ -56,7 +56,8 @@ import {
 import { getSettings, setSetting } from "@/lib/settings";
 import { sendTestNotification } from "@/lib/notifications";
 import { PushSettings } from "@/web/PushSettings";
-import type { RuleAction, RuleCondition, RuleField, RuleOp } from "@/lib/rules";
+import { completeCondition, isFlagField, type RuleAction, type RuleCondition, type RuleField, type RuleOp } from "@/lib/rules";
+import { useEscape } from "@/components/ui/modal";
 import { AccountForm } from "@/components/settings/AccountForm";
 import { SieveSettings } from "@/components/settings/SieveSettings";
 import { AppLockSettings } from "@/components/settings/AppLockSettings";
@@ -1336,6 +1337,11 @@ function RulesSection() {
       toast.error("At least one action is required");
       return;
     }
+    const conditions = draft.conditions.map(completeCondition).filter((c) => c !== null);
+    if (conditions.length !== draft.conditions.length) {
+      toast.error("Give every condition a value, or remove it");
+      return;
+    }
     try {
       await upsertRule({
         id: draft.id,
@@ -1343,7 +1349,7 @@ function RulesSection() {
         name: draft.name.trim(),
         enabled: draft.enabled,
         sortOrder: 0,
-        conditionsJson: JSON.stringify(draft.conditions),
+        conditionsJson: JSON.stringify(conditions),
         actionsJson: JSON.stringify(draft.actions),
       });
       setDraft(null);
@@ -1510,6 +1516,7 @@ function RuleDraftForm({
   }
   return (
     <div
+      data-editing
       className="flex flex-col gap-4 p-4 rounded-lg border"
       style={{ borderColor: "var(--border-strong)", background: "var(--bg-sunken)" }}
     >
@@ -1563,7 +1570,12 @@ function RuleDraftForm({
               value={c.field}
               onChange={(e) => {
                 const next = [...draft.conditions];
-                next[i] = { ...c, field: e.target.value as RuleField };
+                const field = e.target.value as RuleField;
+                next[i] = isFlagField(field)
+                  ? { field, op: "is", value: true }
+                  : isFlagField(c.field)
+                    ? { field, op: "contains", value: "" }
+                    : { ...c, field };
                 patch({ conditions: next });
               }}
             >
@@ -1573,30 +1585,48 @@ function RuleDraftForm({
                 </option>
               ))}
             </Select>
-            <Select
-              value={c.op}
-              onChange={(e) => {
-                const next = [...draft.conditions];
-                next[i] = { ...c, op: e.target.value as RuleOp };
-                patch({ conditions: next });
-              }}
-            >
-              {OPS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </Select>
-            <Input
-              className="flex-1"
-              value={String(c.value)}
-              onChange={(e) => {
-                const next = [...draft.conditions];
-                next[i] = { ...c, value: e.target.value };
-                patch({ conditions: next });
-              }}
-              placeholder={c.field === "hasAttachment" || c.field === "isBulk" ? "true" : "value"}
-            />
+            {isFlagField(c.field) ? (
+              <Select
+                className="flex-1"
+                aria-label="Value"
+                value={String(c.value).trim().toLowerCase() === "false" ? "false" : "true"}
+                onChange={(e) => {
+                  const next = [...draft.conditions];
+                  next[i] = { field: c.field, op: "is", value: e.target.value === "true" };
+                  patch({ conditions: next });
+                }}
+              >
+                <option value="true">is true</option>
+                <option value="false">is false</option>
+              </Select>
+            ) : (
+              <>
+                <Select
+                  value={c.op}
+                  onChange={(e) => {
+                    const next = [...draft.conditions];
+                    next[i] = { ...c, op: e.target.value as RuleOp };
+                    patch({ conditions: next });
+                  }}
+                >
+                  {OPS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </Select>
+                <Input
+                  className="flex-1"
+                  value={String(c.value)}
+                  onChange={(e) => {
+                    const next = [...draft.conditions];
+                    next[i] = { ...c, value: e.target.value };
+                    patch({ conditions: next });
+                  }}
+                  placeholder="value"
+                />
+              </>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -2113,21 +2143,15 @@ function AccountsOverflow({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  useEscape(open ? () => setOpen(false) : null);
 
   useEffect(() => {
     if (!open) return;
     const onDocClick = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("mousedown", onDocClick);
-    document.addEventListener("keydown", onEsc);
-    return () => {
-      document.removeEventListener("mousedown", onDocClick);
-      document.removeEventListener("keydown", onEsc);
-    };
+    return () => document.removeEventListener("mousedown", onDocClick);
   }, [open]);
 
   return (

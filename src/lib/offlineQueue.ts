@@ -22,6 +22,8 @@ export interface QueueIO<Config> {
   /** Returns the new entry's id; later entries get higher ids. */
   add: (accountId: number, action: MailAction, notBefore?: number) => Promise<number>;
   remove: (id: number) => Promise<void>;
+  /** Changes when a held entry is released. */
+  setDeadline: (id: number, notBefore: number) => Promise<void>;
   perform: (config: Config, action: MailAction, uidValidity: number | null) => Promise<void>;
   isOnline: () => boolean;
   now: () => number;
@@ -40,6 +42,8 @@ export function createQueue<Config>(io: QueueIO<Config>) {
   // Entries whose submit() is still waiting, and refusals to hand back to it.
   const awaited = new Set<number>();
   const refused = new Map<number, unknown>();
+  // A flush lists entries before sending them, so it's told what was cancelled since.
+  const cancelled = new Set<number>();
 
   // One flush at a time per account, so a replay never overtakes a newer one.
   function inOrder<T>(accountId: number, task: () => Promise<T>): Promise<T> {
@@ -53,6 +57,7 @@ export function createQueue<Config>(io: QueueIO<Config>) {
       for (const item of await io.list(accountId)) {
         // Later changes wait behind a held one, so the order is kept.
         if (!io.isOnline() || (item.notBefore ?? 0) > io.now()) break;
+        if (cancelled.has(item.id)) continue;
         try {
           await io.perform(config, item.action, item.uidValidity);
         } catch (error) {
@@ -102,17 +107,30 @@ export function createQueue<Config>(io: QueueIO<Config>) {
     return id;
   }
 
-  /** Drops held changes. False if any had already been released to be sent. */
-  async function cancel(accountId: number, ids: number[]): Promise<boolean> {
-    const held = (await io.list(accountId)).filter(
-      (q) => ids.includes(q.id) && (q.notBefore ?? 0) > io.now(),
-    );
-    for (const item of held) await io.remove(item.id);
-    io.changed();
-    return held.length === ids.length;
+  /** Releases held changes together, `ms` from now. */
+  async function release(ids: number[], ms: number): Promise<void> {
+    const at = io.now() + ms;
+    for (const id of ids) await io.setDeadline(id, at);
   }
 
-  return { submit, flush, hold, cancel };
+  /**
+   * Drops held changes, all or none: if any has already been released to be
+   * sent, the rest still go too, so both ends stay in step.
+   */
+  async function cancel(held: Array<{ accountId: number; id: number }>): Promise<boolean> {
+    const waiting = new Map<number, number>();
+    for (const accountId of new Set(held.map((h) => h.accountId))) {
+      for (const q of await io.list(accountId)) waiting.set(q.id, q.notBefore ?? 0);
+    }
+    const now = io.now();
+    if (!held.every((h) => (waiting.get(h.id) ?? 0) > now)) return false;
+    for (const h of held) cancelled.add(h.id);
+    for (const h of held) await io.remove(h.id);
+    io.changed();
+    return true;
+  }
+
+  return { submit, flush, hold, release, cancel };
 }
 
 /**

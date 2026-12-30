@@ -236,7 +236,7 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
       )}
 
       {draft ? (
-        <div className="flex flex-col gap-3">
+        <div data-editing className="flex flex-col gap-3">
           <Field label="Name">
             <Input
               value={draft.name}

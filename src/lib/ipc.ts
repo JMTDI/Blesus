@@ -266,8 +266,9 @@ export const ipc = {
     invoke<string>("imap_load_attachment_b64", { config, folder, uid, index }),
   imapCreateFolder: (config: ImapConfig, name: string) =>
     invoke<void>("imap_create_folder", { config, name }),
+  /** Resolves to the folder's new path, as the server spells it. */
   imapRenameFolder: (config: ImapConfig, from: string, to: string) =>
-    invoke<void>("imap_rename_folder", { config, from, to }),
+    invoke<string>("imap_rename_folder", { config, from, to }),
   imapDeleteFolder: (config: ImapConfig, path: string) =>
     invoke<void>("imap_delete_folder", { config, path }),
 
@@ -385,6 +386,7 @@ export const ipc = {
     invoke<string>("backup_read_file", { path }),
 
   getLogsDir: () => invoke<string>("get_logs_dir"),
+  getOutgoingDir: () => invoke<string>("get_outgoing_dir"),
   getAttachmentCacheDir: () => invoke<string>("get_attachment_cache_dir"),
   attachmentCacheRead: (fileName: string) =>
     invoke<string>("attachment_cache_read", { fileName }),

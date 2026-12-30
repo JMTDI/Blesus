@@ -1,6 +1,6 @@
-import { useEffect } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { useEscape } from "@/components/ui/modal";
 
 interface Props {
   open: boolean;
@@ -23,15 +23,7 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: Props) {
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onCancel();
-      if (e.key === "Enter") onConfirm();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onConfirm, onCancel]);
+  useEscape(open ? onCancel : null);
 
   if (!open) return null;
 
@@ -81,14 +73,16 @@ export function ConfirmDialog({
             </p>
           </div>
         </div>
+        {/* Enter presses whichever button has focus: the safe one, if it destroys. */}
         <div className="flex items-center justify-end gap-2 px-5 pb-4 pt-2">
-          <Button variant="ghost" size="sm" onClick={onCancel}>
+          <Button variant="ghost" size="sm" onClick={onCancel} autoFocus={danger}>
             {cancelLabel}
           </Button>
           <Button
             variant={danger ? "danger" : "primary"}
             size="sm"
             onClick={onConfirm}
+            autoFocus={!danger}
           >
             {confirmLabel}
           </Button>

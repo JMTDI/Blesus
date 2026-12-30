@@ -20,6 +20,7 @@ import {
   Users,
   Lock,
   AlertTriangle,
+  MoreHorizontal,
 } from "lucide-react";
 import { ipc } from "@/lib/ipc";
 import { useIsPhone } from "@/lib/phone";
@@ -33,6 +34,7 @@ import { useUiStore } from "@/stores/ui";
 import { useComposerStore } from "@/stores/composer";
 import {
   listDrafts,
+  listFoldersForAccount,
   listProtectedFolderIds,
   getFolderPasswordHash,
   setFolderPasswordHash,
@@ -46,6 +48,8 @@ import {
   type FolderContextMenuState,
 } from "@/components/layout/FolderContextMenu";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { useEscape } from "@/components/ui/modal";
+import { renamedFolderPath } from "@/components/layout/folderPath";
 import {
   FolderPasswordDialog,
   type FolderPasswordMode,
@@ -114,6 +118,7 @@ export function Sidebar() {
   const [deletingFolder, setDeletingFolder] = useState<MailFolder | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  useEscape(deletingFolder ? () => { if (!deleting) { setDeletingFolder(null); setDeleteConfirmText(""); } } : null);
   const [emptyingTrashFolder, setEmptyingTrashFolder] = useState<MailFolder | null>(null);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
 
@@ -197,15 +202,10 @@ export function Sidebar() {
     setRenamingFolderId(null);
     const trimmed = nextName.trim();
     if (!trimmed || trimmed === folder.name) return;
-    // Preserve the parent-path prefix so we only rename the leaf.
-    const lastSep = Math.max(
-      folder.path.lastIndexOf("/"),
-      folder.path.lastIndexOf("."),
-    );
-    const parentPrefix = lastSep >= 0 ? folder.path.slice(0, lastSep + 1) : "";
-    const newPath = parentPrefix + trimmed;
     try {
-      await renameFolder(folder.accountId, folder.path, newPath);
+      const rows = await listFoldersForAccount(folder.accountId);
+      const delimiter = rows.find((f) => f.id === folder.id)?.delimiter ?? null;
+      await renameFolder(folder.accountId, folder.path, renamedFolderPath(folder.path, delimiter, trimmed));
       toast.success(`Renamed to ${trimmed}`);
     } catch (err) {
       toast.error(`Rename failed: ${err}`);
@@ -247,6 +247,19 @@ export function Sidebar() {
     setPasswordMode(mode);
     setPasswordError(null);
     setPasswordLoading(false);
+  }
+
+  /** Renaming or deleting needs the password of the folder, and of any locked folder inside it. */
+  async function unlockedFor(folder: MailFolder): Promise<boolean> {
+    const rows = await listFoldersForAccount(folder.accountId);
+    const delimiter = rows.find((f) => f.id === folder.id)?.delimiter;
+    const locked = accountFolders.find((f) =>
+      (f.id === folder.id || (delimiter && f.path.startsWith(folder.path + delimiter))) &&
+      protectedFolderIds.has(f.id) && !unlockedFolderIds.has(f.id));
+    if (!locked) return true;
+    setPendingNavFolderId(null);
+    openPasswordDialog(locked, "unlock");
+    return false;
   }
 
   async function handlePasswordSubmit(password: string) {
@@ -386,30 +399,50 @@ export function Sidebar() {
                 protectedFolderIds.has(folder.id) &&
                 !unlockedFolderIds.has(folder.id);
               return (
-                <NavItem
-                  key={folder.id}
-                  icon={<Icon size={15} />}
-                  label={folder.name}
-                  badge={folder.specialUse === "drafts" ? (localDraftCount || undefined) : (folder.unreadCount || undefined)}
-                  active={folder.id === activeFolderId && !starredView && !showAll}
-                  collapsed={sidebarCollapsed}
-                  lockIcon={isLocked}
-                  onClick={() => {
-                    setListQuery("");
-                    if (isLocked) {
-                      setPendingNavFolderId(folder.id);
-                      openPasswordDialog(folder, "unlock");
-                    } else {
-                      setStarredView(false);
-                      setAllInboxes(false);
-                      setActiveFolder(folder.id);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setMenu({ folder, x: e.clientX, y: e.clientY });
-                  }}
-                />
+                <div key={folder.id} className="relative">
+                  <NavItem
+                    icon={<Icon size={15} />}
+                    label={folder.name}
+                    badge={folder.specialUse === "drafts" ? (localDraftCount || undefined) : (folder.unreadCount || undefined)}
+                    active={folder.id === activeFolderId && !starredView && !showAll}
+                    collapsed={sidebarCollapsed}
+                    lockIcon={isLocked}
+                    onClick={() => {
+                      setListQuery("");
+                      if (isLocked) {
+                        setPendingNavFolderId(folder.id);
+                        openPasswordDialog(folder, "unlock");
+                      } else {
+                        setStarredView(false);
+                        setAllInboxes(false);
+                        setActiveFolder(folder.id);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenu({ folder, x: e.clientX, y: e.clientY });
+                    }}
+                  />
+                  {/* Touch screens may have no right-click: iOS has none. */}
+                  {!sidebarCollapsed && (
+                    <button
+                      type="button"
+                      aria-label={`Actions for ${folder.name}`}
+                      onClick={(e) => {
+                        const at = e.currentTarget.getBoundingClientRect();
+                        // The menu is opened at a point, so keep it on screen.
+                        setMenu({
+                          folder,
+                          x: Math.max(8, Math.min(at.left, window.innerWidth - 200)),
+                          y: Math.max(8, Math.min(at.bottom, window.innerHeight - 220)),
+                        });
+                      }}
+                      className="hidden pointer-coarse:flex absolute right-7 top-0 h-full w-9 items-center justify-center text-muted"
+                    >
+                      <MoreHorizontal size={15} />
+                    </button>
+                  )}
+                </div>
               );
             })}
 
@@ -525,8 +558,8 @@ export function Sidebar() {
         <FolderContextMenu
           state={menu}
           onClose={() => setMenu(null)}
-          onRequestRename={(f) => setRenamingFolderId(f.id)}
-          onRequestDelete={(f) => { setDeletingFolder(f); setDeleteConfirmText(""); }}
+          onRequestRename={(f) => void unlockedFor(f).then((ok) => { if (ok) setRenamingFolderId(f.id); })}
+          onRequestDelete={(f) => void unlockedFor(f).then((ok) => { if (ok) { setDeletingFolder(f); setDeleteConfirmText(""); } })}
           onRequestEmptyTrash={(f) => setEmptyingTrashFolder(f)}
           isPasswordProtected={protectedFolderIds.has(menu.folder.id)}
           isUnlocked={unlockedFolderIds.has(menu.folder.id)}
@@ -584,7 +617,6 @@ export function Sidebar() {
                 value={deleteConfirmText}
                 onChange={(e) => setDeleteConfirmText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") { setDeletingFolder(null); setDeleteConfirmText(""); }
                   if (e.key === "Enter" && deleteConfirmText === deletingFolder.name && !deleting) void confirmDelete();
                 }}
                 className="w-full rounded-md border px-3 py-1.5 text-[13px] outline-none"

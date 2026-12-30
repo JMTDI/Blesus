@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import { save, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
-import { tempDir } from "@tauri-apps/api/path";
+import { outgoingFolder } from "@/lib/outgoingFolder";
 import { cn } from "@/lib/cn";
 import { BLOCK_REMOTE_META } from "@/lib/remoteContent";
 import { printPage } from "@/lib/printPage";
@@ -45,6 +45,8 @@ import { loadAttachmentB64 } from "@/lib/attachmentCache";
 import { useAttachmentPreviewStore } from "@/stores/attachmentPreview";
 import type { PreviewTrack } from "@/stores/attachmentPreview";
 import { useImageGalleryStore } from "@/stores/imageGallery";
+import { useEscape } from "@/components/ui/modal";
+import { unusedName } from "@/components/mail/fileNames";
 
 // JBig2 / OpenJPEG WASM base directory. Files are copied to public/pdfjs-wasm/
 // at build time so Vite serves them as static assets at a stable URL.
@@ -263,7 +265,7 @@ function AnnotationLayer({
   const [textPos,  setTextPos]  = useState<{ x: number; y: number; sx: number; sy: number } | null>(null);
   const [_textVal,  setTextVal]  = useState("");
 
-  function coords(e: React.MouseEvent): { x: number; y: number } {
+  function coords(e: React.PointerEvent): { x: number; y: number } {
     const svg = svgRef.current!;
     const pt  = svg.createSVGPoint();
     pt.x = e.clientX; pt.y = e.clientY;
@@ -273,8 +275,9 @@ function AnnotationLayer({
     return { x: p.x / coordScale, y: p.y / coordScale };
   }
 
-  function onDown(e: React.MouseEvent<SVGSVGElement>) {
-    if (e.button !== 0) return;
+  function onDown(e: React.PointerEvent<SVGSVGElement>) {
+    // A second finger doesn't start another stroke.
+    if (e.button !== 0 || !e.isPrimary) return;
     if (tool === "text") {
       e.preventDefault(); e.stopPropagation();
       const { x, y } = coords(e);
@@ -287,8 +290,13 @@ function AnnotationLayer({
       inp.placeholder = "Type, then Enter";
       inp.style.cssText = `display:block;width:240px;font-size:${fsNum}px;font-family:${fontFamily};color:${color};background:transparent;outline:none;border:none;padding:2px 4px;`;
       wrap.appendChild(inp);
+      // Escape here drops the text box, not the whole viewer.
+      wrap.dataset.ownEscape = "";
       document.body.appendChild(wrap);
-      const cleanup = () => { wrap.remove(); document.removeEventListener("mousedown", offClick, true); };
+      // Phones only bring up the keyboard for a focus made during the touch.
+      inp.focus();
+      // Pointer events: a touch on the drawing sends no "mousedown".
+      const cleanup = () => { wrap.remove(); document.removeEventListener("pointerdown", offClick, true); };
       const commit = () => {
         const val = inp.value;
         if (val && val.trim()) {
@@ -296,19 +304,21 @@ function AnnotationLayer({
         }
         cleanup();
       };
-      const offClick = (ev: MouseEvent) => { if (!wrap.contains(ev.target as Node)) commit(); };
+      const offClick = (ev: PointerEvent) => { if (!wrap.contains(ev.target as Node)) commit(); };
       inp.addEventListener("keydown", (ev) => {
         ev.stopPropagation();
         if (ev.key === "Enter") { ev.preventDefault(); commit(); }
         else if (ev.key === "Escape") { ev.preventDefault(); cleanup(); }
       });
       // Defer the outside-click handler so the originating click doesn't immediately close it.
-      setTimeout(() => document.addEventListener("mousedown", offClick, true), 0);
+      setTimeout(() => document.addEventListener("pointerdown", offClick, true), 0);
       // Multiple focus attempts to win against WebView2's focus races.
       [0, 30, 100, 250].forEach(ms => setTimeout(() => inp.focus(), ms));
       return;
     }
     e.preventDefault(); e.stopPropagation();
+    // The stroke keeps coming here when it leaves the page or picture.
+    e.currentTarget.setPointerCapture(e.pointerId);
     drawing.current = true;
     const { x, y } = coords(e);
     if (tool === "pen") {
@@ -328,8 +338,8 @@ function AnnotationLayer({
     }
   }
 
-  function onMove(e: React.MouseEvent<SVGSVGElement>) {
-    if (!drawing.current || !preview) return;
+  function onMove(e: React.PointerEvent<SVGSVGElement>) {
+    if (!e.isPrimary || !drawing.current || !preview) return;
     const { x, y } = coords(e);
     if      (preview.type === "pen")           { penPath.current += ` L${x.toFixed(1)},${y.toFixed(1)}`; setPreview({ ...preview, d: penPath.current }); }
     else if (preview.type === "highlight-pen") { penPath.current += ` L${x.toFixed(1)},${y.toFixed(1)}`; setPreview({ ...preview, d: penPath.current }); }
@@ -394,7 +404,7 @@ const inner = <><AnnotShapes shapes={shapes} />{preview && <AnnotShapes shapes={
         style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", overflow: "visible",
           cursor: tool === "text" ? "text" : "crosshair", touchAction: "none",
           letterSpacing: "normal", wordSpacing: "normal", lineHeight: "normal", ...style }}
-        onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp} onMouseLeave={onUp}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
       >
         {coordScale !== 1 ? <g transform={`scale(${coordScale})`}>{inner}</g> : inner}
       </svg>
@@ -634,7 +644,7 @@ const PdfPage = forwardRef<HTMLDivElement, {
           if (track) {
             const cached = await getOcrCache(
               track.accountId, track.uid,
-              track.attachment.index, pageNum,
+              track.attachment.index, pageNum, track.folderPath,
             ).catch(() => null);
             if (cached) {
               // Cached coords are normalised to scale-1.0 (PDF units); scale up to current display px
@@ -679,7 +689,7 @@ const PdfPage = forwardRef<HTMLDivElement, {
             if (track) {
               setOcrCache(
                 track.accountId, track.uid,
-                track.attachment.index, pageNum, normalizedWords,
+                track.attachment.index, pageNum, normalizedWords, undefined, track.folderPath,
               ).catch(() => {});
             }
             // Scale up to current display px
@@ -992,6 +1002,9 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
   const wheelAccum = useRef(0);
   const wheelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // So the arrow keys scroll the pages.
+  useEffect(() => scrollRef.current?.focus({ preventScroll: true }), []);
+
   // Ctrl+scroll to zoom — accumulate deltas then commit after a short pause
   // to avoid firing a new PDF render for every individual wheel tick.
   useEffect(() => {
@@ -1039,7 +1052,10 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
     setPdfAnnotations(prev => ({ ...prev, [page]: (prev[page] ?? []).slice(0, -1) }));
   }
 
+  /** The fields as the file has them. */
+  const formDefaults = useRef<Record<string, string | boolean>>({});
   const handleInitField = useCallback((name: string, defaultValue: string | boolean) => {
+    if (!(name in formDefaults.current)) formDefaults.current[name] = defaultValue;
     setFormValues(prev => (name in prev ? prev : { ...prev, [name]: defaultValue }));
   }, []);
   const handleFieldChange = useCallback((name: string, value: string | boolean) => {
@@ -1243,12 +1259,23 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
     })().catch(() => {});
   }
 
-  async function handleDownloadPdf() {
-    if (!pdf) return;
+  /** Whether something was drawn or a field changed. */
+  function isEdited(): boolean {
+    const defaults = formDefaults.current;
+    return (
+      Object.values(pdfAnnotations).some((a) => a.length > 0) ||
+      Object.keys({ ...defaults, ...formValues }).some((name) => (formValues[name] || "") !== (defaults[name] || ""))
+    );
+  }
+
+  /**
+   * The file exactly as it came, so that signatures and text survive. Only an
+   * edited one is redrawn, as pictures of its pages.
+   */
+  async function documentBytes(): Promise<Uint8Array | null> {
+    if (!pdf) return null;
+    if (!isEdited()) return b64ToBytes(b64Data);
     const PRINT_SCALE = 2;
-    const defaultName = (track?.attachment.filename ?? "document").replace(/\.pdf$/i, "") + "-annotated.pdf";
-    const destPath = await save({ defaultPath: defaultName, title: "Save annotated PDF", filters: [{ name: "PDF", extensions: ["pdf"] }] });
-    if (!destPath) return;
     const pageCanvases: { canvas: HTMLCanvasElement; vp: { width: number; height: number } }[] = [];
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
@@ -1299,9 +1326,9 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
       if (pageAnn.length > 0) drawAnnotOnCanvas(ctx, pageAnn, PRINT_SCALE, PRINT_SCALE);
       pageCanvases.push({ canvas, vp: { width: vp.width, height: vp.height } });
     }
-    if (pageCanvases.length === 0) return;
+    if (pageCanvases.length === 0) return null;
     const first = pageCanvases[0];
-    if (!first) return;
+    if (!first) return null;
     const orientation = first.vp.width > first.vp.height ? "landscape" : "portrait";
     const { default: jsPDF } = await import("jspdf");
     const doc = new jsPDF({ orientation, unit: "px", format: [first.vp.width, first.vp.height], compress: true });
@@ -1309,11 +1336,25 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
       if (idx > 0) doc.addPage([vp.width, vp.height], vp.width > vp.height ? "landscape" : "portrait");
       doc.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, vp.width, vp.height);
     });
+    return new Uint8Array(doc.output("arraybuffer") as ArrayBuffer);
+  }
+
+  /** The name to give what `documentBytes` returns. */
+  function documentName(): string {
+    const rawName = track?.attachment.filename ?? "document.pdf";
+    return isEdited() ? rawName.replace(/\.pdf$/i, "") + "-annotated.pdf" : rawName;
+  }
+
+  async function handleDownloadPdf() {
+    if (!pdf) return;
     try {
-      await writeFile(destPath, new Uint8Array(doc.output("arraybuffer") as ArrayBuffer));
-      console.log("[PDF download] saved to", destPath);
+      const destPath = await save({ defaultPath: documentName(), title: "Save PDF", filters: [{ name: "PDF", extensions: ["pdf"] }] });
+      if (!destPath) return;
+      const bytes = await documentBytes();
+      if (bytes) await writeFile(destPath, bytes);
     } catch (e) {
-      console.error("[PDF download] writeFile failed:", e);
+      console.error("[PDF download] failed:", e);
+      toast.error(`Couldn't save the PDF: ${String(e)}`);
     }
   }
 
@@ -1321,76 +1362,12 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
     if (!pdf || attachBusy) return;
     setAttachBusy(true);
     try {
-      const PRINT_SCALE = 2;
-      const rawName = track?.attachment.filename ?? "document.pdf";
-      const baseName = rawName.replace(/\.pdf$/i, "");
-      const hasAnnotations = Object.values(pdfAnnotations).some((a) => a.length > 0);
-      const filename = hasAnnotations ? baseName + "-annotated.pdf" : rawName;
-      const pageCanvases: { canvas: HTMLCanvasElement; vp: { width: number; height: number } }[] = [];
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const vp = page.getViewport({ scale: PRINT_SCALE });
-        const canvas = document.createElement("canvas");
-        canvas.width = vp.width; canvas.height = vp.height;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) continue;
-        await page.render({ canvasContext: ctx, viewport: vp, annotationMode: 0, canvas }).promise;
-        if (hasForm && Object.keys(formValues).length > 0) {
-          const pageAnnotations = await page.getAnnotations();
-          for (const ann of pageAnnotations as any[]) {
-            if (ann.subtype !== "Widget" || ann.hidden || !ann.fieldName) continue;
-            const fv = formValues[ann.fieldName];
-            if (fv === undefined || fv === "" || fv === false) continue;
-            if (!Array.isArray(ann.rect) || ann.rect.length < 4) continue;
-            const t = vp.transform;
-            const sx1 = (ann.rect[0] ?? 0) * (t[0] ?? 1) + (ann.rect[1] ?? 0) * (t[2] ?? 0) + (t[4] ?? 0);
-            const sy1 = (ann.rect[0] ?? 0) * (t[1] ?? 0) + (ann.rect[1] ?? 0) * (t[3] ?? 1) + (t[5] ?? 0);
-            const sx2 = (ann.rect[2] ?? 0) * (t[0] ?? 1) + (ann.rect[3] ?? 0) * (t[2] ?? 0) + (t[4] ?? 0);
-            const sy2 = (ann.rect[2] ?? 0) * (t[1] ?? 0) + (ann.rect[3] ?? 0) * (t[3] ?? 1) + (t[5] ?? 0);
-            const fl = Math.min(sx1, sx2); const ft = Math.min(sy1, sy2);
-            const fw = Math.abs(sx2 - sx1); const fh = Math.abs(sy2 - sy1);
-            ctx.save(); ctx.fillStyle = "#111"; ctx.textBaseline = "middle";
-            if (ann.fieldType === "Tx") {
-              ctx.font = `${Math.min(fh * 0.65, 13 * PRINT_SCALE)}px Arial`;
-              ctx.fillText(String(fv), fl + 3, ft + fh / 2, fw - 6);
-            } else if (ann.fieldType === "Btn") {
-              if ((ann.checkBox && fv === true) || (!ann.radioButton && !ann.checkBox && fv === true)) {
-                ctx.font = `${Math.min(fh * 0.8, 14 * PRINT_SCALE)}px Arial`;
-                ctx.textAlign = "center";
-                ctx.fillText("\u2713", fl + fw / 2, ft + fh / 2);
-              } else if (ann.radioButton && fv === ann.buttonValue) {
-                ctx.beginPath();
-                ctx.arc(fl + fw / 2, ft + fh / 2, Math.min(fw, fh) * 0.28, 0, Math.PI * 2);
-                ctx.fill();
-              }
-            } else if (ann.fieldType === "Ch") {
-              const opt = (ann.options ?? []).find((o: any) => o.exportValue === fv);
-              const label = opt?.displayValue ?? String(fv);
-              ctx.font = `${Math.min(fh * 0.65, 13 * PRINT_SCALE)}px Arial`;
-              ctx.fillText(label, fl + 3, ft + fh / 2, fw - 6);
-            }
-            ctx.restore();
-          }
-        }
-        const pageAnn = pdfAnnotations[i] ?? [];
-        if (pageAnn.length > 0) drawAnnotOnCanvas(ctx, pageAnn, PRINT_SCALE, PRINT_SCALE);
-        pageCanvases.push({ canvas, vp: { width: vp.width, height: vp.height } });
-      }
-      if (pageCanvases.length === 0) return;
-      const first = pageCanvases[0];
-      if (!first) return;
-      const orientation = first.vp.width > first.vp.height ? "landscape" : "portrait";
-      const { default: jsPDF } = await import("jspdf");
-      const doc = new jsPDF({ orientation, unit: "px", format: [first.vp.width, first.vp.height], compress: true });
-      pageCanvases.forEach(({ canvas, vp }, idx) => {
-        if (idx > 0) doc.addPage([vp.width, vp.height], vp.width > vp.height ? "landscape" : "portrait");
-        doc.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, vp.width, vp.height);
-      });
-      const tmp = await tempDir();
-      const sep = tmp.endsWith("/") || tmp.endsWith("\\") ? "" : "/";
+      const filename = documentName();
+      const bytes = await documentBytes();
+      if (!bytes) return;
       const safeName = filename.replace(/[/\\:*?"<>|]/g, "_");
-      const destPath = `${tmp}${sep}blesus-${Date.now()}-${safeName}`;
-      await writeFile(destPath, new Uint8Array(doc.output("arraybuffer") as ArrayBuffer));
+      const destPath = `${await outgoingFolder()}blesus-${Date.now()}-${safeName}`;
+      await writeFile(destPath, bytes);
       const att: OutgoingAttachment = { filename, path: destPath, contentType: "application/pdf" };
       if (target === "thread") {
         if (composerOpen) {
@@ -1420,6 +1397,7 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
     setNumPages(0);
     setPdfError(null);
     setFormValues({});
+    formDefaults.current = {};
     setHasForm(false);
     const bytes = b64ToBytes(b64Data);
     console.log(`[PDF] loading ${bytes.length} bytes`);
@@ -1462,7 +1440,7 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
             // Image-only PDF: try OCR cache
             const cached = await getOcrCache(
               track.accountId, track.uid,
-              track.attachment.index, idx + 1,
+              track.attachment.index, idx + 1, track.folderPath,
             ).catch(() => null);
             if (cached && cached.length > 0) {
               fullText = cached.map((w) => w.text).join(" ");
@@ -1693,7 +1671,8 @@ export function PdfViewer({ b64Data, track, initialScale = 1.3 }: { b64Data: str
         {/* Pages scroll area */}
         <div
           ref={scrollRef}
-          className="flex-1 overflow-auto p-6 flex flex-col items-center gap-6"
+          tabIndex={-1}
+          className="flex-1 overflow-auto p-6 flex flex-col items-center gap-6 outline-none"
           style={{ background: "#1a1a1a" }}
           onContextMenu={(e) => e.preventDefault()}
         >
@@ -2166,6 +2145,9 @@ export function AttachmentPreviewModal() {
         attachment.index,
         destPath,
       );
+    } catch (e) {
+      console.error("[download attachment] failed:", e);
+      toast.error(`Download failed: ${String(e)}`);
     } finally {
       setDownloading(false);
     }
@@ -2180,10 +2162,8 @@ export function AttachmentPreviewModal() {
       const account = await getAccount(accountId);
       if (!account) throw new Error(`Account ${accountId} not found`);
       const secrets = await getAccountSecrets(accountId);
-      const tmp = await tempDir();
-      const sep = tmp.endsWith("/") || tmp.endsWith("\\") ? "" : "/";
       const safeName = filename.replace(/[/\\:*?"<>|]/g, "_");
-      const destPath = `${tmp}${sep}blesus-${Date.now()}-${attachment.index}-${safeName}`;
+      const destPath = `${await outgoingFolder()}blesus-${Date.now()}-${attachment.index}-${safeName}`;
       await ipc.imapSaveAttachment(
         {
           host: account.imap_host,
@@ -2207,14 +2187,14 @@ export function AttachmentPreviewModal() {
     }
   }
 
+  useEscape(track ? close : null);
+
+  // Keys go to the viewer, not to whatever behind opened it.
+  const panelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!track) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") close();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [track, close]);
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) panel.focus();
+  }, [track]);
 
   if (!track) return null;
 
@@ -2260,7 +2240,12 @@ export function AttachmentPreviewModal() {
       />
       {/* Panel — 92% of viewport */}
       <div
-        className="relative z-10 flex flex-col rounded-xl overflow-hidden shadow-2xl"
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={filename}
+        tabIndex={-1}
+        className="relative z-10 flex flex-col rounded-xl overflow-hidden shadow-2xl outline-none"
         style={{
           width: "92vw",
           height: "92vh",
@@ -2534,14 +2519,20 @@ export function ImageGalleryModal() {
     if (!session) return;
     function onKey(e: KeyboardEvent) {
       if ((e.target as HTMLElement)?.tagName === "TEXTAREA" || (e.target as HTMLElement)?.tagName === "INPUT") return;
-      if (e.key === "Escape") handleClose();
-      else if (e.key === "ArrowLeft" && index > 0) setIndex(index - 1);
+      if (e.key === "ArrowLeft" && index > 0) setIndex(index - 1);
       else if (e.key === "ArrowRight" && index < total - 1) setIndex(index + 1);
       else if (e.key === "f" || e.key === "F") toggleGalleryFullscreen();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [session, index, total, close, setIndex]);
+
+  useEscape(session ? handleClose : null);
+  // Keys go to the viewer, not to whatever behind opened it.
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) panel.focus();
+  }, [session !== null]);
 
   // Reset zoom/pan when switching images
   useEffect(() => {
@@ -2579,8 +2570,8 @@ export function ImageGalleryModal() {
       setDlBusy(true);
       const cfg = await buildImapConfig();
       await ipc.imapSaveAttachment(cfg, session.folderPath, session.uid, current.index, destPath);
-    } catch {
-      // silent
+    } catch (e) {
+      toast.error(`Download failed: ${String(e)}`);
     } finally {
       setDlBusy(false);
     }
@@ -2596,13 +2587,14 @@ export function ImageGalleryModal() {
       const cfg = await buildImapConfig();
       const dirStr = dir as string;
       const sep = dirStr.includes("\\") ? "\\" : "/";
+      const taken = new Set<string>();
       for (const att of attachments) {
-        const filename = att.filename ?? `image-${att.index + 1}`;
+        const filename = unusedName(att.filename ?? `image-${att.index + 1}`, taken);
         await ipc.imapSaveAttachment(cfg, session.folderPath, session.uid, att.index, `${dirStr}${sep}${filename}`);
         setDlAllDone((n) => n + 1);
       }
-    } catch {
-      // silent
+    } catch (e) {
+      toast.error(`Not all images were saved: ${String(e)}`);
     } finally {
       setDlAllBusy(false);
       setDlAllDone(0);
@@ -2631,26 +2623,26 @@ export function ImageGalleryModal() {
     const ext = (current?.filename ?? "").match(/\.(png|gif|webp|bmp)$/i) ? RegExp.$1.toLowerCase() : "png";
     const baseName = (current?.filename ?? `image-${index + 1}`).replace(/\.[^.]+$/, "");
     const defaultName = baseName + "-annotated." + ext;
-    const destPath = await save({ defaultPath: defaultName, title: "Save annotated image", filters: [{ name: "Image", extensions: ["png", "jpg", "jpeg"] }] });
-    if (!destPath) return;
-    const img = new Image();
-    img.src = mainSrc;
-    await new Promise<void>((res) => { img.onload = () => res(); img.onerror = () => res(); });
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.drawImage(img, 0, 0);
-    if (currentAnn.length > 0 && imgRenderedSize) {
-      drawAnnotOnCanvas(ctx, currentAnn, img.naturalWidth / imgRenderedSize.w, img.naturalHeight / imgRenderedSize.h);
-    }
-    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
-    if (!blob) return;
     try {
+      const destPath = await save({ defaultPath: defaultName, title: "Save annotated image", filters: [{ name: "Image", extensions: ["png", "jpg", "jpeg"] }] });
+      if (!destPath) return;
+      const img = new Image();
+      img.src = mainSrc;
+      await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error("the image can't be read")); });
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("the image is too large to redraw");
+      ctx.drawImage(img, 0, 0);
+      if (currentAnn.length > 0 && imgRenderedSize) {
+        drawAnnotOnCanvas(ctx, currentAnn, img.naturalWidth / imgRenderedSize.w, img.naturalHeight / imgRenderedSize.h);
+      }
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
+      if (!blob) throw new Error("the image is too large to redraw");
       await writeFile(destPath, new Uint8Array(await blob.arrayBuffer()));
-      console.log("[Image download] saved to", destPath);
     } catch (e) {
-      console.error("[Image download] writeFile failed:", e);
+      console.error("[Image download] failed:", e);
+      toast.error(`Couldn't save the image: ${String(e)}`);
     }
   }
 
@@ -2698,10 +2690,8 @@ export function ImageGalleryModal() {
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       }
 
-      const tmp = await tempDir();
-      const sep = tmp.endsWith("/") || tmp.endsWith("\\") ? "" : "/";
       const safeName = filename.replace(/[/\\:*?"<>|]/g, "_");
-      const destPath = `${tmp}${sep}blesus-${Date.now()}-${safeName}`;
+      const destPath = `${await outgoingFolder()}blesus-${Date.now()}-${safeName}`;
       await writeFile(destPath, bytes);
       const att: OutgoingAttachment = { filename, path: destPath, contentType };
       if (target === "thread") {
@@ -2765,7 +2755,11 @@ export function ImageGalleryModal() {
       {/* Panel */}
       <div
         ref={panelRef}
-        className="relative z-10 flex flex-col overflow-hidden shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label={display}
+        tabIndex={-1}
+        className="relative z-10 flex flex-col overflow-hidden shadow-2xl outline-none"
         style={{
           width: galleryFullscreen ? "100vw" : "92vw",
           height: galleryFullscreen ? "100vh" : "92vh",

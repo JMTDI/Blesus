@@ -1113,10 +1113,11 @@ function BulkActionBar({ count }: { count: number }) {
     await archiveMany(ids);
   }
   // In Trash and Junk, "trash" means gone for good.
-  function deletesForGood() {
+  const inSpam = () => {
     const { folders, activeFolderId } = useAccountsStore.getState();
-    return isInTrashFolder() || folders.find((f) => f.id === activeFolderId)?.specialUse === "spam";
-  }
+    return folders.find((f) => f.id === activeFolderId)?.specialUse === "spam";
+  };
+  const deletesForGood = () => isInTrashFolder() || inSpam();
   const [confirmDelete, setConfirmDelete] = useState(false);
   async function runTrash() {
     const ids = [...selectedIds];
@@ -1131,7 +1132,8 @@ function BulkActionBar({ count }: { count: number }) {
     }
   }
   function askThenTrash() {
-    if (selectedIds.length > 1 && deletesForGood()) setConfirmDelete(true);
+    // "Trash" doesn't sound final, so Junk always asks.
+    if (inSpam() || (selectedIds.length > 1 && deletesForGood())) setConfirmDelete(true);
     else void runTrash();
   }
   async function runStar() {
@@ -1147,7 +1149,7 @@ function BulkActionBar({ count }: { count: number }) {
     await mergeThreads(primaryId!, secondaryIds);
   }
 
-  const inTrash = isInTrashFolder();
+  const inTrash = deletesForGood();
 
   return (
     <div
@@ -1180,7 +1182,7 @@ function BulkActionBar({ count }: { count: number }) {
       <ConfirmDialog
         open={confirmDelete}
         title="Delete permanently"
-        message={`Delete ${count} conversations for good? This can't be undone.`}
+        message={`Delete ${count === 1 ? "this conversation" : `${count} conversations`} for good? This can't be undone.`}
         confirmLabel="Delete"
         danger
         onConfirm={() => {
@@ -1288,7 +1290,7 @@ function DraftRow({ draft, onClick, onDelete }: { draft: StoredDraft; onClick: (
         onClick={(e) => { e.stopPropagation(); onDelete(); }}
         title="Delete draft"
         aria-label="Delete draft"
-        className="absolute right-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 phone:opacity-100 flex h-7 w-7 items-center justify-center rounded-md text-muted hover:text-[color:var(--color-danger)] hover:bg-hover transition-all"
+        className="absolute right-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 phone:opacity-100 [@media(hover:none)]:opacity-100 flex h-7 w-7 items-center justify-center rounded-md text-muted hover:text-[color:var(--color-danger)] hover:bg-hover transition-all"
       >
         <Trash2 size={14} />
       </button>
@@ -1611,6 +1613,8 @@ function NormalThreadList(props: NormalThreadListProps) {
     autoPageHalted, resumeAutoPage, starred,
   } = props;
   const toggleStar = useThreadsStore((s) => s.toggleStar);
+  /** A Junk row waiting for a yes before it's deleted for good. */
+  const [askDelete, setAskDelete] = useState<Thread | null>(null);
 
   /** Runs a row's button on its own email, whatever folder that is in. */
   const act = (thread: Thread, action: (id: number) => unknown) => {
@@ -1745,6 +1749,12 @@ function NormalThreadList(props: NormalThreadListProps) {
             onToggleStar={() => void toggleStar(thread.id, starred ? thread : undefined)}
             onArchive={() => { selectThread(null); act(thread, archiveThread); }}
             onTrash={() => {
+              // Junk has no way back, and the list's button doesn't look final.
+              const folder = useAccountsStore.getState().folders.find((f) => f.id === thread.folderId);
+              if (folder?.specialUse === "spam") {
+                setAskDelete(thread);
+                return;
+              }
               selectThread(null);
               // In Starred each email's own folder says whether this is for good.
               act(thread, isTrash && !starred ? permanentDeleteThread : trashThread);
@@ -1823,15 +1833,32 @@ function NormalThreadList(props: NormalThreadListProps) {
   }
 
   return (
-    <Virtuoso<NormalRow>
-      ref={list}
-      scrollerRef={(el) => { scroller.current = el as HTMLElement | null; }}
-      style={{ flex: 1 }}
-      data={rows}
-      computeItemKey={computeItemKey}
-      itemContent={renderRow}
-      increaseViewportBy={400}
-      components={virtuosoComponents}
-    />
+    <>
+      <Virtuoso<NormalRow>
+        ref={list}
+        scrollerRef={(el) => { scroller.current = el as HTMLElement | null; }}
+        style={{ flex: 1 }}
+        data={rows}
+        computeItemKey={computeItemKey}
+        itemContent={renderRow}
+        increaseViewportBy={400}
+        components={virtuosoComponents}
+      />
+      <ConfirmDialog
+        open={askDelete !== null}
+        title="Delete permanently"
+        message="Delete this conversation for good? This can't be undone."
+        confirmLabel="Delete"
+        danger
+        onConfirm={() => {
+          const thread = askDelete;
+          setAskDelete(null);
+          if (!thread) return;
+          selectThread(null);
+          act(thread, trashThread);
+        }}
+        onCancel={() => setAskDelete(null)}
+      />
+    </>
   );
 }

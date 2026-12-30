@@ -17,7 +17,8 @@ import {
   type ContactRowFull,
   type ContactGroupRow,
 } from "@/lib/db";
-import { initials } from "./shared";
+import { initials, BackToList } from "./shared";
+import { useBackButton, useIsPhone } from "@/lib/phone";
 
 const PICKER_DEBOUNCE_MS = 120;
 const PICKER_LIMIT = 20;
@@ -39,6 +40,10 @@ export function GroupsTab() {
 
   // O(1) membership lookup for picker filtering.
   const memberIds = useMemo(() => new Set(members.map((m) => m.id)), [members]);
+
+  // A phone shows the list or one group, not both.
+  const phone = useIsPhone();
+  useBackButton(phone && selected ? () => setSelected(null) : null);
 
   const loadGroups = async () => {
     const rows = await listContactGroups().catch(() => []);
@@ -130,7 +135,7 @@ export function GroupsTab() {
   return (
     <div className="flex flex-1 overflow-hidden" style={{ height: "calc(100vh - 220px)", minHeight: 400 }}>
       {/* Left panel: group list */}
-      <div className="w-[404px] shrink-0 flex flex-col border-r border-soft overflow-hidden">
+      <div className={cn("w-[404px] shrink-0 flex flex-col border-r border-soft overflow-hidden phone:w-full phone:border-r-0", phone && selected && "hidden")}>
         <div className="flex items-center gap-1 px-3 py-2.5 border-b border-soft shrink-0">
           <span className="flex-1 text-[12px] font-medium text-muted uppercase tracking-[0.06em]">
             Groups
@@ -203,7 +208,8 @@ export function GroupsTab() {
       </div>
 
       {/* Right panel: group detail */}
-      <div className="flex-1 overflow-y-auto px-8 py-6">
+      <div className={cn("flex-1 min-w-0 overflow-y-auto px-8 py-6 phone:px-4", phone && !selected && "hidden")}>
+        {phone && selected && <BackToList label="Groups" onClick={() => setSelected(null)} />}
         {!selected && (
           <div className="flex flex-col items-center justify-center h-full text-center gap-2 opacity-40">
             <Users size={32} />
@@ -339,7 +345,7 @@ export function GroupsTab() {
                     type="button"
                     title="Remove from group"
                     onClick={() => void handleRemoveMember(m)}
-                    className="opacity-0 group-hover:opacity-100 flex h-6 w-6 items-center justify-center rounded text-muted hover:text-[color:var(--color-danger)] transition-opacity"
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 flex h-6 w-6 items-center justify-center rounded text-muted hover:text-[color:var(--color-danger)] transition-opacity"
                   >
                     <UserMinus size={13} />
                   </button>

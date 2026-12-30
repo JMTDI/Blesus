@@ -50,6 +50,8 @@ async fn operations_share_connections_and_survive_a_dropped_one() {
     assert!(validity.is_some());
     assert_eq!(uids.len(), 3);
     assert!(listed.iter().all(|m| subject(m).starts_with("note ")));
+    let since = client::fetch_since(&config, inbox, uids[1], 10).await.unwrap();
+    assert!(since.len() >= 1 && since.iter().all(|m| m.uid >= uids[1] && m.date.is_some()));
 
     // Back-to-back reads on one connection must each get their own reply.
     for m in &listed {
@@ -99,6 +101,17 @@ async fn operations_share_connections_and_survive_a_dropped_one() {
     client::expunge_uids(&config, "E2eDone", &moved, None).await.unwrap();
     assert!(client::fetch_all_uids(&config, "E2eDone").await.unwrap().is_empty());
     client::delete_folder(&config, "E2eDone").await.unwrap();
+
+    // Folder names are readable to us and encoded for the server.
+    client::create_folder(&config, "E2eÉté").await.unwrap();
+    let listed = client::list_folders(&config).await.unwrap();
+    let made = listed.iter().find(|f| f.name == "E2eÉté").expect("listed by its readable name");
+    assert_eq!(made.path, "E2e&AMk-t&AOk-");
+    let renamed = client::rename_folder(&config, &made.path, "E2eR&D").await.unwrap();
+    client::move_uids(&config, inbox, &renamed, &[], None).await.unwrap();
+    assert!(client::fetch_since(&config, &renamed, 1, 10).await.unwrap().is_empty());
+    client::delete_folder(&config, &renamed).await.unwrap();
+
     assert!(client::list_folders(&config)
         .await
         .unwrap()
