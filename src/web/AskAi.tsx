@@ -5,7 +5,7 @@ import { Loader2, Sparkles } from "lucide-react";
 import { openMail } from "@/lib/openMail";
 import { addressName } from "@/lib/time";
 import { request } from "./api";
-import { askAi, type Source } from "./askAi";
+import { askAi, type Source } from "./aiAnswer";
 
 let available: Promise<boolean> | null = null;
 
