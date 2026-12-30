@@ -93,8 +93,10 @@ async fn a_database_from_an_early_release_is_repaired() {
     let db = TempDb::new("early");
     let pool = db.pool().await;
     let mut early: Vec<SqlxMigration> = as_sqlx().into_iter().filter(|m| m.version <= 8).collect();
+    // A Windows checkout has CRLF line endings.
+    let newline = if early[0].sql.contains("\r\n") { "\r\n" } else { "\n" };
     let original = early[0].sql.replace(
-        ",\n    is_imap_only INTEGER NOT NULL DEFAULT 0",
+        &format!(",{newline}    is_imap_only INTEGER NOT NULL DEFAULT 0"),
         "",
     );
     assert_ne!(original, early[0].sql);
