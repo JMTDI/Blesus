@@ -402,12 +402,19 @@ async function onStored({ accountId, folder: path, unread }: StoredEvent): Promi
 const accountIds = () =>
   useAccountsStore.getState().accounts.filter((a) => !a.isSendOnly).map((a) => a.id);
 
+/**
+ * Whether checking can wait until the app is looked at. In a browser the server
+ * keeps up meanwhile. The desktop app has nothing else, so it carries on while
+ * minimised or in the tray, or new mail in other folders goes uncounted.
+ */
+const canWait = () => __WEB__ && document.visibilityState !== "visible";
+
 export function startFolderSync(): () => void {
   let listedAt = Date.now();
   const synced = new Set<number>();
 
   function syncAll() {
-    if (document.visibilityState !== "visible" || !navigator.onLine || busy()) return;
+    if (canWait() || !navigator.onLine || busy()) return;
     for (const id of accountIds()) void syncAccount(id);
     // News from the server may have been missed while asleep.
     showStarred();
@@ -416,7 +423,7 @@ export function startFolderSync(): () => void {
   function tick() {
     syncAll();
     watch();
-    if (document.visibilityState !== "visible" || busy()) return;
+    if (canWait() || busy()) return;
     if (Date.now() - listedAt < FOLDER_LIST_EVERY_MS) return;
     listedAt = Date.now();
     // Picks up folders made, renamed or removed elsewhere.

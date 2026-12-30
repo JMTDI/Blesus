@@ -2,19 +2,25 @@
 
 Blesus in a browser, self-hosted, for several people. It shows the desktop
 app's screens and keeps each user's mail cache, settings and passwords apart.
+It lives in the same repository as the desktop app; see the
+[main README](../README.md) for how the two differ.
 
 ## Install
 
-You need a server with Docker, a domain pointing at it, and ports 80 and 443
-open (on Oracle Cloud, add them to the subnet's security list too).
+You need a Linux server with Docker, a domain pointing at it, and ports 80 and
+443 open (on Oracle Cloud, add them to the subnet's security list too). The
+extra deploy files below are written for Debian with the code in `/opt/blesus`.
 
 ```sh
-git clone <this repository> /opt/blesus
+git clone https://github.com/JMTDI/Blesus.git /opt/blesus
 cd /opt/blesus
-echo "BLESUS_DOMAIN=mail.example.com" > .env
+echo "BLESUS_DOMAIN=your-domain.example" > .env
 docker compose up -d --build
 docker compose logs blesus   # prints the link that creates the first admin
 ```
+
+The domain is only ever read from `.env`, which Git ignores. Caddy gets the
+HTTPS certificate for it by itself.
 
 To stop the containers reaching private networks, including the cloud's
 metadata service:
@@ -24,17 +30,34 @@ sudo cp deploy/blesus-firewall.service /etc/systemd/system/
 sudo systemctl enable --now blesus-firewall
 ```
 
-Update with `git pull && docker compose up -d --build`. The system's own
-updates don't reach inside the containers; to refresh those weekly (with the
-server cloned at `/opt/blesus`):
+## Update
+
+```sh
+cd /opt/blesus
+git pull
+docker compose up -d --build
+```
+
+If the server shouldn't reach out to GitHub, push to it instead. Once, on the
+server: `git config receive.denyCurrentBranch updateInstead`. Then from your
+computer, and build as above:
+
+```sh
+git push user@your-server:/opt/blesus main
+```
+
+The system's own updates don't reach inside the containers; to refresh those
+weekly:
 
 ```sh
 sudo cp deploy/blesus-update.service deploy/blesus-update.timer /etc/systemd/system/
 sudo systemctl enable --now blesus-update.timer
 ```
 
-On Debian, these also tighten SSH (keys only, no root), stop the machine
-answering local name lookups, and let security updates restart it overnight:
+## Harden
+
+These tighten SSH (keys only, no root), stop the machine answering local name
+lookups, and let security updates restart it overnight:
 
 ```sh
 sudo cp deploy/sshd.conf /etc/ssh/sshd_config.d/10-blesus.conf
@@ -98,7 +121,7 @@ sudo ssh-keygen -t ed25519 -N '' -f /var/lib/blesus-backup/ssh_key
 sudo cp deploy/github_known_hosts /var/lib/blesus-backup/known_hosts
 # Add ssh_key.pub to an empty private repository as a deploy key with write access.
 sudo cp deploy/blesus-backup.service deploy/blesus-backup.timer /etc/systemd/system/
-sudoedit /etc/systemd/system/blesus-backup.service    # BACKUP_REMOTE: your repository
+echo "BACKUP_REMOTE=git@github.com:you/your-backups.git" | sudo tee /etc/blesus-backup.env
 sudo systemctl enable --now blesus-backup.timer
 sudo systemctl start blesus-backup    # the first backup, now
 ```
@@ -139,9 +162,9 @@ data directory; devices have to turn notifications on again if it's lost.
 
 ## Phones
 
-On a phone the app shows one screen at a time, and the back button or swipe
-closes the one on top. Use the browser's **Add to Home Screen** to open it full
-screen like an app.
+On a phone the app shows one screen at a time, the back button or swipe closes
+the one on top, and a round button on the mail list starts a new email. Use the
+browser's **Add to Home Screen** to open it full screen like an app.
 
 ## Background sync
 
@@ -154,8 +177,8 @@ has used 60% of their storage. Attachments' text isn't read by the server.
 
 ## Limits
 
-- Rules run, and scheduled messages are sent, only while a tab is open.
-- Notifications appear only while a tab is open, and not at all on phones.
+- Rules run only while a tab is open. Scheduled messages are sent by the
+  server whether or not one is.
 - Outlook and Hotmail accounts can't sign in (Blesus has no OAuth).
 - Whoever runs the server can read its users' mail and passwords.
 
@@ -173,6 +196,8 @@ has used 60% of their storage. Attachments' text isn't read by the server.
 | `BLESUS_SYNC` | `0` to turn background sync off | on |
 
 ## Develop
+
+From the repository root:
 
 ```sh
 npm ci

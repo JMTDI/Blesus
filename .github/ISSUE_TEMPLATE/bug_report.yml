@@ -26,6 +26,8 @@ body:
         - Windows 11
         - Windows 10
         - Linux (specify distro in Steps)
+        - macOS
+        - Web app on a self-hosted server (name the browser in Steps)
         - Other
     validations:
       required: true

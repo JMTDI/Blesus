@@ -6,7 +6,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-Environment=BACKUP_REMOTE=git@github.com:JMTDI/Blesus-backup.git
+# BACKUP_REMOTE=git@github.com:you/your-backups.git
+EnvironmentFile=/etc/blesus-backup.env
 ExecStart=/usr/bin/python3 /opt/blesus/deploy/backup.py
 Nice=10
 IOSchedulingClass=idle

@@ -6,12 +6,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before opening, please skim the **Nevers** list in
-        [DOCUMENTATION/roadmap.md](https://github.com/JMTDI/Blesus/blob/main/DOCUMENTATION/roadmap.md)
-        and the scope rules in
-        [CONTRIBUTING.md](https://github.com/JMTDI/Blesus/blob/main/CONTRIBUTING.md).
-        Proposals for AI features, cloud sync, telemetry, calendars, or
-        tracking pixels will be closed.
+        Before opening, please check the "Out of scope" section of the
+        [README](https://github.com/JMTDI/Blesus/blob/main/README.md).
+        Proposals for cloud services, telemetry, calendars or tracking pixels
+        will be closed, as will AI that sends mail off your own machine.
 
   - type: textarea
     id: problem
@@ -40,7 +38,7 @@ body:
     attributes:
       label: Pre-submission
       options:
-        - label: I have read the project's scope rules and Nevers list.
+        - label: I have read the README's "Out of scope" section.
           required: true
         - label: I have searched existing issues and this is not a duplicate.
           required: true

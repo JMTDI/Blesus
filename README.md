@@ -1,8 +1,11 @@
 # Blesus
 
-A fast, private desktop email client for Windows, macOS, and Linux. Multi-account
-IMAP, rich composer, FTS5 full-text search, rules engine, keyboard-first. **No AI,
-no cloud, no tracking.**
+A fast, private email client. Run it as a **desktop app** on Windows, macOS or
+Linux, or **self-host it** as a web app for a few people and use it from any
+browser, including phones. Both are built from this one repository and share
+their screens and mail engine. Multi-account IMAP, rich composer, FTS5 full-text
+search, rules engine, keyboard-first. **No cloud service, no telemetry, no
+tracking.**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-24C8DB.svg)](https://tauri.app)
@@ -12,16 +15,38 @@ no cloud, no tracking.**
 
 ---
 
+## Two ways to run it
+
+| | Desktop app | Self-hosted server |
+|---|---|---|
+| Where it runs | Your computer | Your own server, in Docker |
+| Who uses it | You | You and people you invite, each kept apart |
+| Passwords are kept in | The system keychain | An encrypted file per user on the server |
+| New mail is fetched | While the app runs, also from the tray | Always, even with no browser open |
+| Scheduled send | While the app runs | Sent by the server on time |
+| Notifications | System notifications | Push notifications, including iPhone and iPad |
+| Sign-in | None; folder passwords | Accounts with two-step sign-in, app lock |
+| AI | None | Optional **Ask AI**, with a small model on your server |
+
+Get the desktop app under [Download](#download). To set up a server, follow
+**[server/README.md](server/README.md)**.
+
+---
+
 ## Features
 
+These work in both the desktop app and the web app unless marked.
+
 ### Email & IMAP
-- **Multi-account IMAP** over SSL/TLS or STARTTLS (unencrypted connections are refused)
+- **Multi-account IMAP** over SSL/TLS or STARTTLS (unencrypted connections are refused); connections are reused, so actions are quick
+- **All inboxes** — with more than one account, a combined list labelled by account (Settings → General → Combined inbox)
 - **IMAP IDLE** for real-time push updates without polling
+- **Changes made elsewhere** — new, read, starred, moved and deleted mail and new folders from other mail apps are picked up
 - **Download mail ahead** — recent messages are fetched in the background, so they open at once, can be read offline and show a preview line (can be turned off)
+- **Instant delete and archive** — the list updates at once and the server is told behind it
 - **Offline queue** — archive, delete, star and mark read without a connection; changes are sent in order once the server is reachable
 - **Undo** — take back an archive, move to Trash or move to folder for a few seconds (the Undo button, or `z`)
 - **Verification codes** — a Copy button on sign-in emails and on their notifications
-- **Notifications** — click one to open the email
 - **Threading** — automatic conversation grouping by Message-ID / In-Reply-To / References (RFC 5322); subject normalization strips Re:/Fwd:/Aw:/Sv: prefixes across 8+ languages
 - **Thread merge & split** — manually combine mis-threaded conversations or break messages out as standalone
 - **UID-based flag sync** — star, read, archive, trash propagated to the server via `UID STORE` / `UID MOVE`
@@ -33,19 +58,22 @@ no cloud, no tracking.**
 - **Resend template picker** in the composer — browse and send pre-built templates
 - Full RFC 2822 compliance (Message-ID, In-Reply-To, References, multipart MIME)
 - Multiple recipients — To / Cc / Bcc
+- **Outbox** — an email waits there until it is really sent; one that fails stays, marked, and can be edited and sent again
 - **Scheduled send** — queue a message for delivery at any future time
 - **Undo send** — configurable 0 / 5 / 10 / 30 second cancellation window
 - **Confirm before send** guard (optional modal)
 - Auto-appends to Sent folder after successful delivery
 - **Send-only accounts** — appear in the From selector without an inbox
+- **IMAP-only accounts** — receive mail but never appear as a sender
 - **Turn accounts off and on** — a switched-off account keeps its settings and mail but stops syncing and is hidden until you turn it on again
 
 ### Composer
 - **Rich text editor** (TipTap): bold, italic, underline, strikethrough, text/background color, font family, font size, headings, bullet & numbered lists, blockquotes, code blocks, horizontal rule, links, inline images
+- **Pictures in the message** — paste or drop a picture to put it in the text; take one with the camera
 - **Emoji picker**
 - **Text snippets** — save replies you type often and insert them from the toolbar
-- **Attachments** — multiple files, drag & drop, remove before send
-- **Auto-save drafts** to local database every 3 seconds; resume on reopen
+- **Attachments** — multiple files, paste or drag and drop, remove before send; forwarding keeps the original's attachments
+- **Auto-save drafts** every few seconds; a reply you closed opens again where you left it
 - **Reply / Reply All / Forward** with HTML-escaped quoting
 - Per-account **HTML signature** (auto-inserted, preserved on account switch)
 - Multiple From accounts with color indicator
@@ -53,6 +81,7 @@ no cloud, no tracking.**
 ### Full-Text Search
 - SQLite **FTS5 with trigram tokenizer** — substring matches work ("tea" finds "ocean")
 - Indexes subject, from, to, snippet, and full body text
+- **Misspellings** — a search that finds nothing is retried with words from your own mail
 - **Full-mailbox indexer** — two-phase (headers first, then bodies), cancellable at any time, shows live progress
 - **Attachment text extraction** for search: PDF text layer + OCR fallback, DOCX (Mammoth), XLSX/XLS, plain text
 - **Search** (`/`) with 150 ms debounce and result count
@@ -64,25 +93,25 @@ no cloud, no tracking.**
 - **PDF viewer** — page navigation, zoom, in-PDF text search, automatic OCR for image-only pages with word-bounding-box highlighting
 - **Audio / Video player** — seek bar, volume control, thread indicator while playing
 - **Office documents** — DOCX and XLSX rendered inline
-- **OCR engine**: Windows uses native `Windows.Media.Ocr` (no install required); macOS/Linux use Tesseract.js; results cached in the database
+- **OCR engine**: the Windows app uses native `Windows.Media.Ocr` (no install required); elsewhere Tesseract.js; results cached in the database
 
-### Rules Engine
+### Rules and filters
 - **Conditions**: from, to, subject, hasAttachment, isBulk — operators: contains, equals, regex, is
 - **Actions**: move to folder, mark as read, star, trash
 - Multiple conditions ANDed; configurable execution order; enable/disable per rule; per-account or global scope
-- Auto-applies on every sync
-- **Server filters (Sieve)** — write, edit and switch on the Sieve scripts your mail server runs (ManageSieve), under Settings → Rules
+- Auto-applies on every sync, while the app or a tab is open
+- **Server filters (Sieve)** under Settings → Rules — filters your mail server runs even when Blesus is closed. An **easy editor** builds them without code (sort, block, forward, auto-reply), hand-written block lists can be edited as lists, and anything else as code (ManageSieve)
 
 ### Folder Management
 - Create, rename, delete folders; **empty trash** operation
 - **Folder passwords** — PBKDF2-SHA256 (150 000 iterations, 256-bit key); per-folder lock with auto-lock timeout (0 / 5 / 15 / 30 / 60 / 240 minutes)
-- Unread count badges; Sent / Drafts / Trash / Junk excluded from totals
+- **Unread numbers** on every folder. The number beside each account and on the app icon or browser tab counts the Inbox and your own folders, not Sent, Drafts, Trash, Junk, Archive or Gmail's copy folders
 - Automatic detection of special folders (Inbox, Sent, Drafts, Trash, Junk, Archive)
 
 ### Notifications
-- Desktop notifications for new messages when the window is unfocused
+- Notifications for new messages when the window is unfocused; click one to open the email
 - **Quiet hours** — suppress notifications between configurable start/end times (wraps past midnight)
-- **Windows taskbar unread badge** (WinRT overlay icon)
+- **Taskbar unread badge** (Windows app)
 
 ### Contacts & Address Book
 - Auto-populate contacts from message senders (interaction count + last-seen timestamp)
@@ -94,9 +123,9 @@ no cloud, no tracking.**
 - **Auto-discovery** by email domain — presets for Gmail, Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, GMX; generic guess for custom domains
 - Manual IMAP / SMTP configuration (host, port, security)
 - Per-account color (20 choices), display name, signature
-- **Encrypted account backup / restore** — AES-GCM + Argon2 key derivation; import re-enters secrets into the OS keyring
-- **OS keychain** for all secrets (Windows Credential Manager / macOS Keychain / libsecret on Linux) — never stored as plaintext
-- **Saved passwords stay out of the window** — the interface only holds a reference; the password is added by the native side at login and only sent to the server it was saved for. Exporting passwords into a backup asks in a system dialog first
+- **Encrypted account backup / restore** — AES-GCM + Argon2 key derivation
+- **Saved passwords stay out of the window** — the interface only holds a reference; the password is added by the app or server at login and only sent to the server it was saved for
+- **Desktop:** the system keychain holds all secrets (Windows Credential Manager / macOS Keychain / Secret Service on Linux) — never stored as plaintext. Exporting passwords into a backup asks in a system dialog first
 
 ### Keyboard Shortcuts
 
@@ -121,7 +150,7 @@ These are the defaults; change any of them in Settings → Keyboard.
 | `s` / `*` | Toggle star |
 | `!` | Mark as spam |
 | `m` | Move to folder |
-| `Ctrl+Q` / `Cmd+Q` | Quit |
+| `Ctrl+Q` / `Cmd+Q` | Quit (desktop) |
 
 ### UI & Layout
 - **Three-pane layout** — folder sidebar · thread list · reading pane with resizable panels
@@ -132,26 +161,37 @@ These are the defaults; change any of them in Settings → Keyboard.
 - **List filters**: all, unread only, has attachments; sort newest / oldest first
 - **Starred view** — virtual cross-account inbox of all pinned threads
 - **Context menu on threads**: archive, trash, star, mark read/unread, move to folder, snooze, spam, merge / split
-- **Bulk actions** — checkbox + shift-click range select; archive, trash, star, mark read/unread on many at once
+- **Bulk actions** — checkbox + shift-click range select, or select all; archive, trash, star, mark read/unread on many at once
 - Unsubscribe support — detects `List-Unsubscribe` header, mailto and RFC 8058 one-click HTTP
 - Remote image policy — Never / Ask / Always; per-message allow banner
 - Virtualized list rendering (react-virtuoso) for smooth performance at large mailbox sizes
 
-### System Integration
-- **System tray** — show / hide / quit; unread badge overlay on Windows
+### Desktop app only
+- **System tray** — show / hide / quit
 - **Single-instance** enforcement
-- **Launch at login** (Windows / macOS / Linux)
-- **Close to tray** — optionally, the X button hides instead of quitting
+- **Launch at login** and **close to tray** (optionally, the X button hides instead of quitting)
 - **Auto-update** — checks GitHub Releases at startup and every few hours (can be turned off) and installs only when you say so; downloads are signature-checked
 - **Data folder** — `blesus-files/` next to the executable on Windows, `~/.local/share/blesus/` on Linux and macOS
 - Rotating log files (`logs/` in the data folder, max 2 MB × 5 files); open the logs folder from Settings
+
+### Self-hosted only
+- **Accounts for several people**, invite links, storage limits and an admin page
+- **Two-step sign-in** and a list of signed-in devices
+- **Background sync** and **scheduled send** with no browser open
+- **Phones** — one screen at a time, a compose button, add to the Home Screen
+- **Push notifications**, email (`mailto:`) links, **app lock**
+- **Ask AI** — answers questions about your mail using a small model on your server
+- Deploy files for HTTPS, a firewall, weekly updates, nightly encrypted backups and fail2ban
+
+Details are in [server/README.md](server/README.md).
 
 ---
 
 ## Out of scope (on purpose)
 
-No AI features, no cloud sync, no telemetry, no analytics, no calendar,
-no task extraction, no tracking pixels. Stripped on purpose.
+No cloud service, telemetry, analytics, calendar, task extraction or tracking
+pixels. The desktop app has no AI. On a self-hosted server, Ask AI is optional
+and runs on that server, so no mail is sent to an AI company.
 
 ---
 
@@ -197,17 +237,39 @@ password).
 
 Prerequisites:
 
-- Node.js 20+
+- Node.js 22.18+ (the tests run TypeScript directly)
 - Rust stable (via [rustup](https://rustup.rs))
-- Tauri 2 system dependencies — see
+- For the desktop app, the Tauri 2 system dependencies — see
   [tauri.app/start/prerequisites](https://tauri.app/start/prerequisites/)
 
 ```bash
-git clone https://github.com/JMTDI/blesus.git
-cd blesus
+git clone https://github.com/JMTDI/Blesus.git
+cd Blesus
 npm install
+```
+
+Desktop app:
+
+```bash
 npm run tauri dev          # development run
 npm run tauri build        # production bundle (.exe / .msi / .AppImage / .deb)
+```
+
+Web app and server (no Tauri dependencies needed):
+
+```bash
+npx vite build -c vite.web.config.ts
+cargo run --manifest-path server/Cargo.toml   # http://127.0.0.1:8080
+```
+
+Checks:
+
+```bash
+npx tsc --noEmit
+npm test
+cargo test --manifest-path core/Cargo.toml
+cargo test --manifest-path server/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 The release executable is at `src-tauri/target/release/Blesus.exe` (Windows)
@@ -240,6 +302,13 @@ npm run relaunch:no-launch    # same, but stops before launching (useful
 The wrapper script lives at `scripts/rebuild-and-launch.ps1` and is also
 safe to invoke directly with `powershell -ExecutionPolicy Bypass -File ...`.
 
+## Deploying
+
+- **A server:** [server/README.md](server/README.md) covers installing,
+  updating and hardening it.
+- **A desktop release:** see [Releasing](#releasing). Pushing to the repository
+  releases nothing by itself.
+
 ## Releasing
 
 Run the **Build** workflow from the Actions tab with the new version number.
@@ -253,9 +322,20 @@ Auto-update needs two things in place:
 - A safe backup of that key. If it is lost, existing installs can't be updated
   and users have to download a new build by hand.
 
+## Repository layout
+
+| Folder | What's in it |
+|---|---|
+| `src/` | The screens (React), shared by both; `src/web/` is what only the browser needs |
+| `core/` | Mail engine and database, shared by both (Rust) |
+| `src-tauri/` | The desktop app |
+| `server/` | The web server |
+| `deploy/`, `Dockerfile`, `docker-compose.yml`, `Caddyfile` | Running a server |
+| `tests/` | Tests for the shared TypeScript |
+
 ## Stack
 
-Tauri 2 · Rust (async-imap, lettre, mail-parser, keyring, sqlx) · React 19 ·
+Tauri 2 · Rust (async-imap, lettre, mail-parser, keyring, sqlx, axum) · React 19 ·
 TypeScript · Tailwind v4 · TipTap · SQLite (FTS5) · Zustand · react-virtuoso.
 
 ## Contributing

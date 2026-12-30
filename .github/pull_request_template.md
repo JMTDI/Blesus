@@ -24,11 +24,12 @@ non-obvious touchpoints. -->
 ## Test plan
 
 <!-- Concrete steps a reviewer can run to verify the change. Include both
-the happy path and any edge cases you considered. -->
+the happy path and any edge cases you considered. A change to the shared
+screens or `core/` affects the desktop app and the server. -->
 
-- [ ] `npx tsc --noEmit` passes
-- [ ] `cargo check` (or `cargo build --release`) passes
-- [ ] Manual smoke test: <describe>
+- [ ] `npx tsc --noEmit` and `npm test` pass
+- [ ] `cargo test` passes for what changed (`core/`, `server/`, `src-tauri/`)
+- [ ] Manual smoke test (desktop, web, or both): <describe>
 
 ## Screenshots
 
@@ -36,9 +37,8 @@ the happy path and any edge cases you considered. -->
 
 ## Checklist
 
-- [ ] My change follows the conventions in `DOCUMENTATION/conventions.md`.
-- [ ] I have not added any of the items on the project's **Nevers** list
-      (AI, cloud sync, telemetry, calendar, tracking pixels).
-- [ ] I have updated `DOCUMENTATION/` if my change affects architecture,
-      data flow, or the IPC surface.
-- [ ] No credentials or third-party PII appear in the diff.
+- [ ] I have not added telemetry, tracking pixels, a cloud service, or AI that
+      sends mail off the user's own machine.
+- [ ] I have updated `README.md` or `server/README.md` if behaviour or setup
+      changed.
+- [ ] No credentials, real domains or third-party PII appear in the diff.

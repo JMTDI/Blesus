@@ -1,8 +1,9 @@
 # Security policy
 
-Blesus is a desktop email client. It handles IMAP and SMTP credentials,
-OS keychain entries, message content, and attachments. We take security
-issues seriously.
+Blesus is an email client, run as a desktop app or as a self-hosted web app. It
+handles IMAP and SMTP credentials, system keychain entries, a server's accounts
+and saved passwords, message content and attachments. We take security issues
+seriously.
 
 ## Reporting a vulnerability
 
@@ -13,7 +14,7 @@ issues seriously.
 Include:
 
 - Affected version (Settings → About) or commit hash.
-- OS and version.
+- Desktop app or server, and the OS and version (and browser, for the web app).
 - A description of the vulnerability and its impact.
 - Steps to reproduce or a proof of concept (please do not include real
   credentials or third-party PII).
@@ -32,8 +33,9 @@ advisory.
 
 ## Supported versions
 
-Until v1.0 ships, only the **latest released version** is supported.
-After v1.0, we will publish a support window in this document.
+Until v1.0 ships, only the **latest released version** of the desktop app and
+the **latest commit on `main`** of the server are supported. After v1.0, we will
+publish a support window in this document.
 
 ## Scope
 
@@ -41,7 +43,10 @@ In scope:
 
 - The Blesus desktop application (Rust backend, React frontend, packaged
   binaries on GitHub Releases).
-- Any official build script or installer published from this repository.
+- The Blesus web server and web app, including its accounts, sign-in and
+  separation between users.
+- Any official build, deploy script or installer published from this
+  repository.
 
 Out of scope:
 
@@ -51,6 +56,10 @@ Out of scope:
 - Email server-side issues at IMAP/SMTP providers.
 - Phishing or social-engineering attacks against users that don't exploit
   a flaw in Blesus itself.
+- Someone's own server, its operating system and how it was set up. Please
+  don't test against servers you don't run.
+
+By design, whoever runs a server can read its users' mail and passwords.
 
 ## Coordinated disclosure
 
