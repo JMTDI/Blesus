@@ -7,7 +7,7 @@ license = "Apache-2.0"
 repository = "https://github.com/JMTDI/Blesus"
 homepage = "https://github.com/JMTDI/Blesus"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.90"
 
 [lib]
 name = "blesus_lib"
@@ -47,10 +47,9 @@ base64 = "0.22"
 # Same version tauri-plugin-sql uses.
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
-# 2.4 and later need a newer Tauri than the one locked here.
+# These two match the versions of their npm packages.
 tauri-plugin-clipboard-manager = "~2.3"
-# Matches the npm package, and 2.13 and later need a newer Tauri.
-tauri-plugin-updater = "~2.10"
+tauri-plugin-updater = "~2.14"
 
 # Already used by the notification plugin; needed directly for buttons.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
