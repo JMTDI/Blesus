@@ -33,7 +33,7 @@ import {
   type ContextMenuState,
 } from "@/components/mail/RowContextMenu";
 import { useBodiesStore } from "@/stores/bodies";
-import { correctSearch, deleteDraft, listDrafts, searchMessages, type OutboxEntry, type SearchHit, type StoredDraft } from "@/lib/db";
+import { correctSearch, deleteDraft, getMessageSummary, listDrafts, searchMessages, type OutboxEntry, type SearchHit, type StoredDraft } from "@/lib/db";
 import { refreshOutbox, useOutboxStore } from "@/lib/outbox";
 import { OutboxRow } from "@/components/layout/OutboxRow";
 import { getOverallSyncStatus, type OverallSyncStatus } from "@/lib/syncStatus";
@@ -273,11 +273,8 @@ export function MessageList() {
   }
 
   function handleStarHit(hit: SearchHit) {
-    const accounts = useAccountsStore.getState();
-    const folder = accounts.folders.find(
-      (f) => f.accountId === hit.accountId && f.path === hit.folderPath,
-    );
-    if (!folder) return;
+    const synthetic = hitThread(hit);
+    if (!synthetic) return;
     const nextStarred = !(hit.isStarred);
     setSearchHits((prev) =>
       prev.map((h) =>
@@ -286,21 +283,6 @@ export function MessageList() {
           : h,
       ),
     );
-    const synthetic: Thread = {
-      id: hit.imapUid,
-      accountId: hit.accountId,
-      folderId: folder.id,
-      subject: hit.subject ?? "(no subject)",
-      snippet: hit.snippet ?? "",
-      participants: [hit.fromAddress ?? "Unknown"],
-      messageCount: 1,
-      hasUnread: false,
-      isPinned: !nextStarred,
-      hasAttachments: false,
-      lastMessageAt: (hit.receivedAt ?? 0) * 1000,
-      category: null,
-      messages: [],
-    };
     void useThreadsStore.getState().toggleStar(hit.imapUid, synthetic).catch(() => {
       setSearchHits((prev) =>
         prev.map((h) =>
@@ -534,6 +516,59 @@ export function MessageList() {
   }
 
   const openStarred = (thread: Thread) => inItsFolder(thread, selectThread);
+
+  /** For the menu on a row of All inboxes or of search results. */
+  const viaItsFolder = (thread: Thread) => (then: (listed: Thread) => void) => {
+    const folder = useAccountsStore.getState().folders.find((f) => f.id === thread.folderId);
+    if (!folder) return;
+    openMail(
+      { accountId: thread.accountId, folderPath: folder.path, uid: thread.id },
+      {
+        keepSearch: useUiStore.getState().listQuery !== "",
+        stayInAllInboxes: true,
+        then: (id) => {
+          const listed = useThreadsStore.getState().threads.find((t) => t.id === id);
+          if (listed) then(listed);
+        },
+      },
+    );
+  };
+
+  /** A search result as a conversation; null if its folder is gone. */
+  function hitThread(hit: SearchHit): Thread | null {
+    const folder = useAccountsStore
+      .getState()
+      .folders.find((f) => f.accountId === hit.accountId && f.path === hit.folderPath);
+    if (!folder) return null;
+    return {
+      id: hit.imapUid,
+      accountId: hit.accountId,
+      folderId: folder.id,
+      subject: hit.subject ?? "(no subject)",
+      snippet: hit.snippet ?? "",
+      participants: [hit.fromAddress ?? "Unknown"],
+      messageCount: 1,
+      hasUnread: false,
+      isPinned: !!hit.isStarred,
+      hasAttachments: false,
+      lastMessageAt: (hit.receivedAt ?? 0) * 1000,
+      category: null,
+      messages: [],
+    };
+  }
+
+  async function openHitMenu(hit: SearchHit, x: number, y: number) {
+    const thread = hitThread(hit);
+    if (!thread) return;
+    // A result doesn't say whether it's been read; the saved email does.
+    const row = await getMessageSummary(thread.folderId, thread.id).catch(() => null);
+    setMenu({
+      thread: row ? { ...thread, hasUnread: row.is_unread === 1, isPinned: row.is_starred === 1 } : thread,
+      x,
+      y,
+      via: viaItsFolder(thread),
+    });
+  }
 
   function handleContextMenu(thread: Thread, event: React.MouseEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -987,6 +1022,10 @@ export function MessageList() {
                         selected={isHitCurrent(hit)}
                         onClick={() => clickRow(hitKey(hit), () => openHit(hit))}
                         onToggleStar={() => handleStarHit(hit)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          void openHitMenu(hit, e.clientX, e.clientY);
+                        }}
                       />
                     </Fragment>
                   ))}
@@ -1028,7 +1067,10 @@ export function MessageList() {
                     checked={false}
                     onClick={() => clickRow(threadKey(thread), () => openFromAll(thread))}
                     onToggleCheck={() => {}}
-                    onContextMenu={(e) => e.preventDefault()}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenu({ thread, x: e.clientX, y: e.clientY, via: viaItsFolder(thread) });
+                    }}
                   />
                 </Fragment>
               );
@@ -1497,11 +1539,13 @@ function SearchHitRow({
   selected,
   onClick,
   onToggleStar,
+  onContextMenu,
 }: {
   hit: SearchHit;
   selected: boolean;
   onClick: () => void;
   onToggleStar: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
 }) {
   const sender = addressName(hit.fromAddress ?? "") || hit.fromAddress || "Unknown";
   const { primary } = formatDateStack((hit.receivedAt ?? 0) * 1000);
@@ -1509,6 +1553,8 @@ function SearchHitRow({
   return (
     <div
       data-selected={selected || undefined}
+      data-longpress
+      onContextMenu={onContextMenu}
       style={selected ? { background: "var(--bg-selected)" } : undefined}
       className="flex items-center w-full border-b border-soft/50 hover:bg-hover transition-colors"
     >

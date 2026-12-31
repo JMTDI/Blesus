@@ -24,6 +24,11 @@ export interface ContextMenuState {
   thread: Thread;
   x: number;
   y: number;
+  /**
+   * For a row from a mixed list (All inboxes, search): opens the email's own
+   * folder, then gives the conversation as listed there.
+   */
+  via?: (then: (listed: Thread) => void) => void;
 }
 
 export function RowContextMenu({
@@ -38,9 +43,7 @@ export function RowContextMenu({
   const archiveThread = useThreadsStore((s) => s.archiveThread);
   const trashThread = useThreadsStore((s) => s.trashThread);
   const permanentDeleteThread = useThreadsStore((s) => s.permanentDeleteThread);
-  const activeFolderId = useAccountsStore((s) => s.activeFolderId);
   const folders = useAccountsStore((s) => s.folders);
-  const activeFolder = folders.find((f) => f.id === activeFolderId);
   const markRead = useThreadsStore((s) => s.markRead);
   const markUnread = useThreadsStore((s) => s.markUnread);
 
@@ -85,6 +88,11 @@ export function RowContextMenu({
     }
   }
 
+  /** Runs an action on the conversation, in its own folder's list. */
+  function act(action: (listed: Thread) => unknown): void {
+    run(() => (state.via ? state.via(action) : action(thread)));
+  }
+
   if (confirming) {
     return (
       <ConfirmDialog
@@ -93,7 +101,7 @@ export function RowContextMenu({
         message="Delete this conversation for good? This can't be undone."
         confirmLabel="Delete"
         danger
-        onConfirm={() => run(() => trashThread(thread.id))}
+        onConfirm={() => act((t) => trashThread(t.id))}
         onCancel={onClose}
       />
     );
@@ -119,18 +127,18 @@ export function RowContextMenu({
       <MenuItem
         icon={<CornerUpLeft size={14} />}
         label="Reply"
-        onClick={() => run(() => answerThread(thread, "reply"))}
+        onClick={() => act((t) => answerThread(t, "reply"))}
       />
       <MenuItem
         icon={<Forward size={14} />}
         label="Forward"
-        onClick={() => run(() => answerThread(thread, "forward"))}
+        onClick={() => act((t) => answerThread(t, "forward"))}
       />
       <Divider />
       <MenuItem
         icon={<Archive size={14} />}
         label="Archive"
-        onClick={() => run(() => archiveThread(thread.id))}
+        onClick={() => act((t) => archiveThread(t.id))}
       />
       <MenuItem
         icon={<Trash2 size={14} />}
@@ -141,36 +149,35 @@ export function RowContextMenu({
             setConfirming(true);
             return;
           }
-          const leaf = (activeFolder?.path ?? "").split(/[\/. \\]/).filter(Boolean).pop() ?? "";
-          const inTrash = activeFolder?.specialUse === "trash" || /^(trash|deleted(\s*items?)?)$/i.test(activeFolder?.name ?? "") || /^(trash|deleted(\s*items?)?)$/i.test(leaf);
-          run(() => inTrash ? permanentDeleteThread(thread.id) : trashThread(thread.id));
+          // Anywhere else that deletes for good is the Trash.
+          act((t) => (forGood ? permanentDeleteThread(t.id) : trashThread(t.id)));
         }}
       />
       <MenuItem
         icon={<FolderInput size={14} />}
         label="Move to folder…"
-        onClick={() => run(() => useUiStore.getState().openMove(thread.id))}
+        onClick={() => act((t) => useUiStore.getState().openMove(t.id))}
       />
       {sender && (
         <MenuItem
           icon={<Filter size={14} />}
           label="Filter this sender…"
-          onClick={() => run(() => useUiStore.getState().openFilter({ thread, address: sender }))}
+          onClick={() => act((t) => useUiStore.getState().openFilter({ thread: t, address: sender }))}
         />
       )}
       <Divider />
       <MenuItem
         icon={<Star size={14} />}
         label={thread.isPinned ? "Unstar" : "Star"}
-        onClick={() => run(() => toggleStar(thread.id))}
+        onClick={() => act((t) => toggleStar(t.id))}
       />
       <Divider />
       <MenuItem
         icon={thread.hasUnread ? <MailOpen size={14} /> : <Mail size={14} />}
         label={thread.hasUnread ? "Mark as read" : "Mark as unread"}
         onClick={() => {
-          if (thread.hasUnread) run(() => markRead(thread.id, { force: true }));
-          else run(() => markUnread(thread.id));
+          if (thread.hasUnread) act((t) => markRead(t.id, { force: true }));
+          else act((t) => markUnread(t.id));
         }}
       />
     </div>
