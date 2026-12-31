@@ -172,6 +172,7 @@ section to see it.
 - Multiple conditions ANDed; configurable execution order; enable/disable per rule; per-account or global scope
 - Auto-applies on every sync, while the app or a tab is open
 - **Server filters (Sieve)** under Settings → Rules — filters your mail server runs even when Blesus is closed. An **easy editor** builds them without code (sort, block, forward, auto-reply), hand-written block lists can be edited as lists, and anything else as code (ManageSieve)
+- **Filter this sender** — right-click or press and hold an email to send that sender's (or domain's) mail to Junk or a folder, delete it or mark it read. It is saved to your server filter or block list where that's safe, and otherwise as a Blesus rule; hand-written scripts are never rewritten
 
 </details>
 

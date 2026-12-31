@@ -26,12 +26,7 @@ import {
   type Link,
   type ListId,
 } from "@/lib/blocklist";
-
-/** Listing one of these covers everyone who uses it. */
-const PROVIDERS = new Set([
-  "gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
-  "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com",
-]);
+import { PROVIDERS } from "@/lib/senderFilter";
 
 const iconButton = "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-primary";
 

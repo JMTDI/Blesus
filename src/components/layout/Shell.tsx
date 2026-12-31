@@ -10,6 +10,7 @@ import { Composer } from "@/components/composer/Composer";
 import { ComposeButton } from "@/components/layout/ComposeButton";
 import { CommandPalette } from "@/components/CommandPalette";
 import { MoveToFolderPicker } from "@/components/mail/MoveToFolderPicker";
+import { FilterSenderDialog } from "@/components/mail/FilterSenderDialog";
 import { Toaster } from "@/components/ui/Toaster";
 import { modalOpen } from "@/components/ui/modal";
 import { useUiStore } from "@/stores/ui";
@@ -332,6 +333,7 @@ export function Shell() {
       <Composer />
       <CommandPalette />
       <MoveToFolderPicker />
+      <FilterSenderDialog />
       <PersistentMediaPlayer />
       <AttachmentModals />
       <Toaster />

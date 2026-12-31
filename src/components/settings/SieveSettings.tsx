@@ -13,13 +13,14 @@ import { getAccountSecrets, type StoredAccount } from "@/lib/db";
 import { ipc, type ImapConfig } from "@/lib/ipc";
 import { getSettings, setSetting } from "@/lib/settings";
 import { folderName, generate, parse, problem, type Rule } from "@/lib/sieveBuilder";
+import {
+  plainScriptName,
+  sieveGuesses,
+  sieveSettingKey,
+  type SieveServer as Server,
+} from "@/lib/sieveServer";
 import { useAccountsStore } from "@/stores/accounts";
 import { toast } from "@/stores/toasts";
-
-interface Server {
-  port: number;
-  security: "ssl" | "starttls";
-}
 
 type Script = { name: string; active: boolean };
 type Draft = {
@@ -35,26 +36,6 @@ type Draft = {
 
 // No spaces: Forward Email refuses them in a script's name.
 const DEFAULT_NAME = "my-filters";
-
-/** A name every server takes, not already used by another script. */
-function plainName(name: string, taken: Script[]): string {
-  const base = name.replace(/[^\w.+-]+/g, "-").replace(/^-+|-+$/g, "") || "filters";
-  let plain = base;
-  for (let n = 2; taken.some((s) => s.name === plain); n++) plain = `${base}-${n}`;
-  return plain;
-}
-
-/** Where to look, most likely first. Forward Email uses 2190 for STARTTLS. */
-function guesses(host: string): Server[] {
-  const standard: Server[] = [
-    { port: 4190, security: "starttls" },
-    { port: 4190, security: "ssl" },
-    { port: 2190, security: "starttls" },
-  ];
-  return host.endsWith("forwardemail.net") ? [standard[2]!, standard[1]!] : standard;
-}
-
-const settingKey = (accountId: number) => `sieve_server_${accountId}`;
 
 export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
   const usable = accounts.filter((a) => !a.is_send_only && a.is_enabled);
@@ -90,8 +71,8 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
     setBusy(true);
     setError("");
     setScripts(null);
-    const saved = (await getSettings([settingKey(of.id)]))[settingKey(of.id)];
-    const tries = only ? [only] : saved ? [JSON.parse(saved) as Server] : guesses(of.imap_host);
+    const saved = (await getSettings([sieveSettingKey(of.id)]))[sieveSettingKey(of.id)];
+    const tries = only ? [only] : saved ? [JSON.parse(saved) as Server] : sieveGuesses(of.imap_host);
     let failure = "";
     for (const at of tries) {
       try {
@@ -101,7 +82,7 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
         setScripts(found.scripts);
         setExtensions(found.extensions);
         setBusy(false);
-        await setSetting(settingKey(of.id), JSON.stringify(at));
+        await setSetting(sieveSettingKey(of.id), JSON.stringify(at));
         return;
       } catch (err) {
         if (request !== latest.current) return;
@@ -189,7 +170,7 @@ export function SieveSettings({ accounts }: { accounts: StoredAccount[] }) {
         // A script made on the provider's website can have a name that
         // ManageSieve won't write to, so it's saved under a plainer one.
         if (!/characters in script name/i.test(String(err))) throw err;
-        saved = plainName(name, scripts ?? []);
+        saved = plainScriptName(name, scripts ?? []);
         await ipc.sievePut(signIn, saved, script);
       }
       if (running && !(wasOn && saved === name)) await ipc.sieveActivate(signIn, saved);

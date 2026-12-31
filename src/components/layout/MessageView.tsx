@@ -35,6 +35,8 @@ import { outgoingFolder } from "@/lib/outgoingFolder";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { cn } from "@/lib/cn";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { MessageMenu } from "@/components/mail/MessageMenu";
+import { threadSender } from "@/components/mail/sender";
 import { useAccountsStore } from "@/stores/accounts";
 import { useThreadsStore } from "@/stores/threads";
 import { useIsFolderLocked, useUiStore } from "@/stores/ui";
@@ -245,6 +247,13 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
 
   // Deleting from Spam is for good, so it is asked about first.
   const [spamDelete, setSpamDelete] = useState<(() => void) | null>(null);
+  const [held, setHeld] = useState<{ msg: ConvMsg; x: number; y: number } | null>(null);
+  function holdMessage(msg: ConvMsg, e: React.MouseEvent) {
+    // A right-click on selected text keeps the browser's menu, to copy it.
+    if (window.getSelection()?.toString()) return;
+    e.preventDefault();
+    setHeld({ msg, x: e.clientX, y: e.clientY });
+  }
   const inSpam = (path: string) =>
     folders.some((f) => f.accountId === threadAccountId && f.path === path && f.specialUse === "spam");
 
@@ -579,6 +588,7 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               activeAccount={activeAccount ?? null}
               allMessages={messages}
               onDelete={() => handleDeleteMessage(msg)}
+              onContextMenu={(e) => holdMessage(msg, e)}
               onArchive={() => { selectThread(null); void archiveThread(thread.id); }}
               onMoveToThread={(targetId) => {
                 const msgNorm = normalizeSubject(msg.subject);
@@ -617,11 +627,23 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               onClick={() => setExpandedKey(msgKey(msg))}
               onDelete={() => handleDeleteMessage(msg)}
               onArchive={() => { selectThread(null); void archiveThread(thread.id); }}
+              onContextMenu={(e) => holdMessage(msg, e)}
               accountId={threadAccountId}
             />
           )
         )}
       </div>
+      {held && (
+        <MessageMenu
+          from={held.msg.from}
+          thread={thread}
+          x={held.x}
+          y={held.y}
+          deleteLabel={inSpam(held.msg.folderPath) ? "Delete permanently" : "Delete this email"}
+          onDelete={() => handleDeleteMessage(held.msg)}
+          onClose={() => setHeld(null)}
+        />
+      )}
       <ConfirmDialog
         open={spamDelete !== null}
         title="Delete permanently?"
@@ -689,12 +711,14 @@ function CollapsedMessageRow({
   onClick,
   onDelete,
   onArchive,
+  onContextMenu,
   accountId,
 }: {
   message: ConvMsg;
   onClick: () => void;
   onDelete: () => void;
   onArchive: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
   accountId: number | null;
 }) {
   const senderName = addressName(message.from) || message.from;
@@ -708,6 +732,8 @@ function CollapsedMessageRow({
         unread ? "bg-accent-soft hover:bg-hover" : "hover:bg-hover",
       )}
       style={{ borderColor: "var(--border-strong)" }}
+      data-longpress
+      onContextMenu={onContextMenu}
     >
       {unread && (
         <span
@@ -850,6 +876,7 @@ function InlineExpandedMessage({
   onDelete,
   onArchive,
   onMoveToThread,
+  onContextMenu,
 }: {
   message: ConvMsg;
   thread: Thread;
@@ -859,6 +886,7 @@ function InlineExpandedMessage({
   onDelete: () => void;
   onArchive: () => void;
   onMoveToThread: (targetThreadId: number | null) => void;
+  onContextMenu: (e: React.MouseEvent) => void;
 }) {
   const senderName = addressName(message.from) || message.from;
   const { primary: dateMain, secondary: dateSub } = formatDateStack(message.date * 1000);
@@ -890,6 +918,8 @@ function InlineExpandedMessage({
       <div
         className="flex items-center gap-3 px-6 py-3 border-b"
         style={{ borderColor: "var(--border-soft)" }}
+        data-longpress
+        onContextMenu={onContextMenu}
       >
         <Avatar name={senderName} size={36} />
         <div className="flex-1 min-w-0">
@@ -2514,6 +2544,7 @@ function MoreMenu({ thread }: { thread: Thread }) {
   const markUnread = useThreadsStore((s) => s.markUnread);
   const selectThread = useUiStore((s) => s.selectThread);
   useEscape(open ? () => setOpen(false) : null);
+  const sender = threadSender(thread);
 
   function run(action: () => void) {
     setOpen(false);
@@ -2538,6 +2569,16 @@ function MoreMenu({ thread }: { thread: Thread }) {
             <button type="button" role="menuitem" className={item} onClick={() => run(() => useUiStore.getState().openMove(thread.id))}>
               Move to folder…
             </button>
+            {sender && (
+              <button
+                type="button"
+                role="menuitem"
+                className={item}
+                onClick={() => run(() => useUiStore.getState().openFilter({ thread, address: sender }))}
+              >
+                Filter this sender…
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"

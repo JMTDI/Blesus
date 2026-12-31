@@ -8,12 +8,14 @@ import {
   CornerUpLeft,
   Forward,
   FolderInput,
+  Filter,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useThreadsStore } from "@/stores/threads";
 import { answerThread } from "@/stores/composer";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { deletesForGood } from "@/components/mail/bin";
+import { threadSender } from "@/components/mail/sender";
 import { useAccountsStore } from "@/stores/accounts";
 import { useUiStore } from "@/stores/ui";
 import type { Thread } from "@/types";
@@ -45,6 +47,7 @@ export function RowContextMenu({
   const { thread } = state;
   const inJunk = folders.find((f) => f.id === thread.folderId)?.specialUse === "spam";
   const forGood = deletesForGood(folders, thread.folderId);
+  const sender = threadSender(thread);
   const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
@@ -68,9 +71,9 @@ export function RowContextMenu({
 
   // Clamp to viewport so the menu doesn't overflow off-screen.
   const menuWidth = 200;
-  const menuHeight = 320;
+  const menuHeight = 360;
   const x = Math.min(state.x, window.innerWidth - menuWidth - 8);
-  const y = Math.min(state.y, window.innerHeight - menuHeight - 8);
+  const y = Math.max(8, Math.min(state.y, window.innerHeight - menuHeight - 8));
 
   function run<T>(fn: () => T): void {
     onClose();
@@ -148,6 +151,13 @@ export function RowContextMenu({
         label="Move to folder…"
         onClick={() => run(() => useUiStore.getState().openMove(thread.id))}
       />
+      {sender && (
+        <MenuItem
+          icon={<Filter size={14} />}
+          label="Filter this sender…"
+          onClick={() => run(() => useUiStore.getState().openFilter({ thread, address: sender }))}
+        />
+      )}
       <Divider />
       <MenuItem
         icon={<Star size={14} />}

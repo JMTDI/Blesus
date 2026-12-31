@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { create } from "zustand";
-import type { Theme, ReadingPane, Density, MailCategory } from "@/types";
+import type { Theme, ReadingPane, Density, MailCategory, Thread } from "@/types";
 import { getSettings, setSetting } from "@/lib/settings";
 import type { ShortcutOverrides } from "@/lib/shortcuts";
 
@@ -46,7 +46,16 @@ export type ListSort = "newest" | "oldest";
 export const ACCENT_OPTIONS = ["blue", "violet", "green", "orange", "pink", "graphite"] as const;
 export type AccentColor = (typeof ACCENT_OPTIONS)[number];
 
+/** An email's sender, to be filtered, and the conversation it was chosen in. */
+export interface FilterRequest {
+  thread: Thread;
+  address: string;
+}
+
 interface UiState {
+  filterRequest: FilterRequest | null;
+  openFilter: (request: FilterRequest) => void;
+  closeFilter: () => void;
   theme: Theme;
   readingPane: ReadingPane;
   density: Density;
@@ -250,6 +259,9 @@ export const useUiStore = create<UiState>((set) => ({
   quietHoursEnd: "08:00",
   autoOcr: true,
   moveTargetThreadId: null,
+  filterRequest: null,
+  openFilter: (filterRequest) => set({ filterRequest }),
+  closeFilter: () => set({ filterRequest: null }),
   listFilter: "all",
   listSort: "newest",
   listQuery: "",
