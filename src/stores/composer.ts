@@ -9,8 +9,16 @@ import { useUiStore } from "@/stores/ui";
 import { toast } from "@/stores/toasts";
 import { copyAttachments } from "@/lib/copyAttachments";
 import { messageParticipants } from "@/lib/recipients";
+import { replySenderFor, type ReplySender } from "@/lib/replyFrom";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
+
+/** An alias offered in From. `chosen` while it's the one picked. */
+export interface ReplyAlias {
+  accountId: number;
+  address: string;
+  chosen: boolean;
+}
 
 interface ComposerState {
   open: boolean;
@@ -31,6 +39,8 @@ interface ComposerState {
   prefillHideEditor: boolean;
   /** Pre-selected in From: a draft's sender, or a mailto link's. Replies work theirs out. */
   preferredFromAccountId: number | null;
+  /** The alias a saved draft was being sent as. */
+  prefillAlias: ReplyAlias | null;
   /** Draft ID when opening an existing draft from the Drafts folder. */
   prefillDraftId: number | null;
 
@@ -118,6 +128,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   prefillRawBodyHtml: null,
   prefillHideEditor: false,
   preferredFromAccountId: null,
+  prefillAlias: null,
   prefillDraftId: null,
   pendingAppend: [],
   pendingAppendBump: 0,
@@ -144,7 +155,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     ),
 
   openReply: (thread, originalHtml, originalText, signatureHtml, currentAccountEmail?) => {
-    const { to } = answerTo(thread, buildSelfEmailSet(currentAccountEmail ?? null));
+    const { to } = answerTo(thread, buildSelfEmailSet(currentAccountEmail ?? null, thread));
     set(
       opened({
         mode: "reply",
@@ -157,7 +168,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   },
 
   openReplyAll: (thread, originalHtml, originalText, currentAccountEmail, signatureHtml) => {
-    const selfEmails = buildSelfEmailSet(currentAccountEmail);
+    const selfEmails = buildSelfEmailSet(currentAccountEmail, thread);
     const { to, others } = answerTo(thread, selfEmails);
     const addressed = new Set(to.map((e) => e.toLowerCase()));
     set(
@@ -220,7 +231,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
       const body = useBodiesStore.getState().bodies[key] ?? null;
       const accounts = useAccountsStore.getState().accounts;
       const myEmail = accounts.find((a) => a.id === thread.accountId)?.email ?? null;
-      const { to } = answerTo(thread, buildSelfEmailSet(myEmail));
+      const { to } = answerTo(thread, buildSelfEmailSet(myEmail, thread));
 
       set(
         opened({
@@ -321,6 +332,7 @@ function opened(fields: Partial<ComposerState>): Partial<ComposerState> {
     prefillRawBodyHtml: null,
     prefillHideEditor: false,
     preferredFromAccountId: null,
+    prefillAlias: null,
     prefillDraftId: null,
     pendingAppend: [],
     attaching: false,
@@ -333,6 +345,15 @@ function opened(fields: Partial<ComposerState>): Partial<ComposerState> {
 /** What a saved draft remembers about the email it answers. */
 export interface DraftContext {
   thread: Thread;
+  alias?: ReplyAlias | null;
+}
+
+/** Who answers this email: see `replySenderFor`. */
+export function replySender(thread: Thread): ReplySender | null {
+  const { accounts, folders } = useAccountsStore.getState();
+  // A message with no folder on the server yet is one you sent.
+  const folder = thread.id < 0 ? "sent" : folders.find((f) => f.id === thread.folderId)?.specialUse;
+  return replySenderFor(accounts, thread.accountId, thread.participants, folder);
 }
 
 function fromDraft(draft: StoredDraft): Partial<ComposerState> {
@@ -359,6 +380,7 @@ function fromDraft(draft: StoredDraft): Partial<ComposerState> {
     prefillHideEditor: raw != null && (body === "" || body === "<p></p>"),
     prefillAttachments: attachments,
     preferredFromAccountId: draft.from_account_id,
+    prefillAlias: context?.alias ?? null,
     prefillDraftId: draft.id,
   };
 }
@@ -444,14 +466,12 @@ function extractEmail(raw: string): string {
   return raw.trim();
 }
 
-/**
- * Builds a Set of all lowercase email addresses that belong to the current
- * user: the active account's primary email plus any send-via (Resend)
- * addresses from all configured accounts.
- */
-function buildSelfEmailSet(currentAccountEmail: string | null): Set<string> {
+/** Your addresses, the alias this email came in on included, so none of them is written to. */
+function buildSelfEmailSet(currentAccountEmail: string | null, thread: Thread): Set<string> {
   const self = new Set<string>();
   if (currentAccountEmail) self.add(extractEmail(currentAccountEmail).toLowerCase());
+  const alias = replySender(thread)?.address;
+  if (alias) self.add(alias.toLowerCase());
   const allAccounts = useAccountsStore.getState().accounts;
   for (const a of allAccounts) {
     self.add(extractEmail(a.email).toLowerCase());

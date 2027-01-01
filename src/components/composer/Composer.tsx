@@ -181,7 +181,7 @@ import { attachmentName, isInlinePicture, pastedFiles } from "@/lib/pastedFiles"
 import { outgoingFolder } from "@/lib/outgoingFolder";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
-import { useComposerStore, savedDrafts, signatureBlock, escapeHtml } from "@/stores/composer";
+import { useComposerStore, savedDrafts, signatureBlock, escapeHtml, replySender, type ReplyAlias } from "@/stores/composer";
 import { useBackButton, useIsPhone } from "@/lib/phone";
 import { SnippetMenu } from "@/components/composer/SnippetMenu";
 import { modalOpen, useEscape } from "@/components/ui/modal";
@@ -204,7 +204,6 @@ import {
 } from "@/lib/db";
 import { buildSendJob, queueSend, refreshOutbox } from "@/lib/outbox";
 import { splitAddresses } from "@/lib/recipients";
-import { replyFromAccount } from "@/lib/replyFrom";
 import { getSettings } from "@/lib/settings";
 import { RecipientsField } from "@/components/composer/RecipientsField";
 import {
@@ -626,6 +625,8 @@ function ComposerWindow({ shown }: { shown: number }) {
   const [showCcBcc, setShowCcBcc] = useState(Boolean(start.prefillCc) || Boolean(start.prefillBcc));
   const [subject, setSubject] = useState(prefillSubject);
   const [fromAccountId, setFromAccountId] = useState<number | null>(null);
+  // The alias the email being answered came in on, offered in From.
+  const [alias, setAlias] = useState<ReplyAlias | null>(null);
   const [minimized, setMinimized] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [sending, setSending] = useState(false);
@@ -660,6 +661,12 @@ function ComposerWindow({ shown }: { shown: number }) {
   const effectiveFromAccountId = fromAccountId ?? activeAccount?.id ?? accounts[0]?.id ?? null;
   // Not always the inbox being viewed: a send-only account has no inbox.
   const fromAccount = accounts.find((a) => a.id === effectiveFromAccountId);
+  const fromAlias = alias?.chosen && alias.accountId === effectiveFromAccountId ? alias.address : null;
+  const aliasLabel = () => {
+    const carrier = accounts.find((a) => a.id === alias?.accountId);
+    const displayName = carrier && carrier.displayName !== carrier.email ? carrier.displayName : null;
+    return fromLabel({ displayName, email: alias?.address ?? "" });
+  };
   const [editorVersion, setEditorVersion] = useState(0);
   const [toolbarActive, setToolbarActive] = useState({ bold: false, italic: false, underline: false, strike: false, bulletList: false, orderedList: false });
   const [templates, setTemplates] = useState<ResendTemplateSummary[]>([]);
@@ -679,8 +686,8 @@ function ComposerWindow({ shown }: { shown: number }) {
   const finished = useRef(false);
   // Kept apart from the editor, which is gone by the time a closing window saves.
   const written = useRef<{ doc: ProseNode; schema: Schema } | null>(null);
-  const latest = useRef({ to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready, adding });
-  latest.current = { to, cc, bcc, subject, from: effectiveFromAccountId, rawBodyHtml, attachments, ready, adding };
+  const latest = useRef({ to, cc, bcc, subject, from: effectiveFromAccountId, alias, rawBodyHtml, attachments, ready, adding });
+  latest.current = { to, cc, bcc, subject, from: effectiveFromAccountId, alias, rawBodyHtml, attachments, ready, adding };
 
   // Sync subject state → contenteditable div when changed from outside
   // (e.g. composer opens with a pre-filled subject), and fill it again when
@@ -750,7 +757,12 @@ function ComposerWindow({ shown }: { shown: number }) {
       attachments: s.attachments.map(({ filename, path, contentType }) => ({ filename, path, contentType })),
       fromAccountId: s.from,
       replyKey,
-      context: inReplyToThread ? JSON.stringify({ thread: { ...inReplyToThread, messages: [] } }) : null,
+      context: inReplyToThread
+        ? JSON.stringify({
+            thread: { ...inReplyToThread, messages: [] },
+            alias: s.alias && { ...s.alias, chosen: s.alias.chosen && s.alias.accountId === s.from },
+          })
+        : null,
     };
   }
 
@@ -805,11 +817,11 @@ function ComposerWindow({ shown }: { shown: number }) {
         }
       }
       // A reply or forward goes from the address the email came in on.
+      const answer = inReplyToThread && prefillDraftId == null ? replySender(inReplyToThread) : null;
       let from =
         accounts.find((a) => a.id === start.preferredFromAccountId)?.id ??
-        (inReplyToThread
-          ? replyFromAccount(allAccounts, inReplyToThread.accountId, inReplyToThread.participants)
-          : null);
+        accounts.find((a) => a.id === answer?.id)?.id ??
+        null;
       if (from == null) {
         const saved = (await getSettings(["default_compose_account_id"]).catch(() => null))?.[
           "default_compose_account_id"
@@ -822,10 +834,15 @@ function ComposerWindow({ shown }: { shown: number }) {
       }
       if (cancelled || editor.isDestroyed) return;
       setFromAccountId(from);
+      const offered =
+        start.prefillAlias ?? (answer?.address ? { accountId: answer.id, address: answer.address, chosen: true } : null);
+      const usable = offered && accounts.some((a) => a.id === offered.accountId) ? offered : null;
+      setAlias(usable);
       // A draft keeps what was saved, and a hidden editor shows no signature.
       if (from != null && prefillDraftId == null && !hideEditor) swapSignatureInEditor(editor, accounts, from);
       // Taken after the sender is in place, so choosing it isn't a change.
       latest.current.from = from;
+      latest.current.alias = usable;
       baseline.current = JSON.stringify(draftInput());
       setReady(true);
       editor.commands.focus("start");
@@ -897,7 +914,7 @@ function ComposerWindow({ shown }: { shown: number }) {
     }, 3000);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on what changes
-  }, [ready, sending, to, cc, bcc, subject, fromAccountId, rawBodyHtml, editorVersion, attachments]);
+  }, [ready, sending, to, cc, bcc, subject, fromAccountId, alias, rawBodyHtml, editorVersion, attachments]);
 
   // The listener is added once, so it reaches the current handlers through this.
   const keyActions = useRef({ send: () => {}, close: () => {} });
@@ -1245,6 +1262,7 @@ function ComposerWindow({ shown }: { shown: number }) {
         from,
         mode as DraftMode,
         inReplyToThread?.id ?? null,
+        fromAlias,
       );
       return { id: await queueSend(job, draft, sendAt()), draft };
     } catch (err) {
@@ -1382,16 +1400,20 @@ function ComposerWindow({ shown }: { shown: number }) {
           <>
             <div className="flex flex-col gap-1 px-4 pt-3 pb-2 border-b border-soft shrink-0">
               <AddrRow label="From">
-                {accounts.length > 1 ? (
+                {accounts.length > 1 || alias ? (
                   <select
-                    value={effectiveFromAccountId ?? ""}
+                    aria-label="From"
+                    value={fromAlias ? "alias" : (effectiveFromAccountId ?? "")}
                     onChange={(e) => {
-                      const id = Number(e.target.value);
+                      const picked = e.target.value === "alias";
+                      const id = picked && alias ? alias.accountId : Number(e.target.value);
                       setFromAccountId(id);
+                      setAlias((a) => a && { ...a, chosen: picked });
                       if (editor && !hideEditor) swapSignatureInEditor(editor, accounts, id);
                     }}
                     className="bg-transparent border-0 outline-none text-[13px] text-secondary cursor-pointer hover:text-primary max-w-full"
                   >
+                    {alias && <option value="alias">{aliasLabel()}</option>}
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {fromLabel(a)}

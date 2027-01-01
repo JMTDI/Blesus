@@ -69,12 +69,16 @@ export async function buildSendJob(
   accountId: number,
   mode: DraftMode,
   replyUid: number | null,
+  /** Send as this address through the account, in place of its own. */
+  alias?: string | null,
 ): Promise<SendJob> {
   const account = await getAccount(accountId);
   if (!account) throw new Error("account not found");
   const secrets = await getAccountSecrets(account.id);
 
-  const from = buildFrom(account.display_name, account.email);
+  // A name that is only the account's own address says nothing under another.
+  const name = alias && account.display_name === account.email ? null : account.display_name;
+  const from = buildFrom(name, alias || account.email);
   const message: OutgoingMessage = { from, ...payload };
 
   // For send-only accounts there is no IMAP inbox, so we fall back to the
@@ -117,7 +121,7 @@ export async function buildSendJob(
       command: "resend_send",
       args: {
         apiKey: secrets.resendApiKey,
-        message: { ...message, from: account.resend_from_address ?? message.from },
+        message: { ...message, from: (!alias && account.resend_from_address) || message.from },
         saveToSent,
       },
       log,

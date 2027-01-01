@@ -134,6 +134,7 @@ section to see it.
 - **Attachments** — multiple files, paste or drag and drop, remove before send; forwarding keeps the original's attachments
 - **Auto-save drafts** every few seconds; a reply you closed opens again where you left it
 - **Reply / Reply All / Forward** with HTML-escaped quoting
+- **Replies go from the address the email came in on**, including an alias on your own domain that has no account here (your mail server has to allow sending as it)
 - Per-account **HTML signature** (auto-inserted, preserved on account switch)
 - Multiple From accounts with color indicator
 
