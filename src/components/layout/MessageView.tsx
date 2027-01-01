@@ -586,7 +586,6 @@ export function MessageView({ fullHeight = false }: { fullHeight?: boolean } = {
               thread={thread}
               activeAccountId={threadAccountId}
               activeAccount={activeAccount ?? null}
-              allMessages={messages}
               onDelete={() => handleDeleteMessage(msg)}
               onContextMenu={(e) => holdMessage(msg, e)}
               onArchive={() => { selectThread(null); void archiveThread(thread.id); }}
@@ -872,7 +871,6 @@ function InlineExpandedMessage({
   thread,
   activeAccountId,
   activeAccount,
-  allMessages,
   onDelete,
   onArchive,
   onMoveToThread,
@@ -882,7 +880,6 @@ function InlineExpandedMessage({
   thread: Thread;
   activeAccountId: number | null;
   activeAccount: { email: string; signatureHtml: string | null } | null;
-  allMessages: ConvMsg[];
   onDelete: () => void;
   onArchive: () => void;
   onMoveToThread: (targetThreadId: number | null) => void;
@@ -1062,7 +1059,6 @@ function InlineExpandedMessage({
         message={message}
         thread={thread}
         activeAccount={activeAccount}
-        allMessages={allMessages}
       />
     </div>
   );
@@ -1354,12 +1350,10 @@ function MessageReplyBar({
   message,
   thread,
   activeAccount: _activeAccount,
-  allMessages,
 }: {
   message: ConvMsg;
   thread: Thread;
   activeAccount: { email: string; signatureHtml: string | null } | null;
-  allMessages: ConvMsg[];
 }) {
   const bodies = useBodiesStore((s) => s.bodies);
   const loading = useBodiesStore((s) => s.loading);
@@ -1367,7 +1361,6 @@ function MessageReplyBar({
   const openReplyAll = useComposerStore((s) => s.openReplyAll);
   const openForward = useComposerStore((s) => s.openForward);
   const openComposeWith = useComposerStore((s) => s.openComposeWith);
-  const accounts = useAccountsStore((s) => s.accounts);
 
   const body = bodies[bodyKey(thread.accountId, message.folderPath, message.uid)];
   const isLoading = loading[bodyKey(thread.accountId, message.folderPath, message.uid)];
@@ -1383,26 +1376,6 @@ function MessageReplyBar({
       .getState()
       .folders.find((f) => f.accountId === thread.accountId && f.path === message.folderPath)?.id ?? thread.folderId,
   );
-
-  // Detect which of our accounts was used to send in this thread so that
-  // replying from a "send via" account is preserved across turns.
-  // Strategy: scan the conversation for outgoing messages (uid < 0 = sent_log,
-  // or uid > 0 in a sent folder) where `from` matches one of our accounts.
-  // The most recent such message wins.
-  const preferredFromAccountId: number | null = (() => {
-    const accountEmails = new Map(accounts.map((a) => [a.email.toLowerCase(), a.id]));
-    // Walk backwards (newest first) through all messages in the thread.
-    const sorted = [...allMessages].sort((a, b) => b.date - a.date);
-    for (const m of sorted) {
-      // Skip the message being replied to (it's from the external sender).
-      if (m.uid === message.uid) continue;
-      const fromMatch = m.from.match(/<([^>]+)>/);
-      const fromEmail = (fromMatch?.[1] ?? m.from).toLowerCase();
-      const id = accountEmails.get(fromEmail);
-      if (id != null) return id;
-    }
-    return null;
-  })();
 
   const [sendingNew, setSendingNew] = useState(false);
 
@@ -1680,13 +1653,13 @@ function MessageReplyBar({
 
   return (
     <div className="flex flex-wrap items-center gap-1 px-4 py-2 border-t border-soft">
-      <ReplyButton onClick={() => openReply(syntheticThread, body?.html ?? null, body?.text ?? null, null, preferredFromAccountId, _activeAccount?.email ?? null)} disabled={!canReply}>
+      <ReplyButton onClick={() => openReply(syntheticThread, body?.html ?? null, body?.text ?? null, null, _activeAccount?.email ?? null)} disabled={!canReply}>
         <Reply size={14} /> Reply
       </ReplyButton>
-      <ReplyButton onClick={() => _activeAccount && openReplyAll(syntheticThread, body?.html ?? null, body?.text ?? null, _activeAccount.email, null, preferredFromAccountId)} disabled={!canReply}>
+      <ReplyButton onClick={() => _activeAccount && openReplyAll(syntheticThread, body?.html ?? null, body?.text ?? null, _activeAccount.email, null)} disabled={!canReply}>
         <ReplyAll size={14} /> Reply all
       </ReplyButton>
-      <ReplyButton onClick={() => openForward(syntheticThread, body?.html ?? null, body?.text ?? null, null, preferredFromAccountId, message.folderPath)} disabled={!canReply}>
+      <ReplyButton onClick={() => openForward(syntheticThread, body?.html ?? null, body?.text ?? null, null, message.folderPath)} disabled={!canReply}>
         <Forward size={14} /> Forward
       </ReplyButton>
       <ReplyButton onClick={() => void handleSendNew()} disabled={!canReply || sendingNew}>

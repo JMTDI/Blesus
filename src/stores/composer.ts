@@ -29,7 +29,7 @@ interface ComposerState {
   prefillRawBodyHtml: string | null;
   /** When true the empty Tiptap editor is hidden — used for plain-text Send New so only the raw preview is shown. */
   prefillHideEditor: boolean;
-  /** Account ID to pre-select in From dropdown for replies/forwards. */
+  /** Pre-selected in From: a draft's sender, or a mailto link's. Replies work theirs out. */
   preferredFromAccountId: number | null;
   /** Draft ID when opening an existing draft from the Drafts folder. */
   prefillDraftId: number | null;
@@ -67,7 +67,6 @@ interface ComposerState {
     originalHtml: string | null,
     originalText: string | null,
     signatureHtml?: string | null,
-    preferredFromAccountId?: number | null,
     currentAccountEmail?: string | null,
   ) => void;
   openReplyAll: (
@@ -76,7 +75,6 @@ interface ComposerState {
     originalText: string | null,
     currentAccountEmail: string,
     signatureHtml?: string | null,
-    preferredFromAccountId?: number | null,
   ) => void;
   /** `folderPath` is where the message is, if not in the thread's own folder. */
   openForward: (
@@ -84,7 +82,6 @@ interface ComposerState {
     originalHtml: string | null,
     originalText: string | null,
     signatureHtml?: string | null,
-    preferredFromAccountId?: number | null,
     folderPath?: string,
   ) => void;
   close: () => void;
@@ -146,7 +143,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
       }),
     ),
 
-  openReply: (thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, currentAccountEmail?) => {
+  openReply: (thread, originalHtml, originalText, signatureHtml, currentAccountEmail?) => {
     const { to } = answerTo(thread, buildSelfEmailSet(currentAccountEmail ?? null));
     set(
       opened({
@@ -155,12 +152,11 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
         prefillTo: withTrailingComma(to.join(", ")),
         prefillSubject: withRePrefix(thread.subject),
         prefillBodyHtml: buildReplyQuote(thread, originalHtml, originalText, signatureHtml),
-        preferredFromAccountId: preferredFromAccountId ?? null,
       }),
     );
   },
 
-  openReplyAll: (thread, originalHtml, originalText, currentAccountEmail, signatureHtml, preferredFromAccountId) => {
+  openReplyAll: (thread, originalHtml, originalText, currentAccountEmail, signatureHtml) => {
     const selfEmails = buildSelfEmailSet(currentAccountEmail);
     const { to, others } = answerTo(thread, selfEmails);
     const addressed = new Set(to.map((e) => e.toLowerCase()));
@@ -177,13 +173,12 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
         ),
         prefillSubject: withRePrefix(thread.subject),
         prefillBodyHtml: buildReplyQuote(thread, originalHtml, originalText, signatureHtml),
-        preferredFromAccountId: preferredFromAccountId ?? null,
       }),
     );
   },
 
-  openForward: (thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, folderPath) => {
-    void forward(thread, originalHtml, originalText, signatureHtml, preferredFromAccountId, folderPath);
+  openForward: (thread, originalHtml, originalText, signatureHtml, folderPath) => {
+    void forward(thread, originalHtml, originalText, signatureHtml, folderPath);
   },
 
   close: () => {
@@ -235,7 +230,6 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
           prefillSubject: withRePrefix(thread.subject),
           prefillBodyHtml: buildReplyQuote(thread, body?.html ?? null, body?.text ?? null, null),
           prefillAttachments: [attachment],
-          preferredFromAccountId: thread.accountId,
         }),
       );
     });
@@ -300,7 +294,7 @@ export async function answerThread(thread: Thread, how: "reply" | "replyAll" | "
   const message = await storedMessageThread(thread, thread.folderId, thread.id);
   const composer = useComposerStore.getState();
   if (how === "forward") composer.openForward(message, html, text, signature);
-  else if (how === "reply") composer.openReply(message, html, text, signature, null, account?.email ?? null);
+  else if (how === "reply") composer.openReply(message, html, text, signature, account?.email ?? null);
   else composer.openReplyAll(message, html, text, account?.email ?? "", signature);
 }
 
@@ -383,7 +377,6 @@ async function forward(
   originalHtml: string | null,
   originalText: string | null,
   signatureHtml: string | null | undefined,
-  preferredFromAccountId: number | null | undefined,
   folderPath: string | undefined,
 ): Promise<void> {
   const mine = ++forwards;
@@ -406,7 +399,6 @@ async function forward(
       inReplyToThread: thread,
       prefillSubject: withFwdPrefix(thread.subject),
       prefillBodyHtml: quote,
-      preferredFromAccountId: preferredFromAccountId ?? null,
       attaching: fetchable && thread.hasAttachments,
     }),
   );

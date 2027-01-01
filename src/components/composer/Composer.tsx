@@ -204,6 +204,7 @@ import {
 } from "@/lib/db";
 import { buildSendJob, queueSend, refreshOutbox } from "@/lib/outbox";
 import { splitAddresses } from "@/lib/recipients";
+import { replyFromAccount } from "@/lib/replyFrom";
 import { getSettings } from "@/lib/settings";
 import { RecipientsField } from "@/components/composer/RecipientsField";
 import {
@@ -803,10 +804,12 @@ function ComposerWindow({ shown }: { shown: number }) {
           return;
         }
       }
-      // A reply or forward goes from the account that got the email.
-      let from = [start.preferredFromAccountId, inReplyToThread?.accountId].find((id) =>
-        accounts.some((a) => a.id === id),
-      ) ?? null;
+      // A reply or forward goes from the address the email came in on.
+      let from =
+        accounts.find((a) => a.id === start.preferredFromAccountId)?.id ??
+        (inReplyToThread
+          ? replyFromAccount(allAccounts, inReplyToThread.accountId, inReplyToThread.participants)
+          : null);
       if (from == null) {
         const saved = (await getSettings(["default_compose_account_id"]).catch(() => null))?.[
           "default_compose_account_id"
